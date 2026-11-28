@@ -157,9 +157,13 @@ object Notifier {
             .setContentIntent(fullScreen(context, token, title, fromBoot = false))
             .setDeleteIntent(action(context, ReminderActionReceiver.DISMISSED, token))
             .addExtras(android.os.Bundle().apply { putLong(EXTRA_SEQ, token.seq) })
-            .addAction(0, "完成", action(context, ReminderActionReceiver.COMPLETE, token))
-            .addAction(0, "10 分钟后", action(context, ReminderActionReceiver.SNOOZE_10, token))
-            .addAction(0, "停止", action(context, ReminderActionReceiver.STOP, token))
+            .apply {
+                if (token.id != ReminderScheduler.TEST_ID) {
+                    addAction(0, "完成", action(context, ReminderActionReceiver.COMPLETE, token))
+                    addAction(0, "10 分钟后", action(context, ReminderActionReceiver.SNOOZE_10, token))
+                }
+                addAction(0, if (token.id == ReminderScheduler.TEST_ID) "停止测试响铃" else "停止", action(context, ReminderActionReceiver.STOP, token))
+            }
             .build()
 
     /**

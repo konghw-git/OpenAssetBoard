@@ -1102,7 +1102,7 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(r.account.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("改$noun", style = MaterialTheme.typography.labelSmall, color = cs.primary, maxLines = 1)
+            Text(if (valid) "改$noun" else "检查金额", style = MaterialTheme.typography.labelSmall, color = if (valid) cs.primary else cs.error, maxLines = 1)
         }
         Spacer(Modifier.width(8.dp))
         // The field as wide as its text, at the end of the box: aligned to the end inside a wider
@@ -1120,8 +1120,8 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
             BasicTextField(
                 value = value,
                 onValueChange = { v ->
-                    value = v.copy(text = v.text.filter { it.isDigit() || it in ".,-+*/×÷()" })
-                    text = value.text
+                    value = v
+                    text = v.text
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium.merge(NumberStyle).copy(color = if (valid) cs.onSurface else cs.error),

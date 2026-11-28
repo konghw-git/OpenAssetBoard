@@ -66,15 +66,18 @@ class ReminderActionReceiver : BroadcastReceiver() {
         const val UNHANDLED = "com.assetboard.TODO_UNHANDLED"
 
         suspend fun handle(context: Context, action: String, token: ReminderToken, intent: Intent? = null) {
-            val container = ReminderScheduler.container(context)
             val nm = context.getSystemService(NotificationManager::class.java)
             val nid = Notifier.notificationId(token.id)
-            if (token.profile != container.profile.id) {
-                // A notification belonging to a profile that is no longer open.
+            if (token.id == ReminderScheduler.TEST_ID) {
+                val ringing = RingService.ringing.value
+                if (ringing?.id == token.id && ringing != token) return
+                RingService.stop(context, token)
                 nm.cancel(nid)
                 return
             }
-            if (token.id == ReminderScheduler.TEST_ID) {
+            val container = ReminderScheduler.container(context)
+            if (token.profile != container.profile.id) {
+                // A notification belonging to a profile that is no longer open.
                 nm.cancel(nid)
                 return
             }
@@ -90,7 +93,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
                 }
                 return
             }
-            if (RingService.ringingFor == token.id) RingService.stop(context)
+            RingService.stop(context, token)
             if (action == STOP) {
                 nm.cancel(nid)
                 return

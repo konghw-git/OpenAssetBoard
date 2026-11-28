@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,10 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             val theme by container.settings.themeMode.collectAsState()
             AssetBoardTheme(theme, upIsRed = true) {
-                AlarmContent(shown?.second.orEmpty(), onDone = { act(ReminderActionReceiver.COMPLETE) }, onSnooze = { act(ReminderActionReceiver.SNOOZE_10) }, onStop = { act(ReminderActionReceiver.STOP) })
+                val testing = shown?.first?.id == ReminderScheduler.TEST_ID
+                val stop = { act(ReminderActionReceiver.STOP) }
+                BackHandler(enabled = testing, onBack = stop)
+                AlarmContent(shown?.second.orEmpty(), testing, onDone = { act(ReminderActionReceiver.COMPLETE) }, onSnooze = { act(ReminderActionReceiver.SNOOZE_10) }, onStop = stop)
             }
         }
     }
@@ -121,7 +125,7 @@ class AlarmActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AlarmContent(title: String, onDone: () -> Unit, onSnooze: () -> Unit, onStop: () -> Unit) {
+private fun AlarmContent(title: String, testing: Boolean, onDone: () -> Unit, onSnooze: () -> Unit, onStop: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(
         Modifier.fillMaxSize().background(cs.primaryContainer).padding(32.dp),
@@ -139,6 +143,10 @@ private fun AlarmContent(title: String, onDone: () -> Unit, onSnooze: () -> Unit
         Spacer(Modifier.height(24.dp))
         Text(title, style = MaterialTheme.typography.headlineSmall, color = cs.onPrimaryContainer, textAlign = TextAlign.Center)
         Spacer(Modifier.height(64.dp))
+        if (testing) {
+            Button(onClick = onStop, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("停止测试响铃", fontSize = 18.sp) }
+            return@Column
+        }
         Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("完成", fontSize = 18.sp) }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(onClick = onSnooze, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onPrimaryContainer)) {

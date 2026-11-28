@@ -148,7 +148,8 @@ Download the latest `OpenAssetBoard-x.y.z.apk` from [Releases](https://github.co
 
 - **Android 10 (API 29) and up.**
 - The app is written for Chinese Android phones (vivo, Xiaomi, OPPO and friends). **Reminder punctuality depends on background permissions**: after installing, open Settings → reminder setup and follow the checklist for autostart, background running, notifications and exact alarms. It works without Google services.
-- There is no store listing. From 0.8.0 the app upgrades itself from Settings › 应用更新 (download, signature check, a backup first, then the system installer); older versions need one manual install. Download mirrors come preset (GitHub itself and a few accelerators common on the mainland), timed and picked in a tap.
+- **Upgrading from an official release up to 1.4.6:** The signing key changed in 1.4.7. Export a backup for each local profile and confirm you can read the files from Downloads or a computer. Then uninstall the old app, install the new release and restore your backups. Uninstalling clears app data.
+- From 1.4.7 onward, use Settings › 应用更新 to install subsequent releases signed with the same key.
 - The launcher name is 「日盈」 (Gain; 「强者之路」 before 0.9.0) and the package is `com.assetboard`; the repository is OpenAssetBoard. Same app.
 
 > ⚠️ This is a personal project, not audited financial software. Try it with a few days of test data before you trust it with real balances, and back up regularly.
@@ -181,7 +182,7 @@ source ~/.local/share/dev-dl/android-env.sh
 A release build needs your own key (none is in the repo):
 
 ```bash
-scripts/create-keystore.sh    # written to your own directory; keep a copy somewhere safe
+scripts/create-keystore.sh    # first key for your own distribution; restore the existing key for official releases
 ./gradlew assembleRelease     # app/build/outputs/apk/release/app-release.apk
 ```
 
@@ -196,7 +197,7 @@ scripts/dev-test.sh --all      # every test, the screenshots against app/screens
 scripts/dev-test.sh --accept   # after an intended UI change: what this run drew becomes the baselines
 ```
 
-"Today" in the screenshots is one fixed day, so the baselines do not go stale overnight. A fresh clone has no baselines and `--all` lists every image as new: `--accept` once. `scripts/publish-release.sh` runs the same `--all` before a release. The images in `docs/images/` are those PNGs scaled down and converted to WebP; `scripts/dev-test.sh --brand` redraws the banner.
+"Today" in the screenshots is one fixed day, so the baselines do not go stale overnight. On a new machine, restore the existing `app/screenshots/` directory if available. For a fresh clone without baselines, run `--all`, inspect the new images, then run `--accept` and verify with `--all`. `scripts/publish-release.sh` runs the same `--all` before a release. The images in `docs/images/` are those PNGs scaled down and converted to WebP; `scripts/dev-test.sh --brand` redraws the banner.
 
 ## Stack
 

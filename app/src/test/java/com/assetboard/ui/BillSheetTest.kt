@@ -19,6 +19,8 @@ import com.assetboard.TestContainers
 import com.assetboard.data.AccountDraft
 import com.assetboard.data.FlowKind
 import com.assetboard.data.ThemeMode
+import com.assetboard.domain.AppClock
+import com.assetboard.domain.Dates
 import com.assetboard.ui.bill.BillScreen
 import com.assetboard.ui.theme.AssetBoardTheme
 import kotlinx.coroutines.runBlocking
@@ -31,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.YearMonth
 
 /** 记一笔 from the sheet: keys, category, 保存 and 再记. The pull that opens it is in ScreenshotTest. */
 @RunWith(RobolectricTestRunner::class)
@@ -55,6 +58,21 @@ class BillSheetTest {
     private fun press(vararg keys: String) = keys.forEach { compose.onNodeWithContentDescription(it).performClick() }
 
     private fun bills(c: AppContainer) = runBlocking { c.repository.loadOnce() }.flows.filter { it.kind.isBill }
+
+    @Test fun recordingFromLastMonthKeepsTheBillInThatMonth() {
+        val c = container()
+        val lastMonth = YearMonth.from(AppClock.today()).minusMonths(1)
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) { AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { BillScreen({}, {}) } }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("这个月还没有记账")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("上个月").performClick()
+        compose.onNodeWithContentDescription("记一笔").performClick()
+        press("1")
+        compose.onNodeWithContentDescription("保存").performClick()
+        compose.waitUntil(5_000) { bills(c).isNotEmpty() }
+        assertEquals(lastMonth.atEndOfMonth(), Dates.localDate(bills(c).single().at))
+    }
 
     @Test fun anAmountAndACategoryAreABill() {
         val c = container()

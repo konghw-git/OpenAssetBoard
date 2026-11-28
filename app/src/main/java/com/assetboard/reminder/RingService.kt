@@ -17,6 +17,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -35,11 +37,18 @@ class RingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopRinging()
+            val expected = ReminderToken.from(intent)
+            if (expected == null || token == expected) stopRinging()
+            else if (token == null && startId == 1) stopSelf()
             return START_NOT_STICKY
         }
         val t = intent?.let { ReminderToken.from(it) } ?: run { stopSelf(); return START_NOT_STICKY }
         val title = intent.getStringExtra(AlarmActivity.EXTRA_TITLE).orEmpty()
+        if (t.id == ReminderScheduler.TEST_ID) {
+            // The preview needs no database check. Its stop action works as soon as it is posted.
+            ring(t, title)
+            return START_NOT_STICKY
+        }
         // Started with startForegroundService: it must be in the foreground at once, whatever the
         // check below says, or the system kills the app.
         // Every such start needs it, also while another reminder rings: that one keeps its notification.
@@ -53,8 +62,7 @@ class RingService : Service() {
         // Then checked before anything sounds: the todo may be done, edited or gone by now.
         val container = ReminderScheduler.container(this)
         container.appScope.launch {
-            // The test from the guide names no todo: it rings whatever the database says.
-            val live = t.id == ReminderScheduler.TEST_ID || container.reminders.stillLive(t)
+            val live = container.reminders.stillLive(t)
             handler.post {
                 when {
                     live -> ring(t, title)
@@ -68,13 +76,13 @@ class RingService : Service() {
 
     private fun ring(t: ReminderToken, title: String) {
         val previous = token
-        if (previous != null && previous.id != t.id) {
+        if (previous != null && previous.id != t.id && previous.id != ReminderScheduler.TEST_ID) {
             // A second strong reminder takes over; the first stays as an unhandled note.
             getSystemService(NotificationManager::class.java).notify(Notifier.notificationId(previous.id), Notifier.unhandled(this, this.title, previous))
         }
         token = t
         this.title = title
-        ringingFor = t.id
+        _ringing.value = t
         val n = Notifier.ringing(this, title, t)
         ServiceCompat.startForeground(
             this, Notifier.notificationId(t.id), n,
@@ -82,7 +90,7 @@ class RingService : Service() {
         )
         startSound()
         handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({ timeout() }, MAX_RING_MS)
+        handler.postDelayed({ timeout() }, if (t.id == ReminderScheduler.TEST_ID) TEST_RING_MS else MAX_RING_MS)
     }
 
     private fun startSound() {
@@ -107,7 +115,7 @@ class RingService : Service() {
     private fun timeout() {
         val t = token
         stopRinging()
-        if (t != null) getSystemService(NotificationManager::class.java).notify(Notifier.notificationId(t.id), Notifier.unhandled(this, title, t))
+        if (t != null && t.id != ReminderScheduler.TEST_ID) getSystemService(NotificationManager::class.java).notify(Notifier.notificationId(t.id), Notifier.unhandled(this, title, t))
     }
 
     private fun stopRinging() {
@@ -116,7 +124,7 @@ class RingService : Service() {
         player = null
         vibrator?.cancel()
         vibrator = null
-        ringingFor = null
+        _ringing.value = null
         token = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -127,16 +135,18 @@ class RingService : Service() {
         handler.removeCallbacksAndMessages(null)
         player?.runCatching { release() }
         vibrator?.cancel()
-        ringingFor = null
+        _ringing.value = null
         super.onDestroy()
     }
 
     companion object {
         const val MAX_RING_MS = 5 * 60_000L
+        private const val TEST_RING_MS = 15_000L
         private const val ACTION_STOP = "stop"
 
-        @Volatile var ringingFor: String? = null
-            private set
+        private val _ringing = MutableStateFlow<ReminderToken?>(null)
+        val ringing = _ringing.asStateFlow()
+        val ringingFor: String? get() = ringing.value?.id
 
         /** Falls back to the channel-sound notification when the system refuses the service. */
         fun start(context: Context, token: ReminderToken, title: String) {
@@ -153,9 +163,9 @@ class RingService : Service() {
             }
         }
 
-        fun stop(context: Context) {
-            if (ringingFor == null) return
-            runCatching { context.startService(Intent(context, RingService::class.java).setAction(ACTION_STOP)) }
+        fun stop(context: Context, expected: ReminderToken? = ringing.value) {
+            if (expected == null || ringing.value != expected) return
+            runCatching { context.startService(expected.into(Intent(context, RingService::class.java).setAction(ACTION_STOP))) }
         }
     }
 }

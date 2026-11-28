@@ -215,7 +215,8 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                 }
             }
         }
-        if (creating) BillSheet(null, vm, onDismiss = { creating = false }, onAddAccount = onAddAccount)
+        if (creating) BillSheet(null, vm, onDismiss = { creating = false }, onAddAccount = onAddAccount,
+            initialDate = minOf(month.atEndOfMonth(), AppClock.today()))
         editing?.let { id ->
             val f = l.flows.firstOrNull { it.id == id }
             if (f == null) editing = null else BillSheet(f, vm, onDismiss = { editing = null })
@@ -390,8 +391,9 @@ private fun EmptyMonth(current: Boolean, onRecord: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Text(if (current) "这个月还没有记账" else "这个月没有记账", style = MaterialTheme.typography.titleSmall)
-        Text("下拉列表，或点右上角 + 记一笔", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-        if (current) TextButton(onClick = onRecord, modifier = Modifier.padding(top = 6.dp)) { Text("记一笔") }
+        TextButton(onClick = onRecord, modifier = Modifier.padding(top = 6.dp)) {
+            Text(if (current) "记一笔" else "补记一笔")
+        }
     }
 }
 

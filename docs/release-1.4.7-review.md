@@ -21,3 +21,7 @@ are unchanged.
   zero errors and 40 warnings.
 - No device was connected for an installation or a before/after comparison
   of real user backups. The two VPSs were inspected read-only.
+
+Published commit `5ffada8` as [v1.4.7](https://github.com/konghw-git/OpenAssetBoard/releases/tag/v1.4.7).
+The uploaded APK and R8 mapping matched their local SHA-256 digests. The APK
+signer certificate SHA-256 is `023a85881211eecc6c7ebbe51ecbf0a1f9a65cda7ddc56b355764b5b6af099c3`.

@@ -277,8 +277,18 @@ class ReminderScheduler(private val context: Context, private val container: App
 
     // ------------------------------------------------------------ test from the guide
 
+    private val _testScheduled = MutableStateFlow(false)
+    val testScheduled = _testScheduled.asStateFlow()
+
+    fun cancelTest() {
+        cancelTestAlarms()
+        RingService.ringing.value?.takeIf { it.id == TEST_ID && it.profile == container.profile.id }?.let { RingService.stop(context, it) }
+        nm.cancel(Notifier.notificationId(TEST_ID))
+    }
+
     /** A reminder 15 seconds from now that touches no data; it shows exactly like a real one. */
     fun scheduleTest(strong: Boolean) {
+        cancelTestAlarms()
         val token = ReminderToken(TEST_ID, 0, container.gate.epochNow(), container.profile.id)
         val intent = token.into(Intent(context, ReminderReceiver::class.java).setAction(ReminderReceiver.ACTION_TEST).setData(Uri.parse("assetboard://test/$strong")))
             .putExtra(ReminderReceiver.EXTRA_STRONG, strong)
@@ -291,9 +301,11 @@ class ReminderScheduler(private val context: Context, private val container: App
         } else {
             am.setWindow(AlarmManager.RTC_WAKEUP, at, 60_000, pi)
         }
+        _testScheduled.value = true
     }
 
     fun fireTest(strong: Boolean) {
+        _testScheduled.value = false
         val token = ReminderToken(TEST_ID, 0, container.gate.epochNow(), container.profile.id)
         if (strong) {
             RingService.start(context, token, "测试强提醒")
@@ -334,6 +346,7 @@ class ReminderScheduler(private val context: Context, private val container: App
     }
 
     private fun cancelTestAlarms() {
+        _testScheduled.value = false
         for ((code, strong) in listOf(7_200 to false, 7_201 to true)) {
             val intent = Intent(context, ReminderReceiver::class.java)
                 .setAction(ReminderReceiver.ACTION_TEST)

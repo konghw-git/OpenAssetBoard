@@ -148,7 +148,8 @@ npm start
 
 - 支持 **Android 10（API 29）及以上**。
 - 目标用户是国内手机（vivo / 小米 / OPPO 等）。**提醒的准时性依赖系统后台权限**：安装后请在「设置 → 提醒设置检查」里按引导打开自启动、后台运行、通知和精确闹钟。没有 Google 服务也能用。
-- App 没有上架任何应用商店。从 0.8.0 起可以在「设置 → 应用更新」里直接升级：下载、校验签名、先备份，再交给系统安装；更早的版本需要手动下载安装一次。
+- **从 1.4.6 或更早的官方版升级**：1.4.7 更换了签名。先在旧版分别导出每个本地账号及本地档案的备份，确认文件在下载目录或电脑上可读，再卸载旧版、安装新版并恢复备份。卸载会清除应用数据。
+- 从 1.4.7 起，后续同签名版本可在「设置 → 应用更新」中覆盖安装。
 - 应用名是「日盈」（英文名 Gain，0.9.0 之前叫「强者之路」），包名 `com.assetboard`，仓库名是 OpenAssetBoard——它们是同一个东西。
 
 > ⚠️ 这是个人项目，没有经过专业金融软件的审计。用它管钱之前，请先导入几天的测试数据试一遍，并定期备份。
@@ -181,7 +182,7 @@ source ~/.local/share/dev-dl/android-env.sh
 打 release 包需要自己的签名（仓库里不含任何密钥）：
 
 ```bash
-scripts/create-keystore.sh    # 生成到你自己的目录，务必另存一份
+scripts/create-keystore.sh    # 仅首次为自己的发行版建钥；官方版换机时恢复已有密钥
 ./gradlew assembleRelease     # app/build/outputs/apk/release/app-release.apk
 ```
 
@@ -196,7 +197,7 @@ scripts/dev-test.sh --all      # 全部测试，截图与 app/screenshots/ 的�
 scripts/dev-test.sh --accept   # 界面有意改动后：把这次画出的截图收为新基准图
 ```
 
-截图里的「今天」是固定的一天，基准图不会隔天过期。刚克隆时没有基准图，`--all` 会把每张图列为新增，先 `--accept` 一次。`scripts/publish-release.sh` 发布前跑的就是同一个 `--all`。`docs/images/` 里的图是这些 PNG 缩放、转成 WebP 后的版本，横幅用 `scripts/dev-test.sh --brand` 重画。
+截图里的「今天」是固定的一天，基准图不会隔天过期。换机时先恢复已有的 `app/screenshots/`。全新克隆若没有基准，先跑 `--all` 并检查新增画面，再运行 `--accept` 和 `--all` 确认。`scripts/publish-release.sh` 发布前跑的就是同一个 `--all`。`docs/images/` 里的图是这些 PNG 缩放、转成 WebP 后的版本，横幅用 `scripts/dev-test.sh --brand` 重画。
 
 ## 技术栈
 

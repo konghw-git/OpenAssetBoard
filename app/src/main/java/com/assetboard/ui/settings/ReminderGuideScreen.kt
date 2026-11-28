@@ -50,6 +50,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.glassBarColors
 import com.assetboard.reminder.ReminderScheduler
+import com.assetboard.reminder.RingService
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.verticalScrollWithIndicator
@@ -74,6 +76,9 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
     val container = LocalContainer.current
     val context = LocalContext.current
     val reminders = container.reminders
+    val testScheduled by reminders.testScheduled.collectAsStateWithLifecycle()
+    val ringing by RingService.ringing.collectAsStateWithLifecycle()
+    val testRinging = ringing?.id == ReminderScheduler.TEST_ID && ringing?.profile == container.profile.id
     var tick by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner) {
@@ -107,10 +112,24 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().padding(padding).verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                "vivo 会主动清理后台。按下面逐项打开，提醒才能准时；做完后用最下面的按钮各测一次。",
-                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp),
-            )
+            SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
+                Text("测试提醒", style = MaterialTheme.typography.titleSmall)
+                val hint = when {
+                    testRinging -> "正在测试声音和振动，15 秒后自动停止。"
+                    testScheduled -> "已安排测试，可以锁屏等待提醒。"
+                    exact == Check.MISSING -> "选一种提醒测试。开启精确闹钟后可在 15 秒后触发。"
+                    else -> "选择提醒后锁屏，15 秒后检查是否收到。"
+                }
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                if (testScheduled || testRinging) {
+                    Button(onClick = reminders::cancelTest, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        Text(if (testRinging) "停止测试响铃" else "取消测试")
+                    }
+                } else Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { reminders.scheduleTest(strong = false) }, modifier = Modifier.weight(1f)) { Text("测试普通提醒") }
+                    Button(onClick = { reminders.scheduleTest(strong = true) }, modifier = Modifier.weight(1f)) { Text("测试强提醒") }
+                }
+            }
             Step("1. 通知权限", "没有它，任何提醒都无法显示。", notif) {
                 if (Build.VERSION.SDK_INT >= 33 && !ReminderScheduler.hasNotificationPermission(context)) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else context.openFirst(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
@@ -139,14 +158,6 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     Intent("permission.intent.action.softPermissionDetail").putExtra("packagename", pkg),
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
                 )
-            }
-            SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
-                Text("测试", style = MaterialTheme.typography.titleSmall)
-                Text("点按钮后锁屏等 15 秒，看提醒是否按时出现。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { reminders.scheduleTest(strong = false) }, modifier = Modifier.weight(1f)) { Text("测试普通提醒") }
-                    Button(onClick = { reminders.scheduleTest(strong = true) }, modifier = Modifier.weight(1f)) { Text("测试强提醒") }
-                }
             }
         }
     }

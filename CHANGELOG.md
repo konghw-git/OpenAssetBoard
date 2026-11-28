@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-11-29
+
+- 测试强提醒可从锁屏、通知或提醒设置页停止声音和振动，15 秒后自动停止。等待测试期间可直接取消。
+- 首页和盘点支持粘贴金额算式。盘点会标出需要核对的金额，切换日期可找回已填的草稿。
+- 浏览历史月份时可直接补记账单，日期默认选中该月最后一天。
+
+1.4.7 用户可直接覆盖升级。使用 1.4.6 或更早官方版时，请先在旧版导出各档案的备份并确认文件可读，再卸载旧版、安装新版并恢复备份。
+
 ## [1.4.7] - 2026-11-28
 
 ### 更换 Android 签名
@@ -1166,7 +1174,9 @@ between minor versions; backup format v3 reads v1 and v2.
 - Reminder punctuality depends on the phone's autostart and background permissions; the in-app
   checklist walks through them.
 
-[Unreleased]: https://github.com/konghw-git/OpenAssetBoard/compare/v0.9.10...HEAD
+[Unreleased]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.8...HEAD
+[1.4.8]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.7...v1.4.8
+[1.4.7]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.6...v1.4.7
 [0.9.11]: https://github.com/konghw-git/OpenAssetBoard/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/konghw-git/OpenAssetBoard/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/konghw-git/OpenAssetBoard/compare/v0.9.8...v0.9.9

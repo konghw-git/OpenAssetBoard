@@ -158,6 +158,7 @@ fun BillSheet(
     onDismiss: () -> Unit,
     presetAccount: String? = null,
     onAddAccount: (() -> Unit)? = null,
+    initialDate: LocalDate = AppClock.today(),
 ) {
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
@@ -179,7 +180,7 @@ fun BillSheet(
     }
     var input by rememberSaveable { mutableStateOf(existing?.let { Money.toInput(it.amount).removeSuffix(".00") }.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(existing?.note.orEmpty()) }
-    var date by rememberSaveable { mutableStateOf((existing?.at?.let(Dates::localDate) ?: AppClock.today()).toString()) }
+    var date by rememberSaveable { mutableStateOf((existing?.at?.let(Dates::localDate) ?: initialDate).toString()) }
     var accountId by rememberSaveable {
         mutableStateOf(existing?.let(Bills::accountOf) ?: presetAccount?.takeIf { id -> Bills.usableAccounts(l).any { it.id == id } } ?: Bills.suggestAccount(l, vm.lastAccount(false)))
     }
