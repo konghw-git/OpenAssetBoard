@@ -4,7 +4,7 @@
 
 它不解析账本，不参与合并，也不保存第二套数据模型。App 仍然是本地优先的：不登录时行为完全不变；登录后把现有的 `BackupFile` JSON 上传到这里，换设备或重装时再下载回来。两边都改过时，合并由客户端在本机完成（记录级 LWW），服务端仍只是一个带 revision 的哑快照存储。
 
-> 当前状态：服务端已部署在东京 VPS 的 `https://tyo.magnusk.top:9443`，Android 端的「设置 › 账号与同步」已经接入。当前实例的管理员账号是 `konghw`，初始密码在 VPS 的 `/root/assetboard-login.txt`（权限 600）。
+> 生产入口为 `https://gain.magnusk.top`。网页和 Android 的「设置 › 账号与同步」共用美国 VPS 上的同步服务。
 
 ## 设计边界
 
@@ -147,7 +147,7 @@ X-Updated-At: 1793075494
 
 ## 部署到 VPS
 
-实例跑在东京 VPS（Ubuntu 24.04，1 GB 内存）的原生 systemd 服务上。那台机器的 443/8443 已被 sing-box 占用，所以 HTTPS 用 9443，并由 Caddy 通过 80 端口的 HTTP-01 自动申请证书。
+美国 VPS 使用 systemd 运行网页和同步服务，由 Docker Caddy 在 HTTPS 443 接入，并通过私有网桥转发。以下是 Caddy 与后端直接运行在同一主机上的部署示例。
 
 1. 建用户和目录（数据属主是运行服务的 `assetboard` 用户）：
 
@@ -185,22 +185,30 @@ X-Updated-At: 1793075494
    curl -fsS http://127.0.0.1:18090/healthz
    ```
 
-3. Caddy（`/etc/caddy/Caddyfile`）只加一个站点块，443/8443 不要动：
+3. 配置 Caddy，将 API 和健康检查转发到同步服务，其余请求转发到网页服务：
 
    ```caddyfile
-   tyo.magnusk.top:9443 {
+   gain.magnusk.top {
        encode zstd gzip
-       reverse_proxy 127.0.0.1:18090
+       @sync path /v1 /v1/* /healthz
+       handle @sync {
+           reverse_proxy 127.0.0.1:18090
+       }
+       handle {
+           reverse_proxy 127.0.0.1:14173 {
+               header_up X-Gain-Client-IP {remote_host}
+           }
+       }
    }
    ```
 
    ```bash
    sudo caddy validate --config /etc/caddy/Caddyfile
    sudo systemctl reload caddy
-   curl -fsS https://tyo.magnusk.top:9443/healthz
+   curl -fsS https://gain.magnusk.top/healthz
    ```
 
-4. 备份：`assetboard-backup.timer` 每天 03:55（Asia/Shanghai）调用 `assetboard-server backup`，产物放在 `/var/backups/assetboard`，保留 7 天。
+4. 备份：`assetboard-backup.timer` 每天运行，备份放在 `/var/backups/assetboard`。用 `systemctl list-timers assetboard-backup.timer` 查看上次和下次运行时间。
 
 > 目标机器若已有 Docker 和 Caddy，也可以按 `compose.example.yaml` 用容器部署；此时服务地址改成 `assetboard:8090`，并让 Caddy 和容器在同一个 Docker 网络里。不要发布 8090 到公网。
 
@@ -223,7 +231,7 @@ sudo rm -f /opt/assetboard/data/assetboard.db-wal /opt/assetboard/data/assetboar
 sudo chown assetboard:assetboard /opt/assetboard/data/assetboard.db
 sudo chmod 600 /opt/assetboard/data/assetboard.db
 sudo systemctl start assetboard
-curl -fsS https://tyo.magnusk.top:9443/healthz
+curl -fsS https://gain.magnusk.top/healthz
 ```
 
 ## 测试

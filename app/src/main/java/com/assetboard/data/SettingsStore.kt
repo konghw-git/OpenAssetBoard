@@ -3,7 +3,7 @@ package com.assetboard.data
 import android.content.Context
 import androidx.core.content.edit
 import com.assetboard.BuildConfig
-import com.assetboard.data.sync.LEGACY_SYNC_SERVER_URL
+import com.assetboard.data.sync.currentSyncServerUrl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,12 +66,7 @@ class SettingsStore(context: Context) {
 
     /** The self-hosted server the account page signs in to; a fork sets its own default. */
     private val _syncServerUrl = MutableStateFlow(
-        when (val stored = prefs.getString(KEY_SYNC_SERVER, null)) {
-            null -> BuildConfig.SYNC_BASE_URL
-            // A carried-over preference must not point at the server that was moved away from.
-            LEGACY_SYNC_SERVER_URL -> BuildConfig.SYNC_BASE_URL
-            else -> stored
-        },
+        prefs.getString(KEY_SYNC_SERVER, null)?.let(::currentSyncServerUrl) ?: BuildConfig.SYNC_BASE_URL,
     )
     val syncServerUrl: StateFlow<String> = _syncServerUrl.asStateFlow()
 

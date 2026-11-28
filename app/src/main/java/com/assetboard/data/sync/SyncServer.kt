@@ -1,8 +1,8 @@
 package com.assetboard.data.sync
 
-/**
- * The self-hosted server before the October 2026 move from the US VPS to the Tokyo one. Profiles
- * and preferences still holding it are pointed at the current default, so an upgrade keeps the
- * existing login instead of silently calling a server that no longer exists.
- */
-internal const val LEGACY_SYNC_SERVER_URL = "https://khw-asset.216-158-79-137.sslip.io"
+import com.assetboard.BuildConfig
+
+internal fun currentSyncServerUrl(url: String): String = when (url.trimEnd('/')) {
+    "https://khw-asset.216-158-79-137.sslip.io", "https://tyo.magnusk.top:9443" -> BuildConfig.SYNC_BASE_URL
+    else -> url
+}

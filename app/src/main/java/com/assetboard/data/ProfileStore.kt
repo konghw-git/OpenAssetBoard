@@ -3,8 +3,7 @@ package com.assetboard.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.core.content.edit
-import com.assetboard.BuildConfig
-import com.assetboard.data.sync.LEGACY_SYNC_SERVER_URL
+import com.assetboard.data.sync.currentSyncServerUrl
 import com.assetboard.domain.AppClock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -106,12 +105,12 @@ class ProfileStore(private val context: Context) {
         val list = prefs.getString(KEY_PROFILES, null)
             ?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }
             .orEmpty()
-        if (BuildConfig.SYNC_BASE_URL == LEGACY_SYNC_SERVER_URL) return list
         var moved = false
         val migrated = list.map { profile ->
-            if (profile.serverUrl == LEGACY_SYNC_SERVER_URL) {
+            val serverUrl = profile.serverUrl?.let(::currentSyncServerUrl)
+            if (profile.serverUrl != serverUrl) {
                 moved = true
-                profile.copy(serverUrl = BuildConfig.SYNC_BASE_URL)
+                profile.copy(serverUrl = serverUrl)
             } else {
                 profile
             }

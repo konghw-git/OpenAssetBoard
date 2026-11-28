@@ -9,7 +9,7 @@ const root = path.resolve(fileURLToPath(new URL('./public/', import.meta.url)));
 const LIMIT = 32 * 1024 * 1024;
 const types = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.json':'application/json','.webmanifest':'application/manifest+json'};
 
-export function createApp({upstream = 'https://tyo.magnusk.top:9443', fetcher = fetch, secure = false, trustProxy = false} = {}) {
+export function createApp({upstream = 'https://gain.magnusk.top', fetcher = fetch, secure = false, trustProxy = false} = {}) {
   const target = new URL(upstream);
   if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(target.hostname))) throw Error('Upstream must use HTTPS, except on loopback');
   const sessions = new Map();

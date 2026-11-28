@@ -16,7 +16,7 @@ Open it and see what you're worth, what you have to do and what happened today. 
 [![Web](https://img.shields.io/badge/Web-browser-1E5B4F?style=flat-square)](#web-client)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#stack)
 
-[Open Gain on the web](https://tyo.magnusk.top:9443/) · [Download for Android](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
+[Open Gain on the web](https://gain.magnusk.top/) · [Download for Android](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 
 **English** · [简体中文](README.md)
 
@@ -101,7 +101,7 @@ The web client covers assets and bills, todos and habits, diary, notes, weekly r
 
 The web client keeps user data in page memory and reloads it from the server after a refresh or close. Interface preferences such as theme and amount visibility remain in the browser. Wait for the synced status before closing the page: changes not yet uploaded may be lost. Browser reminders require the page to stay open; use Android for reminders after closing it.
 
-**Use it online at [tyo.magnusk.top:9443](https://tyo.magnusk.top:9443/)**. Sign in with an existing Gain account; public registration is not available.
+**Use it online at [gain.magnusk.top](https://gain.magnusk.top/)**. Sign in with an existing Gain account; public registration is not available.
 
 The client lives in [`web/`](web/). To run it locally with Node.js 24 or later:
 

@@ -5,4 +5,8 @@
 *.bat text eol=crlf
 *.sh text eol=lf
 
+# The Bash release script reads version metadata and notes from these files.
+/app/build.gradle.kts text eol=lf
+/CHANGELOG.md text eol=lf
+
 *.jar binary

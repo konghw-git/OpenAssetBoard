@@ -1,7 +1,6 @@
 package com.assetboard.data
 
 import android.app.Application
-import com.assetboard.data.sync.LEGACY_SYNC_SERVER_URL
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
@@ -89,12 +88,17 @@ class ProfileStoreTest {
 
     @Test fun profilesPointingAtTheMovedServerFollowTheNewDefault() {
         val store = ProfileStore(context)
+        val tokyo = "https://tyo.magnusk.top:9443"
+        store.save(Profile(id = "p-tokyo", dbFile = "tokyo.db", serverUrl = tokyo, createdAt = 10))
+        SettingsStore(context).setSyncServerUrl(tokyo)
+        assertEquals("https://gain.magnusk.top", SettingsStore(context).syncServerUrl.value)
+        assertEquals("https://gain.magnusk.top", store.byId("p-tokyo")?.serverUrl)
         store.save(
             Profile(
                 id = "p-moved",
                 dbFile = "asset-board-p-moved.db",
                 username = "konghw",
-                serverUrl = LEGACY_SYNC_SERVER_URL,
+                serverUrl = "https://khw-asset.216-158-79-137.sslip.io",
                 createdAt = 20,
             ),
         )

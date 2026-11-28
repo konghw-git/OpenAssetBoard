@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.7] - 2026-11-28
+
+### 更换 Android 签名
+
+- 从 1.4.6 或更早版本迁移时，请先在旧版导出备份，将文件保存到下载目录或电脑并确认可读取，然后卸载旧版、安装 1.4.7 并恢复备份。卸载会清除应用内的数据。
+- 1.4.7 起使用新的签名证书，后续使用该证书的版本可以覆盖升级。
+- Android 同步和网页端默认使用美国入口 `https://gain.magnusk.top`。已保存的旧官方地址自动迁移，自建服务器地址继续有效。
+
 ## [1.4.6] - 2026-11-11
 
 ### Changed

@@ -16,7 +16,7 @@
 [![Web](https://img.shields.io/badge/Web-浏览器-1E5B4F?style=flat-square)](#网页端)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#技术栈)
 
-[打开日盈网页版](https://tyo.magnusk.top:9443/) · [下载 Android 版](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
+[打开日盈网页版](https://gain.magnusk.top/) · [下载 Android 版](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 
 [English](README.en.md) · **简体中文**
 
@@ -101,7 +101,7 @@
 
 网页中的业务数据只保存在页面内存中，刷新或关闭后从服务器重新读取；主题和隐藏金额等界面偏好保存在浏览器中。关闭页面前请确认状态显示「已与云端同步」，未上传的改动可能丢失。浏览器提醒需要页面保持打开，关闭页面后的提醒请使用 Android。
 
-**在线使用：[tyo.magnusk.top:9443](https://tyo.magnusk.top:9443/)**。使用已有的日盈账号登录；没有公开注册入口。
+**在线使用：[gain.magnusk.top](https://gain.magnusk.top/)**。使用已有的日盈账号登录；没有公开注册入口。
 
 网页代码位于 [`web/`](web/)，本地运行需要 Node.js 24 或以上：
 

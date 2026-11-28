@@ -13,8 +13,8 @@ cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091
 [ -f "$HOME/.local/share/dev-dl/android-env.sh" ] && source "$HOME/.local/share/dev-dl/android-env.sh"
 
-# The release key's certificate; every release so far is signed with it.
-RELEASE_CERT_SHA256="150609abe6d702ca6c254d3b413dd51c361884b9367461ab40f2c1a756d6f95d"
+# Personal release key used after the published v1.4.6.
+RELEASE_CERT_SHA256="023a85881211eecc6c7ebbe51ecbf0a1f9a65cda7ddc56b355764b5b6af099c3"
 
 VERSION="$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)"
 CODE="$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' app/build.gradle.kts)"
