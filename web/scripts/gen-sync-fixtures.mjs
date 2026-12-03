@@ -10,6 +10,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, contentHash, rowKey, rowKeyFields } from '../public/canonical.js';
 import { merge } from '../public/merge.js';
+import { defaultGroups } from '../public/default-groups.js';
 import { rng, side } from '../test/helpers/random-side.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -240,11 +241,12 @@ async function add(name, a, b) {
 
 {
   const a = blank();
-  a.groups = [group({ name: 'Ga', changedAt: 100, changeId: 'a' })];
-  a.accounts = [account({ changedAt: 130, changeId: 'a' })];
+  const id = 'category#A|%7C';
+  a.groups = [group({ id, name: 'Ga', changedAt: 100, changeId: 'a' })];
+  a.accounts = [account({ groupId:id, changedAt: 130, changeId: 'a' })];
   const b = blank();
-  b.groups = [group({ name: 'Gb', changedAt: 90, changeId: 'b' })];
-  b.tombstones = [{ table: 'groups', rowKey: 'groups#g', deletedAt: 120, changeId: 'T:del' }];
+  b.groups = [group({ id, name: 'Gb', changedAt: 90, changeId: 'b' })];
+  b.tombstones = [{ table: 'groups', rowKey: rowKey('groups', a.groups[0]), deletedAt: 120, changeId: 'T:del' }];
   await add('a newer child resurrects the content winner of a deleted group', a, b);
 }
 
@@ -267,6 +269,8 @@ async function add(name, a, b) {
   const b = blank();
   b.tombstones = [{ table: 'todoLists', rowKey: 'todoLists#l1', deletedAt: 100, changeId: 'T:purge' }];
   await add('a purged list leaves its todos in the inbox and drops its sections', a, b);
+  a.todoSections[0].changedAt = 130;
+  await add('a concurrently edited section preserves its list and task membership', a, b);
 }
 
 {
@@ -420,6 +424,15 @@ for (const [table, draftTable, fields] of [
   conflicted[draftTable] = [];
   conflicted.tombstones.push({ table: draftTable, rowKey: rowKey(draftTable, draft), deletedAt: 30, changeId: 'T:discard' });
   await add(`a discarded ${draftTable} archive stays deleted on an old-body replay`, conflicted, a);
+}
+{
+  const a = blank(), b = blank();
+  a.groups = defaultGroups.map(g => ({ ...g, id: `phone-${g.sortOrder}`, changedAt: 10, changeId: 'phone-seed' }));
+  b.groups = defaultGroups.map(g => ({ ...g }));
+  a.groups.push(group({ id: 'custom', name: '储蓄账户', colorIndex: 1, sortOrder: 5 }));
+  a.accounts = [account({ id: 'savings', groupId: 'phone-1' })];
+  b.accounts = [account({ id: 'disabled', groupId: 'default-debt', isDisabled: true })];
+  await add('independent default groups retain occupied IDs and one copy of each empty slot', a, b);
 }
 await add('two empty files merge to an empty file', blank(), blank());
 

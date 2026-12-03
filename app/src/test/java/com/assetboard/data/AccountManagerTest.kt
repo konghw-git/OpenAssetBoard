@@ -47,6 +47,7 @@ class AccountManagerTest {
         var revisionSnapshot: RemoteSnapshot? = null
         var revisionsList: List<RemoteMeta> = emptyList()
         val uploads = mutableListOf<Pair<Long, String>>()
+        var conflictsRemaining = 0
         var logouts = 0
         var probeError: Exception? = null
         var probeCount = 0
@@ -115,7 +116,31 @@ class AccountManagerTest {
             contentHash: String,
         ): Long {
             uploads += baseRevision to contentHash
+            if (conflictsRemaining > 0) {
+                conflictsRemaining--
+                throw ApiException("revision changed", 409)
+            }
             return baseRevision + 1
+        }
+    }
+
+    @Test fun repeatedUploadConflictsWithAnEmptyDownloadAreBoundedAndRetryable() = runBlocking {
+        val store = ProfileStore(context)
+        val local = store.active()
+        val fake = FakeGateway()
+        val container = AppContainer(context, local, local.dbFile, store, {}, fake)
+        try {
+            container.account.login("https://example.com", "alice", "password")
+            fake.uploads.clear()
+            fake.conflictsRemaining = 8
+            assertEquals(SyncOutcome.RETRY, container.account.syncNow())
+            assertTrue(fake.uploads.size in 1..4)
+            assertNotNull(container.account.state.value.error)
+            fake.conflictsRemaining = 0
+            assertEquals(SyncOutcome.DONE, container.account.syncNow())
+            assertNull(container.account.state.value.error)
+        } finally {
+            container.close()
         }
     }
 

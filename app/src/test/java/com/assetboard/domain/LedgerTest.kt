@@ -170,5 +170,6 @@ class MoneyTest {
         assertEquals("12.50%", Money.percent(125, 1_000))
         assertEquals("0.33%", Money.percent(1, 300))
         assertEquals("0.00%", Money.percent(5, 0))
+        assertEquals("-100.00%", Money.percent(Long.MIN_VALUE, Long.MIN_VALUE))
     }
 }

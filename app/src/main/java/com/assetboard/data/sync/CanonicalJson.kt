@@ -61,6 +61,10 @@ object CanonicalJson {
         return "$table#${parts.joinToString("|")}"
     }
 
+    /** Raw foreign-key value for a single-ID parent's tombstone. Unescape percent last. */
+    fun singleId(rowKey: String): String =
+        rowKey.substringAfter('#').replace("%23", "#").replace("%7C", "|").replace("%25", "%")
+
     /** Canonical JSON text of a BackupFile-shaped object. */
     fun canonicalJson(file: JsonObject): String = buildString {
         append('{')

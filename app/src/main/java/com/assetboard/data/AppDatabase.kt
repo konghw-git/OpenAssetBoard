@@ -80,6 +80,9 @@ interface LedgerDao {
     @Query("SELECT COUNT(*) FROM accounts WHERE group_id = :groupId")
     suspend fun accountCountInGroup(groupId: String): Int
 
+    @Query("SELECT DISTINCT group_id FROM accounts")
+    suspend fun usedGroupIds(): List<String>
+
     @Query("SELECT COUNT(*) FROM flows WHERE from_account_id = :accountId OR to_account_id = :accountId")
     suspend fun flowCount(accountId: String): Int
 
@@ -130,6 +133,7 @@ interface LedgerDao {
 
     @Query("SELECT * FROM tombstones") suspend fun tombstones(): List<Tombstone>
     @Query("SELECT * FROM tombstones WHERE tbl = :table AND row_key = :rowKey") suspend fun tombstone(table: String, rowKey: String): Tombstone?
+    @Query("DELETE FROM tombstones WHERE tbl = :table AND row_key = :rowKey") suspend fun deleteTombstone(table: String, rowKey: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putTombstones(items: List<Tombstone>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putTombstone(tombstone: Tombstone)
     @Query("DELETE FROM tombstones") suspend fun clearTombstones()

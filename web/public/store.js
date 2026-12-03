@@ -5,14 +5,14 @@ import { merge } from './merge.js';
 let expectedUser = null;
 
 /** The small JSON proxy in server.mjs; errors carry the HTTP status and a 409's revision. */
-export async function api(path, options = {}) {
+export async function api(path, options = {}, owner = expectedUser) {
   const r = await fetch(`/api${path}`, {
     ...options,
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-Gain-Request': '1',
-      ...(expectedUser ? { 'X-Gain-User': expectedUser } : {}),
+      ...(owner ? { 'X-Gain-User': owner } : {}),
       ...options.headers,
     },
   });
@@ -38,7 +38,7 @@ export class Store extends EventTarget {
     super();
     expectedUser = user.id;
     this.user = user;
-    this.request = options.request || api;
+    this.request = options.request || ((path, opts) => api(path, opts, user.id));
     this.lockProvider = options.lock;
     this.now = options.now || (() => Date.now());
     this.channel = options.channel === undefined ? new BroadcastChannel('gain-data') : options.channel;
@@ -147,8 +147,11 @@ export class Store extends EventTarget {
         this.emit();
       }
     }
-    if (this.state.dirty) this.error = '云端更新频繁，稍后会自动重试';
-    this.emit();
+    if (this.state.dirty) {
+      this.error = '云端更新频繁，稍后会自动重试';
+      this.emit();
+      throw Error(this.error);
+    }
   }
 
   /** Pulls the remote snapshot and merges it into the in-memory data. Caller holds the lock. */

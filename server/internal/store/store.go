@@ -447,8 +447,8 @@ func (s *Store) PutBlob(ctx context.Context, userID string, base int64, b Blob, 
 		// The revision being replaced becomes history before the row is updated.
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sync_history(user_id, revision, content_hash, format_version, schema_version, size, data, created_at)
-			SELECT user_id, revision, content_hash, format_version, schema_version, size, data, ?
-			FROM sync_blobs WHERE user_id = ?`, now.Unix(), userID); err != nil {
+			SELECT user_id, revision, content_hash, format_version, schema_version, size, data, updated_at
+			FROM sync_blobs WHERE user_id = ?`, userID); err != nil {
 			if isUniqueViolation(err) {
 				return 0, ErrConflict
 			}

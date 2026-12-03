@@ -95,20 +95,20 @@ func TestPutBlobRevisionAndHistory(t *testing.T) {
 	if _, err := s.PutBlob(ctx, user.ID, 0, blob("stale"), now); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale put = %v", err)
 	}
-	if rev, err := s.PutBlob(ctx, user.ID, 1, blob("b"), now); err != nil || rev != 2 {
+	if rev, err := s.PutBlob(ctx, user.ID, 1, blob("b"), now.Add(time.Hour)); err != nil || rev != 2 {
 		t.Fatalf("put b = %d, %v", rev, err)
 	}
-	if rev, err := s.PutBlob(ctx, user.ID, 2, blob("c"), now); err != nil || rev != 3 {
+	if rev, err := s.PutBlob(ctx, user.ID, 2, blob("c"), now.Add(2*time.Hour)); err != nil || rev != 3 {
 		t.Fatalf("put c = %d, %v", rev, err)
 	}
 	// History is 3 in this test: current 3 plus revisions 1 and 2.
-	if _, err := s.GetRevision(ctx, user.ID, 1); err != nil {
-		t.Fatalf("revision 1 missing: %v", err)
+	if first, err := s.GetRevision(ctx, user.ID, 1); err != nil || first.UpdatedAt.Unix() != now.Unix() {
+		t.Fatalf("revision 1 must keep its original save time: got %v, %v", first.UpdatedAt, err)
 	}
 	if _, err := s.GetRevision(ctx, user.ID, 2); err != nil {
 		t.Fatalf("revision 2 missing: %v", err)
 	}
-	if rev, err := s.PutBlob(ctx, user.ID, 3, blob("d"), now); err != nil || rev != 4 {
+	if rev, err := s.PutBlob(ctx, user.ID, 3, blob("d"), now.Add(3*time.Hour)); err != nil || rev != 4 {
 		t.Fatalf("put d = %d, %v", rev, err)
 	}
 	if _, err := s.GetRevision(ctx, user.ID, 1); !errors.Is(err, ErrNotFound) {

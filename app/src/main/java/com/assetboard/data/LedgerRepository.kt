@@ -9,8 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 fun newId(): String = UUID.randomUUID().toString()
@@ -52,6 +55,7 @@ class LedgerRepository(
         combine(dao.observeGroups(), dao.observeAccounts(), dao.observeValuations(), ::Triple),
         combine(dao.observeFlows(), dao.observeSnapshots(), dao.observeSnapshotItems(), ::Triple),
     ) { (g, a, v), (f, s, i) -> LedgerData(g, a, v, f, s, i) }
+        .onStart { repairLegacyDefaultGroups() }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, null)
 
@@ -404,13 +408,44 @@ class LedgerRepository(
     /** Groups only, for someone starting from scratch. */
     suspend fun seedDefaultGroups() = write {
         if (dao.groups().isNotEmpty()) return@write
-        val stamp = ChangeStamps.stamp(clock())
-        listOf("现金账户" to false, "储蓄账户" to false, "虚拟账户" to false, "负债账户" to true, "投资账户" to false)
-            .forEachIndexed { i, (name, liability) ->
-                dao.insertGroup(
-                    AccountGroup(newId(), name, liability, colorIndex = i, sortOrder = i, changedAt = stamp.at, changeId = stamp.id),
-                )
+        val stamp by lazy { ChangeStamps.stamp(clock()) }
+        for (group in DefaultAccountGroups.templates) {
+            val key = RowKey.of("groups", group.id)
+            if (dao.tombstone("groups", key) == null) {
+                dao.insertGroup(group)
+            } else {
+                // Explicitly starting over after deleting every group is a new local edit.
+                dao.deleteTombstone("groups", key)
+                dao.insertGroup(group.copy(changedAt = stamp.at, changeId = stamp.id))
             }
+        }
+    }
+
+    private suspend fun repairLegacyDefaultGroups() {
+        suspend fun redundant(): List<AccountGroup> {
+            val groups = dao.groups()
+            if (groups.size <= DefaultAccountGroups.templates.size) return emptyList()
+            return DefaultAccountGroups.redundant(groups, dao.usedGroupIds().toSet())
+        }
+        while (true) {
+            val epoch = gate.bound()
+            if (redundant().isEmpty()) return
+            try {
+                withContext(epoch) {
+                    write {
+                        // Recheck under the transaction: an account may just have joined a group.
+                        for (group in redundant()) {
+                            dao.putTombstone(DefaultAccountGroups.tombstone(group))
+                            dao.deleteGroup(group)
+                        }
+                    }
+                }
+                return
+            } catch (_: WriteRejected) {
+                // After a concurrent restore (including a rollback), inspect the new state.
+                gate.frozen.first { !it }
+            }
+        }
     }
 }
 

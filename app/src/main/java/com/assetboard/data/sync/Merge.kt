@@ -1,5 +1,7 @@
 package com.assetboard.data.sync
 
+import com.assetboard.data.AccountGroup
+import com.assetboard.data.DefaultAccountGroups
 import com.assetboard.data.sync.CanonicalJson.canonicalValue
 import com.assetboard.data.sync.CanonicalJson.rowKey
 import kotlinx.serialization.json.JsonArray
@@ -355,6 +357,7 @@ object Merge {
                 val repaired = repairs()
                 if (!changed && !repaired) break
             }
+            removeDuplicateDefaultGroups()
             // Counted once: it reports a condition, it does not repair anything.
             repairSameInstant()
 
@@ -368,6 +371,26 @@ object Merge {
             // The toast only needs the counts, but both devices must phrase the merge the same way.
             adjustments.sortBy { it.rule }
             return Result(JsonObject(data), adjustments.toList())
+        }
+
+        private fun removeDuplicateDefaultGroups() {
+            val rows = out.getValue("groups")
+            if (rows.size <= DefaultAccountGroups.templates.size) return
+            val groups = rows.mapNotNull { row ->
+                AccountGroup(
+                    id = row.string("id") ?: return@mapNotNull null,
+                    name = row.string("name") ?: return@mapNotNull null,
+                    isLiability = row.bool("isLiability"),
+                    colorIndex = row.long("colorIndex")?.toInt() ?: 0,
+                    sortOrder = row.long("sortOrder")?.toInt() ?: 0,
+                    changedAt = row.long("changedAt") ?: 0L,
+                    changeId = row.string("changeId").orEmpty(),
+                )
+            }
+            val used = out.getValue("accounts").mapNotNullTo(mutableSetOf()) { it.string("groupId") }
+            val redundant = DefaultAccountGroups.redundant(groups, used).mapTo(mutableSetOf()) { it.id }
+            for (row in rows.filter { it.string("id") in redundant }) dropRow("groups", row, "default-group")
+            note("default-group", redundant.size, "已清理重复的空默认分组")
         }
 
         // ------------------------------------------------------------ row union
@@ -645,7 +668,7 @@ object Merge {
             // groups ← accounts (RESTRICT)
             for ((key, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "groups") continue
-                val id = tomb.string("rowKey").orEmpty().drop("groups#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 val children = out.getValue("accounts").filter { it.string("groupId") == id }
                 if (children.isEmpty()) continue
                 val newer = children.filter { compareVersion(contentVersion(it), tombVersion(tomb)) > 0 }
@@ -670,7 +693,7 @@ object Merge {
             // accounts ← flows and valuations (RESTRICT)
             for ((key, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "accounts") continue
-                val id = tomb.string("rowKey").orEmpty().drop("accounts#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 val children = out.getValue("flows")
                     .filter { it.string("fromAccountId") == id || it.string("toAccountId") == id }
                     .map(::contentVersion) +
@@ -695,7 +718,7 @@ object Merge {
             // valuations ← snapshotItems (CASCADE)
             for ((key, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "valuations") continue
-                val id = tomb.string("rowKey").orEmpty().drop("valuations#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 val items = out.getValue("snapshotItems").filter { it.string("valuationId") == id }
                 if (items.isEmpty()) continue
                 val pooled = pool[key]
@@ -715,7 +738,7 @@ object Merge {
             // notes ← noteSources (CASCADE)
             for ((key, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "notes") continue
-                val id = tomb.string("rowKey").orEmpty().drop("notes#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 val sources = out.getValue("noteSources").filter { it.string("noteId") == id }
                 if (sources.isEmpty()) continue
                 val pooled = pool[key]
@@ -735,7 +758,7 @@ object Merge {
             // todos ← checklistItems (CASCADE), and completion rows lose their source (SET_NULL)
             for ((key, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "todos") continue
-                val id = tomb.string("rowKey").orEmpty().drop("todos#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 val items = out.getValue("checklistItems").filter { it.string("todoId") == id }
                 val completions = out.getValue("todos").filter { it.string("repeatSourceId") == id }
                 if (items.isEmpty() && completions.isEmpty()) continue
@@ -765,9 +788,26 @@ object Merge {
 
             // SET_NULL lists and sections: a purged list leaves its todos in the inbox.
             for (table in listOf("todoLists", "todoSections")) {
-                for ((_, tomb) in tombs.toList()) {
+                for ((key, tomb) in tombs.toList()) {
                     if (tomb.string("table") != table) continue
-                    val id = tomb.string("rowKey").orEmpty().drop(table.length + 1)
+                    val id = CanonicalJson.singleId(key)
+                    if (table == "todoLists") {
+                        val sections = out.getValue("todoSections").filter { it.string("listId") == id }
+                        val newer = sections.filter { isLive(it) && compareVersion(contentVersion(it), tombVersion(tomb)) > 0 }
+                        val parent = pool[key]?.copy()
+                        if (parent != null && newer.isNotEmpty()) {
+                            setContent(parent, repairStamp("R10", table, parent, newer.map(::contentVersion) + tombVersion(tomb)))
+                            out.getValue(table).add(parent)
+                            tombs.remove(key)
+                            note("R10", 1, "清单已随较新的分区恢复")
+                            changed = true
+                            continue
+                        }
+                        for (section in sections) {
+                            dropRow("todoSections", section, "orphan")
+                            changed = true
+                        }
+                    }
                     val field = if (table == "todoLists") "listId" else "sectionId"
                     for (todo in out.getValue("todos").filter { it.string(field) == id }) {
                         todo.put(field, JsonNull)
@@ -777,19 +817,13 @@ object Merge {
                         )
                         changed = true
                     }
-                    if (table == "todoLists") {
-                        for (section in out.getValue("todoSections").filter { it.string("listId") == id }) {
-                            dropRow("todoSections", section, "orphan")
-                            changed = true
-                        }
-                    }
                 }
             }
 
             // SET_NULL topics: notes become 未归类.
             for ((_, tomb) in tombs.toList()) {
                 if (tomb.string("table") != "noteTopics") continue
-                val id = tomb.string("rowKey").orEmpty().drop("noteTopics#".length)
+                val id = CanonicalJson.singleId(tomb.string("rowKey").orEmpty())
                 for (note in out.getValue("notes").filter { it.string("topicId") == id }) {
                     note.put("topicId", JsonNull)
                     setContent(

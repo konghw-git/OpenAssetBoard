@@ -12,6 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -26,6 +28,83 @@ import java.io.File
 class SyncMergeTest {
     private val f = Fixture()
     private val codec = Json { encodeDefaults = true }
+
+    @Test
+    fun independentlySeededLedgersKeepOneSetAndRespectEarlierEditsAndDeletes() = f.run {
+        f.ledger.seedDefaultGroups()
+        val groups = f.db.dao().groups()
+        f.ledger.updateGroup(groups[0].id, "钱包", false, 7)
+        f.ledger.deleteGroup(groups[2].id)
+        val other = Fixture()
+        try {
+            other.now = f.now + 60_000
+            other.run {
+                other.ledger.seedDefaultGroups()
+                val savings = other.db.dao().groups()[1]
+                other.ledger.createAccount(AccountDraft(savings.id, "异地存款"), 1, 12345, null)
+            }
+            f.backup.mergeFromJson(other.backup.exportJson())
+            val ledger = f.ledger.loadOnce()
+            assertEquals(listOf("钱包", "储蓄账户", "负债账户", "投资账户"), ledger.groups.map { it.name })
+            assertEquals(groups[1].id, ledger.accounts.single().groupId)
+            assertEquals(12345L, ledger.currentTotals().netWorth)
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun anAlreadyDuplicatedLegacyBackupKeepsAccountsAndOneCopyOfEachEmptyDefault() = f.run {
+        f.ledger.ledger.filterNotNull().first()
+        val names = listOf("现金账户", "储蓄账户", "虚拟账户", "负债账户", "投资账户")
+        val original = names.mapIndexed { i, name ->
+            AccountGroup("original-$i", name, i == 3, i, i, 10, "first-device")
+        }
+        val empty = original.map { it.copy(id = "unused-${it.sortOrder}", changedAt = 20, changeId = "second-device") }
+        f.db.dao().insertGroups(original + empty)
+        val custom = f.ledger.createGroup("储蓄账户", false, 1)
+        val account = f.ledger.createAccount(AccountDraft(original[1].id, "存款"), 1, 34567, null)
+        val disabled = f.ledger.createAccount(AccountDraft(empty[3].id, "停用卡"), 1, 900, null)
+        f.ledger.setDisabled(disabled, true)
+        val snapshot = f.ledger.createSnapshot(2, listOf(StocktakeEntry(account, 34500)))
+        val before = f.ledger.loadOnce()
+        val stale = f.backup.exportJson()
+
+        f.backup.restoreFromJson(stale)
+        val expectedIds = original.map { if (it.sortOrder == 3) empty[3].id else it.id } + custom
+        assertEquals(expectedIds, f.db.dao().groups().map { it.id })
+        val repaired = f.ledger.loadOnce()
+        assertEquals(before.accounts.map { it.id to it.groupId }, repaired.accounts.map { it.id to it.groupId })
+        assertTrue(repaired.accountById.getValue(disabled).isDisabled)
+        assertEquals(before.currentTotals(), repaired.currentTotals())
+        assertEquals(before.snapshotTotals(snapshot), repaired.snapshotTotals(snapshot))
+
+        f.backup.clearPendingReplace(f.backup.pendingReplace()!!)
+        f.backup.mergeFromJson(stale)
+        assertEquals(expectedIds, f.db.dao().groups().map { it.id })
+    }
+
+    @Test
+    fun seedingAfterAnOfflineResetBeatsUnseenPreResetDefaultEdits() = f.run {
+        val base = codec.decodeFromString(BackupFile.serializer(), f.backup.exportJson())
+        val stale = base.copy(groups = listOf(DefaultAccountGroups.templates.first().copy(name = "旧名称", changedAt = 10, changeId = "old")))
+        f.backup.reset()
+        withContext(f.gate.bound()) { f.ledger.seedDefaultGroups() }
+        f.backup.mergeFromJson(codec.encodeToString(BackupFile.serializer(), stale))
+        assertEquals("现金账户", f.db.dao().groups().first().name)
+    }
+
+    @Test
+    fun explicitlyReseedingAfterDeletingAllDefaultsSurvivesSync() = f.run {
+        f.ledger.seedDefaultGroups()
+        val ids = f.db.dao().groups().map { it.id }
+        ids.forEach { f.ledger.deleteGroup(it) }
+        val deleted = f.backup.exportJson()
+        f.ledger.seedDefaultGroups()
+        f.backup.mergeFromJson(deleted)
+        assertEquals(ids, f.db.dao().groups().map { it.id })
+        assertTrue(f.db.dao().tombstones().isEmpty())
+    }
 
     @Test
     fun offlineResetDeletesPreviouslyUnseenOlderCloudRowsButKeepsNewerOnes() = f.run {

@@ -460,33 +460,26 @@ class AccountManager(
      * A 409 means another device uploaded in between: read the new body and merge again, bounded
      * so a permanently racing client cannot spin forever.
      */
-    private suspend fun mergeWithRemote(p: Profile, depth: Int = 0) {
+    private suspend fun mergeWithRemote(p: Profile) {
         val server = p.serverUrl ?: settings.syncServerUrl.value
         var lastConflict: ApiException? = null
         repeat(3) {
             val remote = api.download(server, access!!)
-            if (remote == null) {
-                if (depth >= 3) throw ApiException("云端状态变化太频繁，请稍后再同步", 409)
-                upload(p, RemoteMeta(), backup.exportForSync())
-                return
-            }
-            val result = mergeWriter.write(remote.text)
-            if (result.snapshot.contentHash == remote.contentHash) {
-                markSynced(p, remote.revision, remote.contentHash, mergeMessage(result.adjustments))
+            val result = remote?.let { mergeWriter.write(it.text) }
+            val snapshot = result?.snapshot ?: backup.exportForSync()
+            val adjustments = result?.adjustments ?: 0
+            if (remote != null && snapshot.contentHash == remote.contentHash) {
+                markSynced(p, remote.revision, remote.contentHash, mergeMessage(adjustments))
                 return
             }
             try {
-                val revision = api.upload(server, access!!, remote.revision, result.snapshot.json, result.snapshot.contentHash)
-                markSynced(p, revision, result.snapshot.contentHash, mergeMessage(result.adjustments, uploaded = true))
+                val revision = api.upload(server, access!!, remote?.revision ?: 0L, snapshot.json, snapshot.contentHash)
+                markSynced(p, revision, snapshot.contentHash, mergeMessage(adjustments, uploaded = true))
                 return
             } catch (e: ApiException) {
                 if (e.status != 409) throw e
                 lastConflict = e
             }
-        }
-        if (depth < 3) {
-            mergeWithRemote(p, depth + 1)
-            return
         }
         throw lastConflict ?: ApiException("云端更新太频繁，请稍后再同步", 409)
     }
@@ -673,7 +666,7 @@ class AccountManager(
 
     /** Connectivity and server-side failures pass; an auth problem or a bad request does not. */
     private fun transient(e: Exception): Boolean =
-        e is ApiException && (e.code == "network" || e.status >= 500)
+        e is ApiException && (e.code == "network" || e.status == 409 || e.status >= 500)
 
     /** The refresh token no longer works: sign out locally but keep the data. */
     private fun expire() {

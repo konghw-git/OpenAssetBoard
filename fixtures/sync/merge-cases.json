@@ -1364,7 +1364,7 @@
           {
             "changedAt": 100,
             "changeId": "a",
-            "id": "g",
+            "id": "category#A|%7C",
             "name": "Ga",
             "isLiability": false,
             "colorIndex": 0,
@@ -1376,7 +1376,7 @@
             "changedAt": 130,
             "changeId": "a",
             "id": "acct",
-            "groupId": "g",
+            "groupId": "category#A|%7C",
             "name": "银行",
             "kind": "NORMAL",
             "baselineAt": 0,
@@ -1421,7 +1421,7 @@
           {
             "changedAt": 90,
             "changeId": "b",
-            "id": "g",
+            "id": "category#A|%7C",
             "name": "Gb",
             "isLiability": false,
             "colorIndex": 0,
@@ -1457,14 +1457,14 @@
         "tombstones": [
           {
             "table": "groups",
-            "rowKey": "groups#g",
+            "rowKey": "groups#category%23A%7C%257C",
             "deletedAt": 120,
             "changeId": "T:del"
           }
         ]
       },
-      "resultCanonical": "{\"accounts\":[{\"baselineAt\":0,\"baselineCost\":null,\"changeId\":\"a\",\"changedAt\":130,\"createdAt\":1,\"groupId\":\"g\",\"id\":\"acct\",\"includeInTotal\":true,\"isDisabled\":false,\"kind\":\"NORMAL\",\"name\":\"银行\"}],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[{\"changeId\":\"R:fbdc0065cbf1e86e0ddb5dbe5011023e\",\"changedAt\":130,\"colorIndex\":0,\"id\":\"g\",\"isLiability\":false,\"name\":\"Ga\",\"sortOrder\":0}],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[],\"todoSections\":[],\"todos\":[],\"tombstones\":[],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[]}",
-      "resultHash": "cc5f7505c1e99174d22a6d8b25891f8d2a9a3d3cf5335226b93edd836e9f7c8a",
+      "resultCanonical": "{\"accounts\":[{\"baselineAt\":0,\"baselineCost\":null,\"changeId\":\"a\",\"changedAt\":130,\"createdAt\":1,\"groupId\":\"category#A|%7C\",\"id\":\"acct\",\"includeInTotal\":true,\"isDisabled\":false,\"kind\":\"NORMAL\",\"name\":\"银行\"}],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[{\"changeId\":\"R:af8beec5b51005d1658d59b377fc4cc3\",\"changedAt\":130,\"colorIndex\":0,\"id\":\"category#A|%7C\",\"isLiability\":false,\"name\":\"Ga\",\"sortOrder\":0}],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[],\"todoSections\":[],\"todos\":[],\"tombstones\":[],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[]}",
+      "resultHash": "e540b17d908cc966f8afdebca1db15e272647adc156999a53880869d645d7093",
       "adjustments": [
         {
           "rule": "R10",
@@ -1724,6 +1724,130 @@
       "resultCanonical": "{\"accounts\":[],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[],\"todoSections\":[],\"todos\":[{\"changeId\":\"R:459114ba2851bd0fadce9aa6b7eaed7a\",\"changedAt\":100,\"createdAt\":1,\"deleteBatch\":null,\"deletedAt\":null,\"id\":\"t\",\"kind\":\"ORDINARY\",\"listId\":null,\"occurrenceCount\":0,\"revision\":0,\"sectionId\":null,\"stateSeq\":0,\"title\":\"T\"}],\"tombstones\":[{\"changeId\":\"T:purge\",\"deletedAt\":100,\"rowKey\":\"todoLists#l1\",\"table\":\"todoLists\"},{\"changeId\":\"T:006a41a02e0441fb93c860fd865d34eb\",\"deletedAt\":10,\"rowKey\":\"todoSections#s1\",\"table\":\"todoSections\"}],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[]}",
       "resultHash": "8c8288fdc3190f9c4b67ff285b7c225eddc71462566a177e83832cb0ec3ca34e",
       "adjustments": []
+    },
+    {
+      "name": "a concurrently edited section preserves its list and task membership",
+      "a": {
+        "formatVersion": 16,
+        "schemaVersion": 15,
+        "exportedAt": 0,
+        "groups": [],
+        "accounts": [],
+        "snapshots": [],
+        "valuations": [],
+        "snapshotItems": [],
+        "flows": [],
+        "todoLists": [
+          {
+            "changedAt": 10,
+            "changeId": "c1",
+            "id": "l1",
+            "name": "L1",
+            "notes": "",
+            "sortOrder": 0,
+            "createdAt": 1,
+            "deletedAt": null,
+            "deleteBatch": null
+          }
+        ],
+        "todoSections": [
+          {
+            "changedAt": 130,
+            "changeId": "c1",
+            "id": "s1",
+            "listId": "l1",
+            "name": "S1",
+            "sortOrder": 0,
+            "deletedAt": null,
+            "deleteBatch": null
+          }
+        ],
+        "todos": [
+          {
+            "changedAt": 10,
+            "changeId": "c1",
+            "id": "t",
+            "kind": "ORDINARY",
+            "title": "T",
+            "listId": "l1",
+            "sectionId": "s1",
+            "createdAt": 1,
+            "deletedAt": null,
+            "deleteBatch": null,
+            "revision": 0,
+            "stateSeq": 0,
+            "occurrenceCount": 0
+          }
+        ],
+        "checklistItems": [],
+        "diaryEntries": [],
+        "diaryDrafts": [],
+        "habitChecks": [],
+        "habits": [],
+        "bodyMeasurements": [],
+        "foodEntries": [],
+        "noteTopics": [],
+        "notes": [],
+        "noteSources": [],
+        "noteDrafts": [],
+        "weeklyReviews": [],
+        "weeklyDrafts": [],
+        "countdowns": [],
+        "healthProfile": null,
+        "netWorthGoal": null,
+        "netWorthGoalAt": 0,
+        "netWorthGoalChangeId": "",
+        "tombstones": []
+      },
+      "b": {
+        "formatVersion": 16,
+        "schemaVersion": 15,
+        "exportedAt": 0,
+        "groups": [],
+        "accounts": [],
+        "snapshots": [],
+        "valuations": [],
+        "snapshotItems": [],
+        "flows": [],
+        "todoLists": [],
+        "todoSections": [],
+        "todos": [],
+        "checklistItems": [],
+        "diaryEntries": [],
+        "diaryDrafts": [],
+        "habitChecks": [],
+        "habits": [],
+        "bodyMeasurements": [],
+        "foodEntries": [],
+        "noteTopics": [],
+        "notes": [],
+        "noteSources": [],
+        "noteDrafts": [],
+        "weeklyReviews": [],
+        "weeklyDrafts": [],
+        "countdowns": [],
+        "healthProfile": null,
+        "netWorthGoal": null,
+        "netWorthGoalAt": 0,
+        "netWorthGoalChangeId": "",
+        "tombstones": [
+          {
+            "table": "todoLists",
+            "rowKey": "todoLists#l1",
+            "deletedAt": 100,
+            "changeId": "T:purge"
+          }
+        ]
+      },
+      "resultCanonical": "{\"accounts\":[],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[{\"changeId\":\"R:f85ff34c7630e35b84cd37f7825c5420\",\"changedAt\":130,\"createdAt\":1,\"deleteBatch\":null,\"deletedAt\":null,\"id\":\"l1\",\"name\":\"L1\",\"notes\":\"\",\"sortOrder\":0}],\"todoSections\":[{\"changeId\":\"c1\",\"changedAt\":130,\"deleteBatch\":null,\"deletedAt\":null,\"id\":\"s1\",\"listId\":\"l1\",\"name\":\"S1\",\"sortOrder\":0}],\"todos\":[{\"changeId\":\"c1\",\"changedAt\":10,\"createdAt\":1,\"deleteBatch\":null,\"deletedAt\":null,\"id\":\"t\",\"kind\":\"ORDINARY\",\"listId\":\"l1\",\"occurrenceCount\":0,\"revision\":0,\"sectionId\":\"s1\",\"stateSeq\":0,\"title\":\"T\"}],\"tombstones\":[],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[]}",
+      "resultHash": "2a165ba3bfb82ee53f2be4832a848f1530e2fcb0c0512afd6cb4c6385967f23b",
+      "adjustments": [
+        {
+          "rule": "R10",
+          "count": 1,
+          "text": "清单已随较新的分区恢复"
+        }
+      ]
     },
     {
       "name": "a duplicate topic re-files its notes on the winner",
@@ -4126,6 +4250,213 @@
       "resultCanonical": "{\"accounts\":[],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[],\"todoSections\":[],\"todos\":[],\"tombstones\":[{\"changeId\":\"T:discard\",\"deletedAt\":30,\"rowKey\":\"weeklyDrafts#syncLose:weeklyReviews%23text:old\",\"table\":\"weeklyDrafts\"}],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[{\"body\":\"new\",\"changeId\":\"new\",\"changedAt\":20,\"id\":\"text\",\"weekStart\":\"2026-10-19\"}]}",
       "resultHash": "5483d6be952b588a51079585728c9938aef268ac814f0bdfc459544f4ac34b4a",
       "adjustments": []
+    },
+    {
+      "name": "independent default groups retain occupied IDs and one copy of each empty slot",
+      "a": {
+        "formatVersion": 16,
+        "schemaVersion": 15,
+        "exportedAt": 0,
+        "groups": [
+          {
+            "id": "phone-0",
+            "name": "现金账户",
+            "isLiability": false,
+            "colorIndex": 0,
+            "sortOrder": 0,
+            "changedAt": 10,
+            "changeId": "phone-seed"
+          },
+          {
+            "id": "phone-1",
+            "name": "储蓄账户",
+            "isLiability": false,
+            "colorIndex": 1,
+            "sortOrder": 1,
+            "changedAt": 10,
+            "changeId": "phone-seed"
+          },
+          {
+            "id": "phone-2",
+            "name": "虚拟账户",
+            "isLiability": false,
+            "colorIndex": 2,
+            "sortOrder": 2,
+            "changedAt": 10,
+            "changeId": "phone-seed"
+          },
+          {
+            "id": "phone-3",
+            "name": "负债账户",
+            "isLiability": true,
+            "colorIndex": 3,
+            "sortOrder": 3,
+            "changedAt": 10,
+            "changeId": "phone-seed"
+          },
+          {
+            "id": "phone-4",
+            "name": "投资账户",
+            "isLiability": false,
+            "colorIndex": 4,
+            "sortOrder": 4,
+            "changedAt": 10,
+            "changeId": "phone-seed"
+          },
+          {
+            "changedAt": 10,
+            "changeId": "c1",
+            "id": "custom",
+            "name": "储蓄账户",
+            "isLiability": false,
+            "colorIndex": 1,
+            "sortOrder": 5
+          }
+        ],
+        "accounts": [
+          {
+            "changedAt": 10,
+            "changeId": "c1",
+            "id": "savings",
+            "groupId": "phone-1",
+            "name": "银行",
+            "kind": "NORMAL",
+            "baselineAt": 0,
+            "createdAt": 1,
+            "includeInTotal": true,
+            "isDisabled": false,
+            "baselineCost": null
+          }
+        ],
+        "snapshots": [],
+        "valuations": [],
+        "snapshotItems": [],
+        "flows": [],
+        "todoLists": [],
+        "todoSections": [],
+        "todos": [],
+        "checklistItems": [],
+        "diaryEntries": [],
+        "diaryDrafts": [],
+        "habitChecks": [],
+        "habits": [],
+        "bodyMeasurements": [],
+        "foodEntries": [],
+        "noteTopics": [],
+        "notes": [],
+        "noteSources": [],
+        "noteDrafts": [],
+        "weeklyReviews": [],
+        "weeklyDrafts": [],
+        "countdowns": [],
+        "healthProfile": null,
+        "netWorthGoal": null,
+        "netWorthGoalAt": 0,
+        "netWorthGoalChangeId": "",
+        "tombstones": []
+      },
+      "b": {
+        "formatVersion": 16,
+        "schemaVersion": 15,
+        "exportedAt": 0,
+        "groups": [
+          {
+            "id": "default-cash",
+            "name": "现金账户",
+            "isLiability": false,
+            "colorIndex": 0,
+            "sortOrder": 0,
+            "changedAt": 0,
+            "changeId": "seed"
+          },
+          {
+            "id": "default-savings",
+            "name": "储蓄账户",
+            "isLiability": false,
+            "colorIndex": 1,
+            "sortOrder": 1,
+            "changedAt": 0,
+            "changeId": "seed"
+          },
+          {
+            "id": "default-virtual",
+            "name": "虚拟账户",
+            "isLiability": false,
+            "colorIndex": 2,
+            "sortOrder": 2,
+            "changedAt": 0,
+            "changeId": "seed"
+          },
+          {
+            "id": "default-debt",
+            "name": "负债账户",
+            "isLiability": true,
+            "colorIndex": 3,
+            "sortOrder": 3,
+            "changedAt": 0,
+            "changeId": "seed"
+          },
+          {
+            "id": "default-investment",
+            "name": "投资账户",
+            "isLiability": false,
+            "colorIndex": 4,
+            "sortOrder": 4,
+            "changedAt": 0,
+            "changeId": "seed"
+          }
+        ],
+        "accounts": [
+          {
+            "changedAt": 10,
+            "changeId": "c1",
+            "id": "disabled",
+            "groupId": "default-debt",
+            "name": "银行",
+            "kind": "NORMAL",
+            "baselineAt": 0,
+            "createdAt": 1,
+            "includeInTotal": true,
+            "isDisabled": true,
+            "baselineCost": null
+          }
+        ],
+        "snapshots": [],
+        "valuations": [],
+        "snapshotItems": [],
+        "flows": [],
+        "todoLists": [],
+        "todoSections": [],
+        "todos": [],
+        "checklistItems": [],
+        "diaryEntries": [],
+        "diaryDrafts": [],
+        "habitChecks": [],
+        "habits": [],
+        "bodyMeasurements": [],
+        "foodEntries": [],
+        "noteTopics": [],
+        "notes": [],
+        "noteSources": [],
+        "noteDrafts": [],
+        "weeklyReviews": [],
+        "weeklyDrafts": [],
+        "countdowns": [],
+        "healthProfile": null,
+        "netWorthGoal": null,
+        "netWorthGoalAt": 0,
+        "netWorthGoalChangeId": "",
+        "tombstones": []
+      },
+      "resultCanonical": "{\"accounts\":[{\"baselineAt\":0,\"baselineCost\":null,\"changeId\":\"c1\",\"changedAt\":10,\"createdAt\":1,\"groupId\":\"default-debt\",\"id\":\"disabled\",\"includeInTotal\":true,\"isDisabled\":true,\"kind\":\"NORMAL\",\"name\":\"银行\"},{\"baselineAt\":0,\"baselineCost\":null,\"changeId\":\"c1\",\"changedAt\":10,\"createdAt\":1,\"groupId\":\"phone-1\",\"id\":\"savings\",\"includeInTotal\":true,\"isDisabled\":false,\"kind\":\"NORMAL\",\"name\":\"银行\"}],\"bodyMeasurements\":[],\"checklistItems\":[],\"countdowns\":[],\"diaryDrafts\":[],\"diaryEntries\":[],\"exportedAt\":0,\"flows\":[],\"foodEntries\":[],\"formatVersion\":16,\"groups\":[{\"changeId\":\"c1\",\"changedAt\":10,\"colorIndex\":1,\"id\":\"custom\",\"isLiability\":false,\"name\":\"储蓄账户\",\"sortOrder\":5},{\"changeId\":\"seed\",\"changedAt\":0,\"colorIndex\":0,\"id\":\"default-cash\",\"isLiability\":false,\"name\":\"现金账户\",\"sortOrder\":0},{\"changeId\":\"seed\",\"changedAt\":0,\"colorIndex\":3,\"id\":\"default-debt\",\"isLiability\":true,\"name\":\"负债账户\",\"sortOrder\":3},{\"changeId\":\"seed\",\"changedAt\":0,\"colorIndex\":4,\"id\":\"default-investment\",\"isLiability\":false,\"name\":\"投资账户\",\"sortOrder\":4},{\"changeId\":\"seed\",\"changedAt\":0,\"colorIndex\":2,\"id\":\"default-virtual\",\"isLiability\":false,\"name\":\"虚拟账户\",\"sortOrder\":2},{\"changeId\":\"phone-seed\",\"changedAt\":10,\"colorIndex\":1,\"id\":\"phone-1\",\"isLiability\":false,\"name\":\"储蓄账户\",\"sortOrder\":1}],\"habitChecks\":[],\"habits\":[],\"healthProfile\":null,\"netWorthGoal\":null,\"netWorthGoalAt\":0,\"netWorthGoalChangeId\":\"\",\"noteDrafts\":[],\"noteSources\":[],\"noteTopics\":[],\"notes\":[],\"schemaVersion\":15,\"snapshotItems\":[],\"snapshots\":[],\"todoLists\":[],\"todoSections\":[],\"todos\":[],\"tombstones\":[{\"changeId\":\"T:7f717c7bf5a1fdaf332cc8def0bc9e01\",\"deletedAt\":0,\"rowKey\":\"groups#default-savings\",\"table\":\"groups\"},{\"changeId\":\"T:499cffbe71715f0d0ccc2eac41d0dd9d\",\"deletedAt\":10,\"rowKey\":\"groups#phone-0\",\"table\":\"groups\"},{\"changeId\":\"T:3fbcf20af57c83028afc910240a7caa5\",\"deletedAt\":10,\"rowKey\":\"groups#phone-2\",\"table\":\"groups\"},{\"changeId\":\"T:0c3fa5f7fb5425b6791078bc60962254\",\"deletedAt\":10,\"rowKey\":\"groups#phone-3\",\"table\":\"groups\"},{\"changeId\":\"T:23210487df425c7a6cb2155144bc5733\",\"deletedAt\":10,\"rowKey\":\"groups#phone-4\",\"table\":\"groups\"}],\"valuations\":[],\"weeklyDrafts\":[],\"weeklyReviews\":[]}",
+      "resultHash": "5e0cc323d567d7c336bd0a41052f5f9ad7c2ddd71a21c5a834cbbcf2154ded97",
+      "adjustments": [
+        {
+          "rule": "default-group",
+          "count": 5,
+          "text": "已清理重复的空默认分组"
+        }
+      ]
     },
     {
       "name": "two empty files merge to an empty file",

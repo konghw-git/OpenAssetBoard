@@ -11,6 +11,7 @@ import com.assetboard.data.CountdownRepository
 import com.assetboard.data.DiaryDraft
 import com.assetboard.data.DiaryEntry
 import com.assetboard.data.DiaryRepository
+import com.assetboard.data.DefaultAccountGroups
 import com.assetboard.data.EditorRegistry
 import com.assetboard.data.FoodEntry
 import com.assetboard.data.FoodRepository
@@ -26,6 +27,7 @@ import com.assetboard.data.NoteSource
 import com.assetboard.data.NoteTopic
 import com.assetboard.data.PendingText
 import com.assetboard.data.Profile
+import com.assetboard.data.RowKey
 import com.assetboard.data.SettingsStore
 import com.assetboard.data.Snapshot
 import com.assetboard.data.SnapshotItem
@@ -656,7 +658,7 @@ class BackupManager(
      */
     suspend fun restore(uri: Uri): String = withContext(Dispatchers.IO) {
         val text = read(uri)
-        replaceAll { parse(text).also(::validate) }
+        replaceAll { parseForRestore(text) }
     }
 
     /**
@@ -665,7 +667,17 @@ class BackupManager(
      * tombstones, and the next sync propagates that intent to the cloud and the other devices.
      */
     suspend fun restoreFromJson(text: String): String = withContext(Dispatchers.IO) {
-        replaceAll { parse(text).also(::validate) }
+        replaceAll { parseForRestore(text) }
+    }
+
+    private fun parseForRestore(text: String): BackupFile {
+        val file = parse(text).also(::validate)
+        val redundant = DefaultAccountGroups.redundant(file.groups, file.accounts.mapTo(mutableSetOf()) { it.groupId })
+        if (redundant.isEmpty()) return file
+        return file.copy(
+            groups = file.groups - redundant.toSet(),
+            tombstones = file.tombstones + redundant.map(DefaultAccountGroups::tombstone),
+        )
     }
 
     /** One merge's written data, plus how many repairs it made (for the "合并调整 N 处" notice). */
@@ -965,6 +977,16 @@ class BackupManager(
         }
         for (tombstone in removed) {
             if (seen.add(tombstone.rowKey)) tombstones += json.encodeToJsonElement(Tombstone.serializer(), tombstone) as JsonObject
+        }
+        if (fullReplace && file.groups.isEmpty()) {
+            // Clearing all groups also clears any unseen defaults. A subsequent local seed
+            // can then be stamped as an explicit recreation, even across an offline restart.
+            for (group in DefaultAccountGroups.templates) {
+                val key = RowKey.of("groups", group.id)
+                if (seen.add(key)) {
+                    tombstones += json.encodeToJsonElement(Tombstone.serializer(), Tombstone("groups", key, at, "T:$id"))
+                }
+            }
         }
         val replaceProfile = fullReplace || file.healthProfile != previous.healthProfile
         if (replaceProfile && file.healthProfile != null) {

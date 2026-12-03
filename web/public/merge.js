@@ -4,7 +4,8 @@
 // both languages. Derived ids and stamps are hashes of the rows they came from, never clocks or
 // randomness. validate runs right after it (M3/M4).
 
-import { canonicalValue, rowKey, rowKeyFields } from './canonical.js';
+import { canonicalValue, rowKey, rowKeyFields, singleId } from './canonical.js';
+import { redundantDefaultGroups } from './default-groups.js';
 
 const STAMP_FIELDS = new Set(['changedAt', 'changeId', 'stateAt', 'stateId']);
 
@@ -284,6 +285,9 @@ export async function merge(a, b) {
   }
   // Counted once: it reports a condition, it does not repair anything.
   repairSameInstant(out, adjustments);
+  const redundant = redundantDefaultGroups(out.groups, out.accounts);
+  for (const group of redundant) await dropRow(out, tombs, 'groups', group, 'default-group', adjustments);
+  note(adjustments, 'default-group', redundant.length, '已清理重复的空默认分组');
 
   out.tombstones = [...tombs.values()].sort((x, y) => (x.rowKey < y.rowKey ? -1 : x.rowKey > y.rowKey ? 1 : 0));
   // The toast only needs the counts, but both devices must phrase the merge the same way.
@@ -524,7 +528,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // groups ← accounts (RESTRICT)
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'groups') continue;
-    const id = tomb.rowKey.slice('groups#'.length);
+    const id = singleId(tomb.rowKey);
     const children = out.accounts.filter((a) => a.groupId === id);
     if (!children.length) continue;
     const newer = children.filter((a) => compareVersion(contentVersion(a), tombVersion(tomb)) > 0);
@@ -549,7 +553,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // accounts ← flows and valuations (RESTRICT)
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'accounts') continue;
-    const id = tomb.rowKey.slice('accounts#'.length);
+    const id = singleId(tomb.rowKey);
     const children = [
       ...out.flows.filter((f) => f.fromAccountId === id || f.toAccountId === id).map((r) => contentVersion(r)),
       ...out.valuations.filter((v) => v.accountId === id).map((r) => contentVersion(r)),
@@ -574,7 +578,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // valuations ← snapshotItems (CASCADE)
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'valuations') continue;
-    const id = tomb.rowKey.slice('valuations#'.length);
+    const id = singleId(tomb.rowKey);
     const items = out.snapshotItems.filter((i) => i.valuationId === id);
     if (!items.length) continue;
     const pooled = pool.get(tomb.rowKey);
@@ -594,7 +598,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // notes ← noteSources (CASCADE)
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'notes') continue;
-    const id = tomb.rowKey.slice('notes#'.length);
+    const id = singleId(tomb.rowKey);
     const sources = out.noteSources.filter((s) => s.noteId === id);
     if (!sources.length) continue;
     const pooled = pool.get(tomb.rowKey);
@@ -614,7 +618,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // todos ← checklistItems (CASCADE), and completion rows lose their source (SET_NULL)
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'todos') continue;
-    const id = tomb.rowKey.slice('todos#'.length);
+    const id = singleId(tomb.rowKey);
     const items = out.checklistItems.filter((c) => c.todoId === id);
     const completions = out.todos.filter((t) => t.repeatSourceId === id);
     if (!items.length && !completions.length) continue;
@@ -643,18 +647,29 @@ async function repairParents(out, tombs, pool, adjustments) {
   for (const table of ['todoLists', 'todoSections']) {
     for (const [key, tomb] of [...tombs]) {
       if (tomb.table !== table) continue;
-      const id = tomb.rowKey.slice(table.length + 1);
+      const id = singleId(key);
+      if (table === 'todoLists') {
+        const sections = out.todoSections.filter(s => s.listId === id);
+        const newer = sections.filter(s => live(s) && compareVersion(contentVersion(s), tombVersion(tomb)) > 0);
+        if (newer.length && pool.has(key)) {
+          const parent = {...pool.get(key)};
+          setContent(parent, await repairStamp('R10', table, parent, [...newer.map(contentVersion), tombVersion(tomb)]));
+          out[table].push(parent);
+          tombs.delete(key);
+          note(adjustments, 'R10', 1, '清单已随较新的分区恢复');
+          changed = true;
+          continue;
+        }
+        for (const s of sections) {
+          await dropRow(out, tombs, 'todoSections', s, 'orphan', adjustments);
+          changed = true;
+        }
+      }
       const field = table === 'todoLists' ? 'listId' : 'sectionId';
       for (const t of out.todos.filter((t) => t[field] === id)) {
         t[field] = null;
         setContent(t, await repairStamp('R10', 'todos', t, [contentVersion(t), tombVersion(tomb)]));
         changed = true;
-      }
-      if (table === 'todoLists') {
-        for (const s of out.todoSections.filter((s) => s.listId === id)) {
-          await dropRow(out, tombs, 'todoSections', s, 'orphan', adjustments);
-          changed = true;
-        }
       }
     }
   }
@@ -662,7 +677,7 @@ async function repairParents(out, tombs, pool, adjustments) {
   // SET_NULL topics: notes become 未归类.
   for (const [key, tomb] of [...tombs]) {
     if (tomb.table !== 'noteTopics') continue;
-    const id = tomb.rowKey.slice('noteTopics#'.length);
+    const id = singleId(tomb.rowKey);
     for (const n of out.notes.filter((n) => n.topicId === id)) {
       n.topicId = null;
       setContent(n, await repairStamp('R10', 'notes', n, [contentVersion(n), tombVersion(tomb)]));

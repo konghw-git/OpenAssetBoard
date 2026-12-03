@@ -176,6 +176,47 @@ test('a network failure leaves the change in memory and can be retried', async (
   assert.equal(remote.data.notes[0].body, 'kept');
 });
 
+test('sync reports exhausted conflicts and can retry the dirty edit later', async () => {
+  const { store, remote } = setup();
+  const request = store.request;
+  try {
+    await store.sync();
+    await store.change(d => d.notes.push(note('kept')));
+    store.request = async (path, opts) => {
+      if (opts?.method === 'PUT') throw Object.assign(Error('conflict'), { status: 409 });
+      return request(path, opts);
+    };
+    await assert.rejects(store.sync(), /频繁/);
+    assert.equal(store.state.dirty, true);
+    assert.match(store.error, /频繁/);
+    store.request = request;
+    await store.sync();
+    assert.equal(remote.data.notes[0].body, 'kept');
+  } finally { store.close(); }
+});
+
+test('queued sync requests keep the account that started them', async (t) => {
+  const owners = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    owners.push(options.headers['X-Gain-User']);
+    return new Response('{"revision":0}');
+  });
+  let unlock;
+  const waiting = new Promise(resolve => { unlock = resolve; });
+  const first = new Store({ id: 'first' }, { channel: null, lock: fn => waiting.then(fn) });
+  const queued = first.sync();
+  const second = new Store({ id: 'second' }, { channel: null, lock: fn => fn() });
+  try {
+    await second.sync();
+    unlock();
+    await queued;
+    assert.deepEqual(owners, ['second', 'first']);
+  } finally {
+    first.close();
+    second.close();
+  }
+});
+
 test('a stale form generation cannot overwrite newer data', async () => {
   const { store } = setup();
   await store.sync();

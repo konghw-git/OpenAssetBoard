@@ -2,6 +2,7 @@ import { holidays } from './holidays.js';
 import { modelSchema } from './model-schema.js';
 import { canonicalValue, rowKey } from './canonical.js';
 import { stateFields } from './merge.js';
+import { defaultGroups, isInitialDefault, redundantDefaultGroups } from './default-groups.js';
 export const tables = ['groups','accounts','snapshots','valuations','snapshotItems','flows','todoLists','todoSections','todos','checklistItems','diaryEntries','diaryDrafts','habitChecks','habits','bodyMeasurements','foodEntries','noteTopics','notes','noteSources','noteDrafts','weeklyReviews','weeklyDrafts','countdowns'];
 export const STAMP_FIELDS = ['changedAt','changeId','stateAt','stateId'];
 /** A deterministic, synchronous id for a row from before format 16 (no WebCrypto in a revive). */
@@ -21,6 +22,8 @@ export function addDays(s,n) { const d=day(s); d.setDate(d.getDate()+n); return 
 export function monday(s) { return addDays(s,-((day(s).getDay()+6)%7)); }
 export const live = rows => rows.filter(r => r.deletedAt == null);
 export const sorted = rows => [...rows].sort((a,b)=>(a.sortOrder??a.position??0)-(b.sortOrder??b.position??0));
+/** Match Room's Int sort order, including ledgers already at its upper bound. */
+export const nextTodoOrder = todos => Math.min(2147483647, todos.reduce((max, t) => Math.max(max, t.sortOrder ?? 0), -1) + 1);
 export function ensure(ok,message) { if (!ok) throw Error(message); }
 export function integer(n) { ensure(Number.isSafeInteger(n),'数值超出网页可安全处理的整数范围'); return n; }
 export function scaled(text,digits=2) {
@@ -30,6 +33,51 @@ export function scaled(text,digits=2) {
 }
 export const money = n => n == null ? '—' : (n/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
 export const inputMoney = n => n == null ? '' : (n/100).toFixed(2);
+// Used in both directions. A credit on a debt account is a negative displayed debt.
+export const accountAmount = (value, liability) => value == null ? null : liability ? -value : value;
+
+export function dateTimeInput(at) {
+  const d = new Date(at);
+  return `${dateString(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function formInstant(text, original) {
+  // A datetime-local field displays minutes. Saving an unchanged field must keep the
+  // original seconds and milliseconds, including during a daylight-saving overlap.
+  if (original != null && dateTimeInput(original) === text) return original;
+  const at = new Date(text).getTime();
+  ensure(Number.isFinite(at), '日期时间无效');
+  return at;
+}
+
+export function saveAccount(d, next, opening, cost) {
+  const group = d.groups.find(g => g.id === next.groupId);
+  ensure(group, '请选择分组');
+  ensure(next.name.trim(), '请填写名称');
+  const old = d.accounts.find(a => a.id === next.id);
+  if (old) {
+    ensure(d.groups.find(g => g.id === old.groupId)?.isLiability === group.isLiability, '不能在资产分组和负债分组之间移动账户');
+    ensure(next.baselineAt <= old.baselineAt, '期初只可前移，以免吞掉已有流水');
+  }
+  const value = accountAmount(opening, group.isLiability);
+  const initial = d.valuations.find(v => v.accountId === next.id && v.at === next.baselineAt);
+  if (initial) {
+    ensure(old && next.baselineAt === old.baselineAt, '该时刻已有估值');
+    if (initial.value !== value) {
+      ensure(!initial.snapshotId && !d.snapshotItems.some(i => i.valuationId === initial.id), '期初属于盘点，请从盘点修改余额');
+      initial.value = value;
+    }
+  } else {
+    d.valuations.push(row('valuations', {accountId:next.id, at:next.baselineAt, value, note:'期初'}));
+  }
+  let baselineCost = old?.baselineCost ?? null;
+  if (next.kind === 'INVESTMENT') {
+    baselineCost = cost != null ? accountAmount(cost, group.isLiability) :
+      old?.kind === 'INVESTMENT' && old.baselineCost == null ? null : value;
+  }
+  if (old) Object.assign(old, next, {baselineCost});
+  else d.accounts.push({...next, baselineCost});
+}
 export const defaultHabits = ['吃补剂','健身','控制饮食','喝够水','早睡早起'].map((label,i)=>({key:['supplements','workout','diet','water','sleep'][i],label,icon:['medication','fitness','restaurant','water','bedtime'][i],color:[0xFFD9822B,0xFFD0533F,0xFF5E9B3A,0xFF3D8FD1,0xFF7A62C2][i],position:i,addedOn:null,removedOn:null,rubric:''}));
 export function empty() { return {formatVersion:17,schemaVersion:15,exportedAt:Date.now(),...Object.fromEntries(tables.map(k=>[k,[]])),healthProfile:null,netWorthGoal:null,netWorthGoalAt:0,netWorthGoalChangeId:'',tombstones:[]}; }
 const deleted = {deletedAt:null,deleteBatch:null};
@@ -188,6 +236,9 @@ export function stampChanges(before, after, at, id) {
       }
       const previous = old.get(key);
       if (!previous) {
+        // A seed on another device must not overrule a rename or deletion. Recreating a
+        // locally deleted default (including undo) is an explicit edit and gets a new stamp.
+        if (table === 'groups' && isInitialDefault(row) && !before.tombstones?.some(t => t.rowKey === key)) continue;
         row.changedAt = at;
         row.changeId = id;
         if (stateFields[table]) { row.stateAt = at; row.stateId = id; }
@@ -228,6 +279,8 @@ export function stampChanges(before, after, at, id) {
  */
 export function replaceData(previous, target, at, id) {
   const data = structuredClone(target);
+  const redundant = new Set(redundantDefaultGroups(data.groups, data.accounts));
+  if (redundant.size) data.groups = data.groups.filter(g => !redundant.has(g));
   const live = new Map();
   for (const table of tables) {
     for (const row of data[table]) {
@@ -238,6 +291,10 @@ export function replaceData(previous, target, at, id) {
     live.set(table, new Set(data[table].map((row) => rowKey(table, row))));
   }
   const tombstones = new Map();
+  for (const group of redundant) {
+    const key = rowKey('groups', group);
+    tombstones.set(key, { table: 'groups', rowKey: key, deletedAt: at, changeId: `T:${id}` });
+  }
   for (const tombstone of [...(data.tombstones ?? []), ...(previous.tombstones ?? [])]) {
     if (live.get(tombstone.table)?.has(tombstone.rowKey)) continue;
     // The file's own tombstones are part of what was restored: they win as of the replace too,
@@ -248,6 +305,13 @@ export function replaceData(previous, target, at, id) {
     const key = rowKey(table, row);
     if (live.get(table).has(key) || tombstones.has(key)) continue;
     tombstones.set(key, { table, rowKey: key, deletedAt: at, changeId: `T:${id}` });
+  }
+  // An explicit reset to zero groups also clears the fixed IDs, even before the first download.
+  if (!data.groups.length) {
+    for (const group of defaultGroups) {
+      const key = rowKey('groups', group);
+      if (!tombstones.has(key)) tombstones.set(key, {table:'groups', rowKey:key, deletedAt:at, changeId:`T:${id}`});
+    }
   }
   if (!data.healthProfile) {
     tombstones.set('healthProfile#self', { table: 'healthProfile', rowKey: 'healthProfile#self', deletedAt: at, changeId: `T:${id}` });
@@ -327,19 +391,40 @@ export function validate(input) {
     ensure(!t.remindTime || /^([01]\d|2[0-3]):[0-5]\d$/.test(t.remindTime)&&t.planDate,'提醒必须有计划日和正确时间');
     ensure((t.remindBefore??0)>=0&&(t.remindBefore??0)<=10080&&(!t.remindBefore||t.remindTime),'提前提醒无效');
     ensure(['ORDINARY','REPEAT_SOURCE','COMPLETION'].includes(t.kind),'待办类型错误');
-    if(t.kind==='REPEAT_SOURCE') {ensure(t.planDate&&!t.someday&&t.completedAt==null&&t.repeatSourceId==null,'重复待办状态无效');checkRule(JSON.parse(t.repeatRule));}
+    if(t.kind==='REPEAT_SOURCE') {ensure(t.planDate&&!t.someday&&t.completedAt==null&&t.repeatSourceId==null,'重复待办状态无效');checkRule(JSON.parse(t.repeatRule), t.planDate, t.occurrenceCount);}
     else {ensure(t.repeatRule==null,'普通待办不能有重复规则');if(t.kind==='COMPLETION')ensure(t.completedAt!=null,'完成记录缺少完成时间');}
   }
   for(const c of data.checklistItems) ref(c.todoId,'todos');
-  for(const n of data.notes) ref(n.topicId,'noteTopics',true);
-  for(const s of data.noteSources) {ref(s.noteId,'notes');ensure(['DAY','WEEK'].includes(s.kind)&&validDate(s.ref),'笔记来源无效');}
+  unique(data.noteTopics, topic => topic.name.trim().toLowerCase(), '笔记主题');
+  for (const n of data.notes) {
+    ref(n.topicId, 'noteTopics', true);
+    ensure((n.bodyRev ?? 0) >= 0, '笔记版本号无效');
+  }
+  for (const w of [...data.weeklyReviews, ...data.weeklyDrafts]) {
+    ensure(day(w.weekStart).getDay() === 1 && (w.bodyRev ?? 0) >= 0, '周复盘日期或版本号无效');
+  }
+  for(const s of data.noteSources) {ref(s.noteId,'notes');ensure(['DAY','WEEK'].includes(s.kind)&&validDate(s.ref)&&(s.kind!=='WEEK'||day(s.ref).getDay()===1),'笔记来源无效');}
   for(const [table,field,target] of [['diaryDrafts','diaryId','diaryEntries'],['noteDrafts','noteId','notes'],['weeklyDrafts','reviewId','weeklyReviews']]) for(const r of data[table])ref(r[field],target,true);
   unique(live(data.diaryEntries),r=>r.date,'日记');unique(live(data.weeklyReviews),r=>r.weekStart,'周复盘');unique(data.bodyMeasurements,r=>r.date,'称重');unique(data.habitChecks,r=>`${r.date}/${r.habit}`,'打卡');unique(data.habits,r=>r.key,'习惯');unique(data.noteSources,r=>`${r.noteId}/${r.kind}/${r.ref}`,'笔记来源');
   for(const d of data.diaryEntries)ensure(d.mood==null||[1,2,3,4,5].includes(d.mood),'心情无效');
   for(const h of data.habitChecks) ensure((data.habits.length?data.habits:defaultHabits).some(x=>x.key===h.habit),'未知的习惯');
   if(data.habits.length){ensure(data.habits.filter(h=>!h.removedOn).length>=1&&data.habits.filter(h=>!h.removedOn).length<=7,'每日习惯需为 1–7 项');for(const h of data.habits)ensure(h.label?.trim()&&h.label.length<=8&&(h.rubric??'').length<=200,'习惯名称或标准过长');}
+  for (const h of data.habits) {
+    ensure(h.key.trim() && (!h.addedOn || !h.removedOn || h.addedOn <= h.removedOn), '习惯标识或起止日期无效');
+  }
   for(const m of data.bodyMeasurements) {ensure(Number.isSafeInteger(m.weightG)&&m.weightG>=20000&&m.weightG<=300000,'体重超出范围');ensure(m.bodyFatBp==null||Number.isInteger(m.bodyFatBp)&&m.bodyFatBp>=300&&m.bodyFatBp<=7000,'体脂率超出范围');}
-  for(const f of data.foodEntries) {ensure(Number.isSafeInteger(f.energyCal)&&f.energyCal>=0&&f.energyCal<=20000000,'热量超出范围');ensure((f.per==null)===(f.amount==null),'份量必须成对填写');if(f.per!=null)ensure(Number.isInteger(f.per)&&f.per>0&&f.per<=10000&&Number.isInteger(f.amount)&&f.amount>0&&f.amount<=100000&&['G','ML','SERVING'].includes(f.unit),'份量无效');for(const n of ['proteinMg','fatMg','carbMg','sodiumMg'])ensure(f[n]==null||Number.isSafeInteger(f[n])&&f[n]>=0&&f[n]<=5000000,'营养素超出范围');}
+  for (const f of data.foodEntries) {
+    ensure((f.name?.length ?? 0) <= 40, '食物名称最多 40 个字');
+    ensure((f.per == null) === (f.amount == null) && (f.per == null) === (f.unit == null), '份量和单位必须一起填写');
+    if (f.unit === 'SERVING') ensure(f.per === 2 && f.amount >= 1 && f.amount <= 198, '份数需在 0.5–99 之间');
+    else if (f.per != null) ensure(['G','ML'].includes(f.unit) && f.per > 0 && f.per <= 10000 &&
+      f.amount > 0 && f.amount <= 100000, '份量无效');
+    const served = value => f.per == null ? value : Math.round(value * f.amount / f.per);
+    ensure(f.energyCal >= 0 && f.energyCal <= 20000000 && served(f.energyCal) <= 20000000, '热量超出范围');
+    for (const value of [f.proteinMg, f.fatMg, f.carbMg, f.sodiumMg]) {
+      ensure(value == null || value >= 0 && value <= 5000000 && served(value) <= 5000000, '营养素超出范围');
+    }
+  }
   if(data.healthProfile){const p=data.healthProfile;ensure(p.id==='self'&&['MALE','FEMALE'].includes(p.sex)&&validDate(p.birthDate)&&p.heightMm>=1000&&p.heightMm<=2500,'健康档案无效');ensure(p.targetWeightG==null||Number.isSafeInteger(p.targetWeightG)&&p.targetWeightG>=20000&&p.targetWeightG<=300000,'目标体重需在 20–300 kg 之间');ensure(Number.isSafeInteger(p.changedAt)&&p.changedAt>=0&&typeof p.changeId==='string'&&p.changeId,'健康档案缺少时间戳');}
   ensure(data.netWorthGoal==null||Number.isSafeInteger(data.netWorthGoal)&&data.netWorthGoal>0,'目标资产必须大于 0');
   ensure(Number.isSafeInteger(data.netWorthGoalAt)&&data.netWorthGoalAt>=0&&typeof data.netWorthGoalChangeId==='string','目标资产时间戳无效');
@@ -355,10 +440,13 @@ export function validate(input) {
     ensure(!tombKeys.has(t.table+'/'+t.rowKey),'墓碑重复');
     tombKeys.add(t.table+'/'+t.rowKey);
   }
+  for (const c of data.countdowns) ensure(c.title.trim() && c.title.length <= 40, '倒数日名称需在 1–40 个字之间');
   ensure(data.countdowns.filter(c=>c.pinned).length<=1,'只可置顶一个倒数日');
   return data;
 }
-export function seedDefaultGroups(d){if(d.groups.length)return;['现金账户','储蓄账户','虚拟账户','负债账户','投资账户'].forEach((name,i)=>d.groups.push(row('groups',{name,isLiability:name==='负债账户',colorIndex:i,sortOrder:i})));}
+export function seedDefaultGroups(d) {
+  if (!d.groups.length) d.groups.push(...defaultGroups.map(group => ({ ...group })));
+}
 export const flowKinds={EXPENSE:'支出',INCOME:'收入',BUY:'申购',SELL:'赎回',DIVIDEND:'分红',TRANSFER:'转账',REPAY:'还款',BORROW:'借款',EXTERNAL_IN:'外部转入',EXTERNAL_OUT:'外部转出'};
 export function checkFlow(d,f) {
   ensure(flowKinds[f.kind],'流水类型错误');integer(f.amount);integer(f.fee);integer(f.at);
@@ -392,7 +480,30 @@ export function stocktake(d,values,at=Date.now(),note='') {
   ensure(d.snapshotItems.some(i=>i.snapshotId===s.id),'此日期没有可盘点的账户');
 }
 export const repeatNames={DAILY:'每 N 天',WEEKLY:'每周',MONTHLY_DAY:'每月几号',MONTHLY_LAST:'每月最后一天',YEARLY:'每年',WORKDAY:'法定工作日',AFTER_COMPLETION:'完成后间隔',LUNAR_YEARLY:'每年农历'};
-export function checkRule(r) {ensure(r&&repeatNames[r.type],'重复规则无效');ensure(Number.isInteger(r.interval)&&r.interval>=1&&r.interval<=999,'重复间隔无效');if(r.type==='WEEKLY')ensure(r.weekdays?.length&&r.weekdays.every(n=>Number.isInteger(n)&&n>=1&&n<=7),'请选择星期');ensure(r.day>=1&&r.day<=31&&r.month>=1&&r.month<=12,'重复日期无效');ensure(r.count==null||Number.isInteger(r.count)&&r.count>=1&&r.count<=9999,'重复次数无效');}
+export function checkRule(r, planDate = null, occurrenceCount = null) {
+  ensure(r && Object.hasOwn(repeatNames, r.type), '重复规则无效');
+  if (r.type === 'DAILY' || r.type === 'AFTER_COMPLETION') {
+    ensure(Number.isInteger(r.interval) && r.interval >= 1 && r.interval <= 999, '重复间隔无效');
+  }
+  if (r.type === 'AFTER_COMPLETION') ensure(['DAY','WEEK','MONTH'].includes(r.unit), '重复间隔单位无效');
+  if (r.type === 'WEEKLY') ensure(Array.isArray(r.weekdays) && r.weekdays.length &&
+    r.weekdays.every(n => Number.isInteger(n) && n >= 1 && n <= 7), '请选择星期');
+  if (['MONTHLY_DAY','YEARLY','LUNAR_YEARLY'].includes(r.type)) {
+    let last = 31;
+    if (r.type !== 'MONTHLY_DAY') {
+      ensure(Number.isInteger(r.month) && r.month >= 1 && r.month <= 12, '重复月份无效');
+      last = r.type === 'LUNAR_YEARLY' ? 30 : new Date(2024, r.month, 0).getDate();
+    }
+    ensure(Number.isInteger(r.day) && r.day >= 1 && r.day <= last, '重复日期无效');
+  }
+  ensure(r.count == null || Number.isInteger(r.count) && r.count >= 1 && r.count <= 9999, '重复次数无效');
+  const base = r.countBase ?? 0;
+  ensure(Number.isInteger(base) && base >= 0 && (occurrenceCount == null || base <= occurrenceCount), '重复计数起点无效');
+  if (r.untilDate != null) {
+    ensure(/^\d{4}-\d{2}-\d{2}$/.test(r.untilDate) && dateString(day(r.untilDate)) === r.untilDate &&
+      (planDate == null || r.untilDate >= planDate), '重复结束日期无效');
+  }
+}
 const lunarFormatter=new Intl.DateTimeFormat('en-u-ca-chinese',{month:'numeric',day:'numeric'});
 export function nextDate(rule,current,doneOn=today()) {
   checkRule(rule);
@@ -418,13 +529,14 @@ export function completeTodo(d,id,now=Date.now()) {
   const items=d.checklistItems.filter(c=>c.todoId===id);
   if(t.kind==='COMPLETION') {
     const source=d.todos.find(s=>s.id===t.repeatSourceId);
-    ensure(source&&source.revision===t.undoRevision&&t.undoBefore,'后续已经编辑，请在日志中保留这条完成记录');
+    ensure(source&&source.deletedAt==null&&source.kind==='REPEAT_SOURCE'&&source.revision===t.undoRevision&&t.undoBefore,'后续已经编辑，请在日志中保留这条完成记录');
     const before=JSON.parse(t.undoBefore);Object.assign(source,{planDate:before.planDate,deadline:before.deadline,occurrenceCount:before.occurrenceCount,remindedPeriod:before.remindedPeriod,repeatEndedAt:before.ended?now:null});
     for(const c of d.checklistItems.filter(c=>c.todoId===source.id))c.done=before.checklist[c.id]??false;
     source.revision++;source.stateSeq++;d.todos=d.todos.filter(x=>x.id!==id);d.checklistItems=d.checklistItems.filter(c=>c.todoId!==id);return;
   }
   const before={planDate:t.planDate,deadline:t.deadline,checklist:Object.fromEntries(items.map(c=>[c.id,c.done])),occurrenceCount:t.occurrenceCount,remindedPeriod:t.remindedPeriod,ended:t.repeatEndedAt!=null};
   if(t.kind==='ORDINARY') {if(t.completedAt&&t.undoBefore){const b=JSON.parse(t.undoBefore);items.forEach(c=>{c.done=b.checklist[c.id]??c.done;});}else if(!t.completedAt){items.forEach(c=>{c.done=true;});t.undoBefore=JSON.stringify(before);}t.completedAt=t.completedAt?null:now;t.revision++;t.stateSeq++;return;}
+  ensure(t.repeatEndedAt == null, '这条重复待办已结束');
   const rule=JSON.parse(t.repeatRule),next=nextDate(rule,t.planDate,dateString(new Date(now)));
   const ended=!next||(rule.count!=null&&t.occurrenceCount-(rule.countBase??0)+1>=rule.count)||(rule.untilDate&&next>rule.untilDate);
   const record={...t,id:uid(),kind:'COMPLETION',repeatRule:null,repeatSourceId:t.id,completedAt:now,createdAt:now,undoBefore:JSON.stringify(before),undoRevision:t.revision+1};

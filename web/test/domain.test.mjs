@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as D from '../public/domain.js';
+import { merge } from '../public/merge.js';
 function ledger(){const d=D.empty(),g=D.row('groups',{id:'g'}),a=D.row('accounts',{id:'cash',groupId:'g',baselineAt:0}),b=D.row('accounts',{id:'fund',groupId:'g',baselineAt:0,kind:'INVESTMENT',baselineCost:0});d.groups.push(g);d.accounts.push(a,b);d.valuations.push(D.row('valuations',{accountId:a.id,at:0,value:100000}),D.row('valuations',{accountId:b.id,at:0,value:0}));return d;}
 test('money parses decimal cents exactly and rejects unsafe integers',()=>{assert.equal(D.scaled('100.01'),10001);assert.equal(D.scaled('-0.29'),-29);assert.throws(()=>D.scaled('1.001'));assert.throws(()=>D.scaled('900719925474099.00'));assert.equal(D.scaled('120',0),120);});
 const contentOnly=(rows)=>rows.map(r=>Object.fromEntries(Object.entries(r).filter(([k])=>!D.STAMP_FIELDS.includes(k))));
@@ -20,3 +21,87 @@ test('health validation rejects data Android would reject',()=>{const d=D.empty(
 test('malformed Android entity types and unknown keys are rejected',()=>{const d=ledger();d.accounts[0].includeInTotal='yes';assert.throws(()=>D.validate(d));d.accounts[0].includeInTotal=true;d.accounts[0].webOnly='bad';assert.throws(()=>D.validate(d));});
 test('stale text becomes a durable draft without overwriting the winning document',()=>{const d=D.empty(),n=D.row('notes',{body:'remote',bodyRev:2});d.notes.push(n);const result=D.saveDocument(d,{table:'notes',id:n.id,rev:1,created:true,text:'local'});assert.equal(result.conflict,true);assert.equal(d.notes[0].body,'remote');assert.equal(d.noteDrafts[0].text,'local');D.validate(d);});
 test('seeded groups mirror Android defaults and never duplicate',()=>{const d=D.empty();D.seedDefaultGroups(d);assert.deepEqual(d.groups.map(g=>[g.name,g.isLiability,g.colorIndex]),[['现金账户',false,0],['储蓄账户',false,1],['虚拟账户',false,2],['负债账户',true,3],['投资账户',false,4]]);D.validate(d);D.seedDefaultGroups(d);assert.equal(d.groups.length,5);});
+
+test('an independent initialization preserves an older rename and deletion on merge', async () => {
+  const a = D.empty(), b = D.empty();
+  D.seedDefaultGroups(a);
+  D.stampChanges(D.empty(), a, 10, 'seed-a');
+  const before = structuredClone(a);
+  a.groups[0].name = '钱包';
+  a.groups.splice(1, 1);
+  D.stampChanges(before, a, 20, 'edit');
+
+  D.seedDefaultGroups(b);
+  D.stampChanges(D.empty(), b, 30, 'seed-b');
+  const { data } = await merge(a, b);
+  assert.deepEqual(D.sorted(data.groups).map(g => g.name), ['钱包', '虚拟账户', '负债账户', '投资账户']);
+});
+
+test('invalid yearly dates cannot be synced and an ended repeat cannot be completed twice', () => {
+  assert.throws(() => D.checkRule({...rule, type:'YEARLY', month:2, day:30}));
+  const d = D.empty();
+  const source = D.row('todos', {title:'结束', kind:'REPEAT_SOURCE', planDate:'2026-12-03', repeatRule:JSON.stringify({...rule, count:1})});
+  d.todos.push(source);
+  D.completeTodo(d, source.id);
+  assert.throws(() => D.completeTodo(d, source.id));
+  assert.equal(d.todos.length, 2);
+});
+
+test('seeding after a replace beats older unseen default group edits', async () => {
+  const remote = D.empty();
+  D.seedDefaultGroups(remote);
+  Object.assign(remote.groups[0], {name:'旧名称', changedAt:10, changeId:'old'});
+  const reset = D.replaceData(D.empty(), D.empty(), 20, 'reset');
+  const next = structuredClone(reset);
+  D.seedDefaultGroups(next);
+  D.stampChanges(reset, next, 30, 'recreate');
+  const {data} = await merge(next, remote);
+  assert.equal(data.groups.find(g => g.id === remote.groups[0].id).name, '现金账户');
+  const nonempty = D.empty();
+  nonempty.groups.push(D.row('groups', {name:'我的分组'}));
+  const restored = D.replaceData(nonempty, nonempty, 40, 'restore');
+  assert.deepEqual(restored.tombstones.filter(t => t.table === 'groups'), []);
+});
+
+test('food served by portion follows the same bounds as an Android restore', () => {
+  const d = D.empty(), food = D.row('foodEntries', {per:2, amount:3, unit:'SERVING', energyCal:2000});
+  d.foodEntries.push(food);
+  D.validate(d);
+  for (const values of [{per:1}, {amount:199}, {energyCal:20000000}, {proteinMg:5000000}, {name:'餐'.repeat(41)}]) {
+    assert.throws(() => D.validate({...d, foodEntries:[{...food,...values}]}));
+  }
+});
+
+test('Android-incompatible module records are rejected before uploading', () => {
+  const invalid = [
+    ['noteTopics', [D.row('noteTopics', {name:' A'}), D.row('noteTopics', {name:'a '})]],
+    ['weeklyReviews', [D.row('weeklyReviews', {weekStart:'2026-12-03'})]],
+    ['countdowns', [D.row('countdowns', {title:' '})]],
+    ['habits', [{...D.defaultHabits[0], addedOn:'2026-12-03', removedOn:'2026-12-02', changedAt:1, changeId:'a'}, {...D.defaultHabits[1], changedAt:1, changeId:'b'}]],
+  ];
+  for (const [table, rows] of invalid) assert.throws(() => D.validate({...D.empty(), [table]:rows}), undefined, table);
+});
+
+test('editing a debt preserves the original valuation and exact opening instant', () => {
+  const d = D.empty();
+  D.seedDefaultGroups(d);
+  const at = 1000123, account = D.row('accounts', {groupId:d.groups[3].id, baselineAt:at, kind:'INVESTMENT'});
+  D.saveAccount(d, account, 10000, 9000);
+  const original = structuredClone(d.valuations);
+  const unchanged = D.formInstant(D.dateTimeInput(at), at);
+  D.saveAccount(d, {...d.accounts[0], name:'改名', baselineAt:unchanged}, D.accountAmount(original[0].value,true), 9000);
+  assert.deepEqual(d.valuations, original);
+  assert.equal(d.accounts[0].baselineCost, -9000);
+  assert.equal(D.accountAmount(12345,true), -12345);
+  assert.throws(() => D.saveAccount(d, {...d.accounts[0], groupId:d.groups[0].id}, 10000, 9000));
+});
+
+test('new to-do sort orders fit Android Int fields even at the limit', () => {
+  for (const [order, expected] of [[-1, 0], [12, 13], [2147483647, 2147483647]]) {
+    const d = D.empty();
+    d.todos.push(D.row('todos', {sortOrder:order}));
+    d.todos.push(D.row('todos', {sortOrder:D.nextTodoOrder(d.todos)}));
+    D.validate(d);
+    assert.equal(d.todos[1].sortOrder, expected);
+  }
+});

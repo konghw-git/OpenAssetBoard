@@ -92,17 +92,12 @@ class DiaryAiGenerateTest {
     private fun shown(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
     private fun undoShown() = shown("撤销")
 
-    /**
-     * The agent runs on the compose clock while the snackbar's 撤销 lives on it too: step time
-     * in slices so the reply lands but the undo notice is still on screen.
-     */
-    private fun awaitShown(text: String) {
-        val deadline = System.currentTimeMillis() + 5_000
-        while (!shown(text) && System.currentTimeMillis() < deadline) {
-            compose.mainClock.advanceTimeBy(200)
-            compose.waitForIdle()
+    /** Room uses real worker threads. Yield between frames and wait for the edit to be applied. */
+    private fun awaitApplied(text: String) {
+        compose.waitUntil(10_000) {
+            compose.mainClock.advanceTimeByFrame()
+            shown(text) && undoShown()
         }
-        assertTrue("timed out waiting for $text", shown(text))
     }
 
     @Test fun existingDiaryOffersUpdateAndSendsTheLatestEditorText() {
@@ -110,7 +105,7 @@ class DiaryAiGenerateTest {
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("我今天有一点疲惫，想早点休息。")
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("AI更新日记").performClick()
-        awaitShown("今天是个好日子。")
+        awaitApplied("今天是个好日子。")
         assertTrue(ai.lastUser.contains("我今天有一点疲惫，想早点休息。"))
         assertTrue(ai.lastUser.contains("日期："))
         assertTrue(ai.lastUser.contains("更新"))
@@ -179,7 +174,7 @@ class DiaryAiGenerateTest {
             compose.onAllNodes(hasContentDescription("AI生成日记")).fetchSemanticsNodes().isNotEmpty(),
         )
         compose.onNodeWithContentDescription("AI生成日记").performClick()
-        awaitShown("今天是个好日子。")
+        awaitApplied("今天是个好日子。")
         assertTrue("the agent's system carries the writing rules", ai.lastSystem.startsWith(AiEdit.DIARY_SYSTEM))
         assertTrue("the prompt carries the day", ai.lastUser.contains("日期："))
         assertTrue(undoShown())
@@ -198,14 +193,14 @@ class DiaryAiGenerateTest {
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithContentDescription("AI生成日记").performClick()
-        awaitShown("今天过得不错。")
+        awaitApplied("今天过得不错。")
         assertTrue("the tool's answer went back to the model", ai.toolResult.contains("工具结果"))
     }
 
     @Test fun undoEmptiesTheGeneratedPageAgain() {
         show()
         compose.onNodeWithContentDescription("AI生成日记").performClick()
-        awaitShown("今天是个好日子。")
+        awaitApplied("今天是个好日子。")
         compose.onNodeWithText("撤销").performClick()
         compose.mainClock.advanceTimeBy(500)
         assertEquals(false, shown("今天是个好日子。"))
@@ -222,7 +217,7 @@ class DiaryAiGenerateTest {
             c.health.save(com.assetboard.data.MeasurementDraft(null, java.time.LocalDate.now(), 64_500, null, "晨起称重"))
         }
         compose.onNodeWithContentDescription("AI生成日记").performClick()
-        awaitShown("今天是个好日子。")
+        awaitApplied("今天是个好日子。")
         assertTrue("habits reach the prompt", ai.lastUser.contains("每日指标"))
         assertTrue("the freshly done todo reaches the prompt", ai.lastUser.contains("买牛奶"))
         assertTrue("day measurements reach the first request without a model tool round trip", ai.lastUser.contains("64.5kg"))

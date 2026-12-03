@@ -7,6 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MoneyExpressionTest {
+    @Test fun intermediateDivisionsAreRoundedOnlyAtTheFinalCent() {
+        assertEquals(34L, Money.parse("1/3*1.005"))
+        assertEquals(-34L, Money.parse("-(1/3)*1.005"))
+        assertEquals(33_333_333_333L, Money.parse("1/3*1000000000"))
+    }
+
     @Test fun plainAmountsReadAsBefore() {
         assertEquals(166_024L, Money.parse("1,660.24"))
         assertEquals(-35_000L, Money.parse("-350"))

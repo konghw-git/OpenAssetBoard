@@ -154,6 +154,28 @@ test('the baseline moves before an earlier flow, and the baseline valuation foll
   assert.equal(data.valuations[0].at, data.accounts[0].baselineAt);
 });
 
+test('escaped tombstone IDs preserve the account that revives its group', async () => {
+  const a = blank(), b = blank(), id = 'category#A|%7C';
+  a.groups = [row({id, name:'储蓄'})];
+  a.accounts = [row({id:'account', groupId:id, changedAt:30})];
+  b.tombstones = [{table:'groups', rowKey:rowKey('groups', a.groups[0]), deletedAt:20, changeId:'T:old'}];
+  const {data} = await merge(a, b);
+  assert.deepEqual(data.groups.map(g => g.id), [id]);
+  assert.equal(data.accounts[0].groupId, id);
+});
+
+test('a newer section keeps its deleted parent list and task membership', async () => {
+  const a = blank(), b = blank(), id = 'list#qa';
+  a.todoLists = [row({id, name:'清单'})];
+  a.todoSections = [row({id:'section', listId:id, changedAt:30})];
+  a.todos = [row({id:'task', listId:id, sectionId:'section'})];
+  b.tombstones = [{table:'todoLists', rowKey:rowKey('todoLists', a.todoLists[0]), deletedAt:20, changeId:'T:old'}];
+  const {data} = await merge(a, b);
+  assert.deepEqual(data.todoLists.map(list => list.id), [id]);
+  assert.equal(data.todoSections[0].listId, id);
+  assert.equal(data.todos[0].sectionId, 'section');
+});
+
 test('a newer child resurrects a hard-deleted group', async () => {
   const a = blank();
   a.groups = [row({ id: 'g', name: '现金', isLiability: false, colorIndex: 0, sortOrder: 0, changedAt: 100, changeId: 'new' })];

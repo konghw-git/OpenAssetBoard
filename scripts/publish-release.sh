@@ -25,10 +25,14 @@ TAG="v$VERSION"
 gh api user --jq .login >/dev/null 2>&1 || { echo "Run 'gh auth login' first" >&2; exit 1; }
 REPO="$(sed -n 's/.*"UPDATE_REPO", "\\"\(.*\)\\"".*/\1/p' app/build.gradle.kts)"
 [ -n "$REPO" ] || { echo "UPDATE_REPO not found" >&2; exit 1; }
-git rev-parse "$TAG" >/dev/null 2>&1 && { echo "Tag $TAG already exists" >&2; exit 1; }
+# A failed push or Release upload may leave our tag behind. Never move a release tag.
+tag_commit="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)"
+if [ -n "$tag_commit" ] && [ "$tag_commit" != "$(git rev-parse HEAD)" ]; then
+  echo "Tag $TAG already points to a different commit" >&2; exit 1
+fi
 grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "CHANGELOG.md has no [$VERSION] section" >&2; exit 1; }
 
-PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+PREV_TAG="$(git describe --tags --match 'v[0-9]*' --exclude "$TAG" --abbrev=0 2>/dev/null || true)"
 if [ -n "$PREV_TAG" ]; then
     PREV_CODE="$(git show "$PREV_TAG:app/build.gradle.kts" | sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p')"
     [ "$CODE" -gt "${PREV_CODE:-0}" ] || { echo "versionCode $CODE is not above $PREV_TAG's $PREV_CODE: no installed copy would take this update" >&2; exit 1; }
@@ -53,9 +57,9 @@ CERT="$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certific
 # The release notes: this version's CHANGELOG section, without its heading.
 NOTES="$(awk -v v="## [$VERSION]" 'index($0, v) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md)"
 
-git tag -a "$TAG" -m "$TAG"
+[ -n "$tag_commit" ] || git tag -a "$TAG" -m "$TAG"
 # Over HTTPS with gh's token: works where SSH's port 22 is blocked.
-git -c credential.helper= -c credential.helper='!gh auth git-credential' push "https://github.com/$REPO.git" HEAD:main "$TAG"
+git -c credential.helper= -c credential.helper='!gh auth git-credential' push --atomic "https://github.com/$REPO.git" HEAD:main "refs/tags/$TAG"
 git fetch -q origin 2>/dev/null || true
-gh release create "$TAG" "$APK" "$MAPPING" --repo "$REPO" --title "$TAG" --notes "$NOTES"
+gh release create "$TAG" "$APK" "$MAPPING" --repo "$REPO" --verify-tag --title "$TAG" --notes "$NOTES"
 echo "Published $TAG"

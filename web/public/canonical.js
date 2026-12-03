@@ -41,6 +41,11 @@ export function rowKey(table, row) {
   return `${table}#${parts.join('|')}`;
 }
 
+/** Decode one parent ID without interpreting literal percent sequences a second time. */
+export function singleId(key) {
+  return key.slice(key.indexOf('#') + 1).replaceAll('%23', '#').replaceAll('%7C', '|').replaceAll('%25', '%');
+}
+
 /** Canonical JSON text of a BackupFile-shaped object. */
 export function canonicalJson(file) {
   const out = ['{'];

@@ -5,7 +5,6 @@ import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
-import kotlin.math.absoluteValue
 
 /** Money is Long cents everywhere below the UI. These are the only conversions to and from text. */
 object Money {
@@ -54,6 +53,8 @@ object Money {
         if (t.isEmpty()) return null
         return try {
             val bd = BigDecimal(t)
+            if (bd.signum() == 0) return 0L
+            if (bd.precision().toLong() - bd.scale() > 17) return null
             if (bd.scale() > 2 && bd.stripTrailingZeros().scale() > 2) return null
             bd.setScale(2, RoundingMode.UNNECESSARY).movePointRight(2).longValueExact()
         } catch (e: ArithmeticException) {
@@ -71,9 +72,9 @@ object Money {
     private fun expression(t: String): Long? {
         val s = t.replace('×', '*').replace('x', '*').replace('X', '*').replace('÷', '/')
             .replace('＋', '+').replace('－', '-').replace('−', '-').replace('（', '(').replace('）', ')')
-        if (!s.any { it in "+-*/" }) return null
+        if (s.length > 4096 || !s.any { it in "+-*/" }) return null
         return try {
-            Expression(s).value().setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact()
+            Expression(s).value().cents()
         } catch (e: ArithmeticException) {
             null
         } catch (e: IllegalArgumentException) {
@@ -81,49 +82,73 @@ object Money {
         }
     }
 
+    /** Keep ratios exact through the full expression, even when an intermediate division repeats. */
+    private class Fraction(val numerator: BigDecimal, val denominator: BigDecimal = BigDecimal.ONE) {
+        operator fun plus(other: Fraction) = Fraction(
+            numerator * other.denominator + other.numerator * denominator, denominator * other.denominator,
+        )
+        operator fun minus(other: Fraction) = Fraction(
+            numerator * other.denominator - other.numerator * denominator, denominator * other.denominator,
+        )
+        operator fun times(other: Fraction) = Fraction(numerator * other.numerator, denominator * other.denominator)
+        operator fun div(other: Fraction): Fraction {
+            require(other.numerator.signum() != 0)
+            return Fraction(numerator * other.denominator, denominator * other.numerator)
+        }
+        operator fun unaryMinus() = Fraction(-numerator, denominator)
+        fun cents(): Long = numerator.divide(denominator, 2, RoundingMode.HALF_UP).movePointRight(2).longValueExact()
+    }
+
     /** + and − of × and ÷ of numbers, a minus sign or a bracket; anything left over is an error. */
     private class Expression(private val s: String) {
         private var i = 0
 
-        fun value(): BigDecimal = sum().also { require(i == s.length) }
+        private var depth = 0
 
-        private fun sum(): BigDecimal {
+        fun value(): Fraction = sum().also { require(i == s.length) }
+
+        private fun sum(): Fraction {
             var v = product()
             while (i < s.length && s[i] in "+-") {
                 val op = s[i++]
                 val r = product()
-                v = if (op == '+') v.add(r) else v.subtract(r)
+                v = if (op == '+') v + r else v - r
             }
             return v
         }
 
-        private fun product(): BigDecimal {
+        private fun product(): Fraction {
             var v = factor()
             while (i < s.length && s[i] in "*/") {
                 val op = s[i++]
                 val r = factor()
-                v = if (op == '*') v.multiply(r) else v.divide(r, 10, RoundingMode.HALF_UP)
+                v = if (op == '*') v * r else v / r
             }
             return v
         }
 
-        private fun factor(): BigDecimal {
-            require(i < s.length)
-            if (s[i] == '-') {
+        private fun factor(): Fraction {
+            var negative = false
+            while (i < s.length && s[i] == '-') {
+                negative = !negative
                 i++
-                return factor().negate()
             }
-            if (s[i] == '(') {
+            require(i < s.length)
+            val result = if (s[i] == '(') {
+                require(++depth <= 64)
                 i++
                 val v = sum()
                 require(i < s.length && s[i] == ')')
                 i++
-                return v
+                depth--
+                v
+            } else {
+                val start = i
+                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                require(i > start)
+                Fraction(BigDecimal(s.substring(start, i)))
             }
-            val start = i
-            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
-            require(i > start)
-            return BigDecimal(s.substring(start, i))
+            return if (negative) -result else result
         }
     }
 
@@ -133,7 +158,7 @@ object Money {
     /** Always two decimals, "12.50%", so shares and ratios line up and small ones still show. */
     fun percent(part: Long, whole: Long): String {
         if (whole == 0L) return "0.00%"
-        val p = BigDecimal(part).multiply(BigDecimal(100)).divide(BigDecimal(whole.absoluteValue), 2, RoundingMode.HALF_UP)
+        val p = BigDecimal(part).multiply(BigDecimal(100)).divide(BigDecimal(whole).abs(), 2, RoundingMode.HALF_UP)
         return p.toPlainString() + "%"
     }
 }
