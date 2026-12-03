@@ -133,7 +133,7 @@ fun AiConfigSheet(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (account.signedIn) {
-                        "已与账号 ${account.username.orEmpty()} 绑定 · 自动云端同步，免重复输入"
+                        "配置保存在本机，账号同步时会与 ${account.username.orEmpty()} 的云端配置对齐"
                     } else {
                         "加密保存在本机 · 登录账号后自动与账号绑定同步"
                     },

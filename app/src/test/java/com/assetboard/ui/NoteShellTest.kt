@@ -57,6 +57,16 @@ class NoteShellTest {
 
     private fun waitFor(text: String) = compose.waitUntil(5_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
 
+    @Test fun newNoteButtonOpensAnEmptyEditor() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        show(c)
+        compose.onNodeWithText("笔记").performClick()
+        waitFor("还没有笔记")
+        compose.onNodeWithContentDescription("新建笔记").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("输入后自动保存").assertExists()
+    }
+
     @Test fun sourceChipOpensThatDiaryDay() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         val day = LocalDate.now().minusDays(3)

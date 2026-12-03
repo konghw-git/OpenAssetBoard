@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -217,6 +218,73 @@ class AccountManagerTest {
             assertNull("the first account adopts the local database", switched)
             assertEquals(1, fake.uploads.size)
             assertEquals(0L, fake.uploads.single().first)
+        } finally {
+            container.close()
+        }
+    }
+
+    @Test
+    fun manualModeSkipsAutomaticSyncButAllowsUserSync() = runBlocking {
+        val store = ProfileStore(context)
+        val local = store.active()
+        val fake = FakeGateway()
+        val container = AppContainer(context, local, local.dbFile, store, {}, fake)
+        try {
+            container.settings.setSyncInterval(0)
+            container.account.login("https://example.com", "alice", "password")
+            assertEquals("sign-in includes one initial sync", 1, fake.uploads.size)
+            container.account.noteLocalChange()
+            container.account.onBackground()
+            container.settings.setAiConfig("manual-secret", "https://example.com", "model")
+            delay(800)
+            assertEquals("backgrounding must keep the pending edit local", 1, fake.uploads.size)
+            assertNotEquals("manual-secret", fake.remoteAi?.apiKey)
+            assertTrue("reopening this profile must remember the pending edit", SettingsStore(context, local.id).pendingLedgerSync.value)
+            assertEquals(SyncOutcome.SKIPPED, container.account.syncNow())
+            assertEquals(SyncOutcome.DONE, container.account.syncNow(fromUser = true))
+            assertEquals(2, fake.uploads.size)
+            assertEquals("manual-secret", fake.remoteAi?.apiKey)
+            assertFalse(container.settings.pendingLedgerSync.value)
+        } finally {
+            container.close()
+        }
+    }
+
+    @Test
+    fun allowingAutomaticSyncFlushesPendingDataAndHonoursTheWorkerInterval() = runBlocking {
+        val store = ProfileStore(context)
+        val local = store.active()
+        val fake = FakeGateway()
+        val container = AppContainer(context, local, local.dbFile, store, {}, fake)
+        try {
+            val settings = container.settings
+            settings.setSyncInterval(0)
+            container.account.login("https://example.com", "alice", "password")
+            container.account.noteLocalChange()
+            settings.setBool(settings.networkEnabled, false)
+            settings.setBool(settings.networkEnabled, true)
+            assertEquals(SyncOutcome.SKIPPED, container.account.syncFromWorker())
+            assertTrue(settings.pendingLedgerSync.value)
+
+            settings.setBool(settings.networkEnabled, false)
+            settings.setSyncInterval(5)
+            assertTrue(settings.pendingLedgerSync.value)
+            settings.setBool(settings.networkEnabled, true)
+            withTimeout(5_000) { settings.pendingLedgerSync.first { !it } }
+            assertEquals(2, fake.uploads.size)
+
+            settings.setSyncInterval(0)
+            container.account.noteLocalChange()
+            settings.setSyncInterval(5)
+            withTimeout(5_000) { settings.pendingLedgerSync.first { !it } }
+            assertEquals(SyncOutcome.SKIPPED, container.account.syncFromWorker())
+            assertEquals(3, fake.uploads.size)
+
+            settings.setSyncInterval(15)
+            withTimeout(5_000) {
+                while (container.account.syncFromWorker() != SyncOutcome.DONE) delay(10)
+            }
+            assertEquals(4, fake.uploads.size)
         } finally {
             container.close()
         }

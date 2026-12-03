@@ -173,6 +173,16 @@ class NoteRepository(
         dao.setTopic(id, topicId, stamp.at, stamp.id)
     }
 
+    /** File the live selection in one transaction, including a new topic if requested. */
+    suspend fun fileNotes(ids: List<String>, topicId: String?, newTopicName: String? = null): Int = serial {
+        val selected = ids.distinct().mapNotNull { dao.note(it) }.filter { it.deletedAt == null }
+        if (selected.isEmpty()) return@serial 0
+        val target = newTopicName?.let { insertTopic(it) } ?: topicId
+        ensure(target == null || dao.topic(target) != null) { "这个主题已被删除" }
+        val stamp = ChangeStamps.stamp(clock())
+        selected.filter { it.topicId != target }.sumOf { dao.setTopic(it.id, target, stamp.at, stamp.id) }
+    }
+
     /**
      * Puts the notes of [ids] in that order, among the places they already hold, so notes not
      * in the list (another topic, the other section) keep theirs.
@@ -256,7 +266,9 @@ class NoteRepository(
 
     // ------------------------------------------------------------ topics
 
-    suspend fun createTopic(name: String): String = serial {
+    suspend fun createTopic(name: String): String = serial { insertTopic(name) }
+
+    private suspend fun insertTopic(name: String): String {
         val topics = dao.topics()
         val clean = checkTopicName(name, topics.map { it.name })
         val stamp = ChangeStamps.stamp(clock())
@@ -265,7 +277,7 @@ class NoteRepository(
             createdAt = stamp.at, changedAt = stamp.at, changeId = stamp.id,
         )
         dao.insertTopic(t)
-        t.id
+        return t.id
     }
 
     suspend fun renameTopic(id: String, name: String) = serial {

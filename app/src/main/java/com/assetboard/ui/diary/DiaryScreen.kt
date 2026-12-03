@@ -72,8 +72,9 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.CloudDone
+import com.assetboard.ui.notes.LocalSaveStatus
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Refresh
@@ -214,6 +215,7 @@ fun DiaryScreen(
     onOpenNote: (String) -> Unit = {},
     /** A week's review page, by any day of that week. */
     onOpenWeek: (LocalDate) -> Unit = {},
+    onOpenStocktake: (String) -> Unit = { onStocktake() },
 ) {
     val container = LocalContainer.current
     val vm: DiaryViewModel = viewModel { DiaryViewModel(container) }
@@ -316,10 +318,12 @@ fun DiaryScreen(
     LaunchedEffect(editing) { onEditingChange(editing) }
     // Pulling the page down past its top starts writing, as a tap on the text does.
     val editorFocus = remember { FocusRequester() }
-    val pull = rememberPullToCreate(enabled = !editing && session != null && sessionStatus != DiarySession.Status.UNSAVED) {
+    val startWriting: () -> Unit = {
         runCatching { editorFocus.requestFocus() }
         keyboard?.show()
     }
+    val canWrite = !editing && sessionStatus == DiarySession.Status.READY
+    val pull = rememberPullToCreate(enabled = canWrite, onCreate = startWriting)
 
     val extractSelection: (String) -> Unit = { picked ->
         focusManager.clearFocus()
@@ -401,6 +405,7 @@ fun DiaryScreen(
                     onToday = if (date != today) vm::goToday else null,
                     onJump = { jump = true },
                     onCalendar = { onCalendar(date) },
+                    onWrite = startWriting.takeIf { canWrite },
                 )
                 AiStreamPreview(aiBusy != null, aiPreview, aiStatus, vm::cancelAi)
             }
@@ -427,6 +432,7 @@ fun DiaryScreen(
                         vm, date, today, entry,
                         habits = habits?.takeIf { showHabits && it.shown.isNotEmpty() },
                         onStocktake = onStocktake,
+                        onOpenStocktake = onOpenStocktake,
                         onOpenWeek = { onOpenWeek(date) },
                         onOpenNote = onOpenNote,
                     )
@@ -445,7 +451,7 @@ fun DiaryScreen(
                 }
                 session?.let {
                     Editor(
-                        it, state = editorState, onFocus = { f -> editing = f },
+                        it, today = date == today, state = editorState, onFocus = { f -> editing = f },
                         onExtract = extractSelection,
                         onSelection = { selected = it },
                         focus = editorFocus,
@@ -526,7 +532,7 @@ fun DiaryScreen(
 }
 
 /** Which list the day card has unfolded under its tiles. */
-private enum class DayFold { DONE, NOTES, YEARS }
+private enum class DayFold { DONE, NOTES, YEARS, STOCKTAKES }
 
 /**
  * Everything the day gathered besides the writing, on one card above it instead of around it: the
@@ -542,6 +548,7 @@ private fun DayCard(
     entry: DiaryEntry?,
     habits: HabitDay?,
     onStocktake: () -> Unit,
+    onOpenStocktake: (String) -> Unit,
     onOpenWeek: () -> Unit,
     onOpenNote: (String) -> Unit,
 ) {
@@ -583,7 +590,13 @@ private fun DayCard(
                 tint = cs.primary,
                 muted = last == null,
                 modifier = tile,
-                onClick = if (last != null || date == today) onStocktake else null,
+                active = open == DayFold.STOCKTAKES,
+                onClick = when {
+                    stocktakes.size > 1 -> ({ toggle(DayFold.STOCKTAKES) })
+                    last != null -> ({ onOpenStocktake(last.point.snapshot.id) })
+                    date == today -> onStocktake
+                    else -> null
+                },
             )
             rule()
             val first = review?.body?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
@@ -617,6 +630,19 @@ private fun DayCard(
             }
         }
         when (open) {
+            DayFold.STOCKTAKES -> FoldList {
+                stocktakes.asReversed().forEach { record ->
+                    val point = record.point
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenStocktake(point.snapshot.id) }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(Dates.time(point.snapshot.at) + " 盘点", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(amount(Money.format(point.netWorth)), style = MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             DayFold.DONE -> FoldList {
                 completed.forEach { t ->
                     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -865,6 +891,7 @@ private fun ExtractSelectionButton(chars: Int, onClick: () -> Unit) {
 @Composable
 private fun Editor(
     session: DiarySession,
+    today: Boolean,
     state: NoteEditorState,
     onFocus: (Boolean) -> Unit,
     /** The selected text, from 提炼到笔记 in the selection menu. */
@@ -935,25 +962,14 @@ private fun Editor(
                 }
             },
             onFocus = onFocus,
-            hint = { style -> Text("今天过得怎么样？", style = style.copy(color = cs.outline)) },
+            hint = { style -> Text(if (today) "今天过得怎么样？" else "这一天发生了什么？", style = style.copy(color = cs.outline)) },
             // The diary is free editing: its first line is just the first line, not a title.
             promoteTitle = false,
             footer = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val count = state.value.text.count { !it.isWhitespace() }
                     Text("$count 字", style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle), color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    val label = when {
-                        status != DiarySession.Status.READY -> null
-                        session.dirty -> "正在保存…"
-                        savedAt != null -> "已保存 " + Dates.time(savedAt!!)
-                        state.value.text.isNotEmpty() -> "已保存"
-                        else -> null
-                    }
-                    label?.let {
-                        Icon(Icons.Outlined.CloudDone, null, tint = cs.outline, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(it, style = MaterialTheme.typography.labelMedium, color = cs.outline)
-                    }
+                    if (status == DiarySession.Status.READY) LocalSaveStatus(session.dirty, savedAt, state.value.text.isNotEmpty())
                 }
             },
         )
@@ -971,6 +987,7 @@ private fun DayHeader(
     onToday: (() -> Unit)?,
     onJump: () -> Unit,
     onCalendar: () -> Unit,
+    onWrite: (() -> Unit)?,
 ) {
     val cs = MaterialTheme.colorScheme
     val holidays by vm.holidays.collectAsStateWithLifecycle()
@@ -1024,6 +1041,7 @@ private fun DayHeader(
         }
         if (!compact) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
+                onWrite?.let { Chip(Icons.Outlined.EditNote, if (entry?.body.isNullOrBlank()) "写日记" else "继续写", cs.primary, it) }
                 info.solarTerm?.let { Tag(it, cs.tertiary) }
                 info.festivals.forEach { Tag(it, cs.secondary) }
                 mark?.let { Tag(if (it.isOffDay) "${it.name} · 休" else "${it.name} · 班", if (it.isOffDay) AppTheme.extra.gain else cs.onSurfaceVariant) }

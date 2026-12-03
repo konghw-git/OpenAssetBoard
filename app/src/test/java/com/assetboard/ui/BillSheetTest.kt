@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.geometry.Offset
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.AppContainer
@@ -18,6 +20,7 @@ import com.assetboard.CloseTestContainers
 import com.assetboard.TestContainers
 import com.assetboard.data.AccountDraft
 import com.assetboard.data.FlowKind
+import com.assetboard.data.MoneyFlow
 import com.assetboard.data.ThemeMode
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.Dates
@@ -58,6 +61,23 @@ class BillSheetTest {
     private fun press(vararg keys: String) = keys.forEach { compose.onNodeWithContentDescription(it).performClick() }
 
     private fun bills(c: AppContainer) = runBlocking { c.repository.loadOnce() }.flows.filter { it.kind.isBill }
+
+    @Test fun categoryFilterUpdatesTheVisibleDayTotal() {
+        val c = container()
+        val at = AppClock.millis()
+        runBlocking(c.gate.bound()) {
+            for ((category, amount) in listOf("food" to 3_000L, "transport" to 2_000L)) {
+                c.repository.saveFlow(MoneyFlow(category, FlowKind.EXPENSE, wallet, null, amount, at = at, createdAt = at, category = category, note = category))
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) { AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { BillScreen({}, {}) } }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("餐饮")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("餐饮").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("food"))
+        compose.onNodeWithText("支 30.00").assertExists()
+    }
 
     @Test fun recordingFromLastMonthKeepsTheBillInThatMonth() {
         val c = container()

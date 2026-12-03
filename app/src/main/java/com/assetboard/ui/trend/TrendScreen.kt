@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -84,7 +86,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
  * chart) is shared by both charts.
  */
 @Composable
-fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit) {
+fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit, onOpenAccount: (String) -> Unit = {}) {
     val ledger by LocalContainer.current.repository.ledger.collectAsStateWithLifecycle()
     val all = remember(ledger) { ledger?.netWorthSeries().orEmpty() }
     var range by rememberSaveable { mutableStateOf(ChartRange.Y1) }
@@ -115,13 +117,13 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
             item { Box(Modifier.appear(0)) { Headline(period, range) } }
             item { RangeTabs(range) { range = it } }
             item {
-                ChartCard(Modifier.appear(1), "净资产走势", if (period.points.size > 1) "虚线是期初的净资产，线在它上方就是赚了" else null) {
+                ChartCard(Modifier.appear(1), "净资产走势", if (period.points.size > 1) "虚线标记期初净资产" else null) {
                     NetWorthChart(period.points, selected, { selected = it }, Modifier.fillMaxWidth().height(230.dp))
                 }
             }
             item { Box(Modifier.appear(2)) { BalanceCard(period, selected) { selected = it } } }
             if (period.points.size > 1) {
-                item { Box(Modifier.appear(3)) { ChangeCard(period, ledger) } }
+                item { Box(Modifier.appear(3)) { ChangeCard(period, ledger, onOpenAccount) } }
             }
             item { Box(Modifier.appear(4)) { Stocktakes(all, onOpenStocktake) } }
         }
@@ -275,10 +277,11 @@ private fun Legend(label: String, cents: Long, color: Color, modifier: Modifier)
  * then the groups behind it, biggest effect first.
  */
 @Composable
-private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?) {
+private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccount: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val groups = remember(p, ledger) { ledger?.let { NetWorthTrend.groupChanges(it, p) }.orEmpty() }
+    var expandedGroup by rememberSaveable(p.start.snapshot.id, p.end.snapshot.id) { mutableStateOf<String?>(null) }
     SectionCard(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp)) {
         Text("变化来自哪里", style = MaterialTheme.typography.titleMedium)
         Text("${Dates.date(p.start.snapshot.at)} → ${Dates.date(p.end.snapshot.at)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
@@ -292,12 +295,16 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?) {
             Text("按分组", style = MaterialTheme.typography.titleSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
             val biggest = groups.maxOf { abs(it.effect) }.coerceAtLeast(1L)
             groups.forEach { g ->
-                Column(Modifier.padding(vertical = 6.dp)) {
+                val expanded = expandedGroup == g.group.id
+                Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (expanded) "收起账户" else "展开账户") {
+                    expandedGroup = if (expanded) null else g.group.id
+                }.padding(vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(extra.group(g.group.colorIndex)))
                         Spacer(Modifier.width(8.dp))
                         Text(g.group.name + if (g.group.isLiability) "（负债）" else "", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         MoneyText(g.effect, style = MaterialTheme.typography.bodyMedium, color = extra.signed(g.effect), signed = true, fontWeight = FontWeight.SemiBold)
+                        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
                     }
                     Row(Modifier.padding(start = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(cs.surfaceContainerHighest)) {
@@ -305,6 +312,19 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?) {
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(amount(Money.short(g.start)) + " → " + amount(Money.short(g.end)), style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant)
+                    }
+                }
+                if (expanded && ledger != null) {
+                    val accounts = remember(ledger, p, g.group.id) { NetWorthTrend.accountsInChange(ledger, p, g.group.id) }
+                    accounts.forEach { change ->
+                        val start = change.start?.let { amount(Money.format(ledger.toDisplay(change.account.id, it))) } ?: "未计入"
+                        val end = change.end?.let { amount(Money.format(ledger.toDisplay(change.account.id, it))) } ?: "未计入"
+                        ListRow(
+                            title = change.account.name,
+                            subtitle = "$start → $end",
+                            onClick = { onOpenAccount(change.account.id) },
+                            trailing = { MoneyText(change.effect, signed = true, color = extra.signed(change.effect)) },
+                        )
                     }
                 }
             }

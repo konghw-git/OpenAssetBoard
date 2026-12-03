@@ -164,7 +164,7 @@ object AiEdit {
             diarySummaries.forEach { append("$it\n") }
         }
         if (statsLines.isEmpty() && completedTitles.isEmpty() && diarySummaries.isEmpty()) {
-            append("\n（这一周暂时没有记录到日记或完成待办）")
+            append("\n（本次没有提供其他本周记录）")
         }
         if (existing.isBlank()) {
             append("\n\n请根据以上本周记录生成周复盘。")

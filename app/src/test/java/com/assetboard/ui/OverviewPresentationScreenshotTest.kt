@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.luminance
@@ -74,6 +75,17 @@ class OverviewPresentationScreenshotTest {
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(Money.format(total)).fetchSemanticsNodes().isNotEmpty() }
         compose.mainClock.advanceTimeBy(1_000)
+        compose.onRoot().captureRoboImage("screenshots/ui-narrow-${mode.name.lowercase()}.png", roborazziOptions = SHOT_OPTIONS)
+        val count = runBlocking { c.repository.loadOnce().accounts.count { !it.isDisabled } }
+        val today = AppClock.today()
+        val dayLabel = com.assetboard.domain.todo.Recurrence.weekName(today.dayOfWeek)
+        listOf("我的资产", "${today.monthValue}月${today.dayOfMonth}日 $dayLabel · $count 个账户", "$count 个").forEach { label ->
+            val text = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
+            val layout = text.single()
+            assertTrue("$label must show every character on one line",
+                layout.lineCount == 1 && !layout.isLineEllipsized(0) && layout.getLineEnd(0, visibleEnd = true) == label.length)
+        }
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(Money.format(total)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertTrue(layouts.isNotEmpty())
@@ -81,14 +93,13 @@ class OverviewPresentationScreenshotTest {
         val assets = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(Money.format(totals.assets)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(assets) }
         assertFalse("Supporting totals must also remain complete", assets.single().hasVisualOverflow)
-        compose.onRoot().captureRoboImage("screenshots/ui-narrow-${mode.name.lowercase()}.png", roborazziOptions = SHOT_OPTIONS)
 
         compose.onNodeWithContentDescription("隐藏金额").performClick()
         assertTrue(c.settings.hideAmounts.value)
         compose.runOnIdle { hidden.value = true }
         compose.onNodeWithText(Money.format(total)).assertDoesNotExist()
         compose.onNodeWithContentDescription("显示金额").assertExists()
-        compose.onNode(hasScrollAction()).performScrollToIndex(2)
+        compose.onNode(hasScrollAction()).performScrollToKey("accounts")
         compose.onNodeWithText("全部展开").assertExists()
         val accountText = mutableListOf<TextLayoutResult>()
         compose.onAllNodesWithText("现金账户", useUnmergedTree = true).onLast().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(accountText) }

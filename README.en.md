@@ -53,7 +53,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Bookkeeping**: pull the assets page down to record a bill: spending or income, the amount on keys of its own (+ and − add a receipt up), a category in a tap, the account and day guessed from the last one; "again" saves and stays open for the next. Each bill moves its account's balance, and a later stocktake still has the last word. A card on the assets page shows the month's spending, the last seven days and the latest bills; the bills page shows a month by category and by day, tap to edit, swipe left to delete, both with undo.
 - **Cash at hand**: the counted accounts minus investments and locked balances, shown in the net worth card with a bar splitting assets into cash / locked / invested; tapping it lists every cash account.
 - **Health as an asset**: weigh in once a day, record weight (body fat optional), and follow weight, body fat and BMI with a 7-day average; BMI and body-fat grades, fat and lean mass, progress to a target and a nine-cell body type. A day without a weigh-in simply stays empty — no interpolation, no streaks.
-- **Food and energy**: most food needs only a guessed kcal, with every nutrient optional; with a label, copy it (energy and the rest per 100 g/ml, then how much you had) and kJ turns into kcal by itself. Anything eaten before refills in one tap. The resting rate (BMR) is estimated from the profile and weight, so each day shows the share of it eaten and the deficit with no exercise, and the last seven days their intake. It records; it sets no targets.
+- **Food and energy**: most food needs only a guessed kcal, with every nutrient optional; with a label, copy it (energy and the rest per 100 g/ml, then how much you had) and kJ turns into kcal by itself. Anything eaten before refills in one tap. The daily view compares logged intake with the basal metabolic rate estimated from the profile and weight. The weekly chart shows intake for the last seven days.
 - **Home-screen widgets**: four glass widgets that follow the system light/dark theme and resize freely. The asset board shows net worth, the change since the last stocktake, its line and the groups behind it, with a one-tap stocktake and an eye that hides amounts; Today ticks a todo off in place (tap again to undo) and opens a sheet over the home screen to rename, flag, push to tomorrow or delete; Notes edits a note right there, saved as you type; Countdown shows the days to the days that matter, birthdays repeating yearly. Settings → 桌面小组件 places any of them in one tap.
 
 <img src="docs/images/01-overview.webp" width="24%" alt="Asset overview"> <img src="docs/images/28-health.webp" width="24%" alt="Health"> <img src="docs/images/04-trend.webp" width="24%" alt="Net worth trend"> <img src="docs/images/07-account-investment.webp" width="24%" alt="Investment account">
@@ -242,7 +242,7 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 - [x] Todos, diary, daily habits, trash
 - [x] Backup / restore, reminders, widgets
 - [x] Health as an asset (weight, body fat, BMI), cash at hand
-- [x] Food energy log (label conversion, daily deficit)
+- [x] Food energy log (label conversion, intake compared with estimated basal metabolic rate)
 - [x] Notes: one level of topics, extracted from the diary, traced back to their day, searchable
 - [x] Today's note review, extracting a selection, weekly review
 - [ ] One search across diary, weekly reviews and notes; `[[links]]`

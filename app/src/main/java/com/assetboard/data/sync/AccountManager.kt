@@ -87,7 +87,10 @@ class AccountManager(
 ) {
     @Volatile private var foreground = false
     @Volatile private var tickerStarted = false
-    @Volatile private var dirtyLocal = false
+    private val editLock = Any()
+    private var localEdits = 0L
+    private val automaticSyncAllowed: Boolean
+        get() = settings.syncIntervalMinutes.value > 0 && settings.networkEnabled.value
     private var debounceJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val session = SessionStore(context, profile.id)
@@ -267,7 +270,7 @@ class AccountManager(
                     message = "已登录 ${target.username}",
                 )
             }
-            syncNow()
+            syncNow(fromUser = true)
         } catch (e: CancellationException) {
             if (isCurrentLogin(generation)) _state.update { it.copy(loginBusy = false) }
             throw e
@@ -382,6 +385,17 @@ class AccountManager(
      */
     suspend fun syncNow(fromUser: Boolean = false): SyncOutcome = performSync(fromUser, waitForRunning = false)
 
+    /** WorkManager can start a previously scheduled run while its cancellation is being applied. */
+    suspend fun syncFromWorker(): SyncOutcome {
+        if (settings.syncIntervalMinutes.value < MIN_BACKGROUND_MINUTES) return SyncOutcome.SKIPPED
+        return syncNow()
+    }
+
+    fun resumeAutomaticSync() {
+        if (!isSignedIn()) return
+        scope.launch { runCatching { performSync(fromUser = false, waitForRunning = true) } }
+    }
+
     private suspend fun performSync(fromUser: Boolean, waitForRunning: Boolean): SyncOutcome {
         if (waitForRunning) mutex.lock()
         else if (!mutex.tryLock()) {
@@ -389,6 +403,10 @@ class AccountManager(
             return SyncOutcome.SKIPPED
         }
         try {
+            // Recheck inside the mutex: the user may have switched to manual while a worker
+            // or a debounced edit was waiting for an earlier upload.
+            if (!fromUser && !automaticSyncAllowed) return SyncOutcome.SKIPPED
+            val editsAtStart = synchronized(editLock) { localEdits }
             val p = currentProfile()
             if (p.accountId == null) {
                 _state.update { it.copy(signedIn = false, busy = false) }
@@ -428,7 +446,12 @@ class AccountManager(
                     it.copy(busy = false, error = "云端数据来自更新版本的日盈，请先升级 App 再同步")
                 }
             }
-            if (action != SyncAction.REMOTE_TOO_NEW && pendingReplace != null) backup.clearPendingReplace(pendingReplace)
+            if (action != SyncAction.REMOTE_TOO_NEW) {
+                if (pendingReplace != null) backup.clearPendingReplace(pendingReplace)
+                synchronized(editLock) {
+                    if (localEdits == editsAtStart) settings.setPendingLedgerSync(false)
+                }
+            }
             return SyncOutcome.DONE
         } catch (e: CancellationException) {
             throw e
@@ -558,7 +581,7 @@ class AccountManager(
             _state.update { if (it.busy) it.copy(busy = false) else it }
             mutex.unlock()
         }
-        if (restored) scope.launch { runCatching { syncNow() } }
+        if (restored) scope.launch { runCatching { performSync(fromUser = true, waitForRunning = true) } }
     }
 
     /** On launch, schedule the quiet syncs and sync once after the screens have settled. */
@@ -583,16 +606,15 @@ class AccountManager(
         if (p.accountId == null || !session.has()) return
         scope.launch {
             val last = p.lastSyncAt ?: 0L
-            if (dirtyLocal || AppClock.millis() - last > FOREGROUND_SYNC_MIN_GAP_MS) runCatching { syncNow() }
+            if (settings.pendingLedgerSync.value || AppClock.millis() - last > FOREGROUND_SYNC_MIN_GAP_MS) runCatching { syncNow() }
         }
     }
 
     /** Leaving the foreground: flush any queued local change immediately before OS Doze freezes the process. */
     fun onBackground() {
         foreground = false
-        if (dirtyLocal && isSignedIn()) {
+        if (settings.pendingLedgerSync.value && automaticSyncAllowed && isSignedIn()) {
             debounceJob?.cancel()
-            dirtyLocal = false
             scope.launch { runCatching { performSync(fromUser = false, waitForRunning = true) } }
         }
     }
@@ -603,11 +625,14 @@ class AccountManager(
      */
     fun noteLocalChange() {
         if (!isSignedIn()) return
-        dirtyLocal = true
+        synchronized(editLock) {
+            localEdits++
+            settings.setPendingLedgerSync(true)
+        }
+        if (!automaticSyncAllowed) return
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(LOCAL_CHANGE_DELAY_MS)
-            dirtyLocal = false
             // The timer may be cancelled by the next edit; an already-started sync must not be.
             scope.launch { runCatching { performSync(fromUser = false, waitForRunning = true) } }
         }
@@ -619,7 +644,7 @@ class AccountManager(
             val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if ((!foreground && !dirtyLocal) || !isSignedIn() || !settings.networkEnabled.value) return
+                    if ((!foreground && !settings.pendingLedgerSync.value) || !isSignedIn() || !automaticSyncAllowed) return
                     scope.launch { runCatching { syncNow() } }
                 }
             }
@@ -638,7 +663,7 @@ class AccountManager(
     fun scheduleBackground() {
         val minutes = settings.syncIntervalMinutes.value
         val work = WorkManager.getInstance(context)
-        if (minutes < 15) {
+        if (minutes < MIN_BACKGROUND_MINUTES) {
             work.cancelUniqueWork(BACKGROUND_SYNC)
             return
         }
@@ -671,13 +696,13 @@ class AccountManager(
 
     /** Syncs the user's bound AI credentials/model immediately after a settings edit. */
     fun noteAiConfigChanged() {
-        if (!isSignedIn() || !settings.networkEnabled.value) return
+        if (!isSignedIn() || !automaticSyncAllowed) return
         aiSyncJob?.cancel()
         aiSyncJob = scope.launch {
             delay(400)
             mutex.withLock {
                 val p = currentProfile()
-                if (p.accountId == null || !session.has()) return@withLock
+                if (p.accountId == null || !session.has() || !automaticSyncAllowed) return@withLock
                 runCatching {
                     withAccess(p) { srv, token -> syncAiConfig(srv, token) }
                 }
@@ -751,7 +776,6 @@ class AccountManager(
     }
 
     private fun markSynced(p: Profile, revision: Long, hash: String, message: String) {
-        dirtyLocal = false
         // Read the profile again: a logout can have cleared accountId while the sync was in
         // flight, and this must not sign it back in.
         val latest = profiles.byId(p.id) ?: p
@@ -807,5 +831,6 @@ class AccountManager(
         /** How often the foreground ticker looks at the configured interval. */
         const val FOREGROUND_TICK_MS = 30_000L
         const val BACKGROUND_SYNC = "periodic-sync"
+        const val MIN_BACKGROUND_MINUTES = 15
     }
 }

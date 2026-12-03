@@ -202,7 +202,10 @@ class NotesViewModel(private val container: AppContainer) : ActionViewModel(cont
     fun discardDraft(d: NoteDraft) = action { notes.discardDraft(d.id) }
 
     fun togglePin(n: Note) = action { notes.setPinned(n.id, !n.pinned) }
-    fun setTopic(n: Note, topicId: String?) = action { notes.setTopic(n.id, topicId) }
+    fun fileNotes(ids: List<String>, topic: String?, newName: String?, onFiled: () -> Unit) = action(onFiled) {
+        val count = notes.fileNotes(ids, topic, newName)
+        _events.tryEmit(UndoEvent(if (count == 0) "没有需要移动的笔记" else "已移动 ${count} 篇笔记"))
+    }
     fun createTopic(name: String, onCreated: (String) -> Unit = {}) = action { onCreated(notes.createTopic(name)) }
     fun renameTopic(id: String, name: String) = action { notes.renameTopic(id, name) }
     fun reorder(ids: List<String>) = action { notes.reorder(ids) }
@@ -263,7 +266,7 @@ fun NotesScreen(
     LaunchedEffect(today, all) { vm.refreshReview(today) }
     var draftsOpen by rememberSaveable { mutableStateOf(false) }
     var deckOpen by rememberSaveable { mutableStateOf(false) }
-    var filingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var filingIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     // The topic the deck's list mode is renaming, through the swiped row's button.
     var renamingTopic by remember { mutableStateOf<String?>(null) }
     ErrorDialog(error) { vm.error.value = null }
@@ -282,7 +285,11 @@ fun NotesScreen(
     var selection by remember { mutableStateOf(setOf<String>()) }
     BackHandler(selection.isNotEmpty()) { selection = emptySet() }
     val notes = all.orEmpty()
-    LaunchedEffect(notes) { if (selection.isNotEmpty()) selection = selection.filterTo(mutableSetOf()) { id -> notes.any { it.id == id } } }
+    LaunchedEffect(all) {
+        val live = all?.mapTo(hashSetOf()) { it.id } ?: return@LaunchedEffect
+        if (selection.isNotEmpty()) selection = selection.intersect(live)
+        if (filingIds.isNotEmpty()) filingIds = filingIds.filterTo(arrayListOf()) { it in live }
+    }
     LaunchedEffect(filter) { selection = emptySet() }
     val counts = remember(notes) { notes.groupingBy { it.topicId }.eachCount() }
     val shown = remember(notes, filter, sort) {
@@ -337,9 +344,10 @@ fun NotesScreen(
         },
     )
     // Pull the list down to start a note, in the topic being looked at; not while selecting or dragging.
-    val pull = rememberPullToCreate(enabled = selection.isEmpty() && reorder.dragging == null) {
+    val newNote: () -> Unit = {
         onNew(filter.takeIf { it != NotesViewModel.ALL && it != NotesViewModel.UNSORTED })
     }
+    val pull = rememberPullToCreate(enabled = selection.isEmpty() && reorder.dragging == null, onCreate = newNote)
 
     Box(Modifier.fillMaxSize().ambient(ambient)) {
         CompositionLocalProvider(LocalAmbient provides ambient) {
@@ -349,6 +357,7 @@ fun NotesScreen(
                 topBar = {
                     if (selection.isNotEmpty()) {
                         TabHeader("已选 ${selection.size} 篇", if (custom) "拖动选中的一篇，其余跟着一起走" else "按住不动可以继续多选") {
+                            HeaderAction(Icons.AutoMirrored.Outlined.Label, "批量设置主题", { filingIds = ArrayList(selection) })
                             val dust = LocalDust.current
                             val scope = rememberCoroutineScope()
                             HeaderAction(Icons.Outlined.Delete, "删除选中的笔记", {
@@ -365,6 +374,7 @@ fun NotesScreen(
                         }
                     } else {
                         TabHeader("笔记", subtitle(notes.size, topics.size)) {
+                            HeaderAction(Icons.Default.Add, "新建笔记", newNote, tint = cs.primary)
                             HeaderAction(Icons.Outlined.Search, "搜索笔记", onSearch)
                             SortAction(sort, vm::setSort)
                             SettingsAction(onSettings)
@@ -406,7 +416,7 @@ fun NotesScreen(
                         notes.isEmpty() -> item(key = "empty") { EmptyNotes(Modifier.appear(1)) }
                         shown.isEmpty() -> item(key = "emptyTopic") {
                             Text(
-                                if (filter == NotesViewModel.UNSORTED) "所有笔记都有主题了" else "这个主题下还没有笔记，往下拉写第一篇",
+                                if (filter == NotesViewModel.UNSORTED) "所有笔记都有主题了" else "这个主题下还没有笔记，点右上角的加号写第一篇",
                                 style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
                             )
@@ -438,7 +448,7 @@ fun NotesScreen(
                                         shape = NoteCardShape,
                                         actions = listOf(
                                             SwipeAction(if (n.pinned) "取消置顶" else "置顶", if (n.pinned) Icons.Outlined.PushPin else Icons.Filled.PushPin, cs.secondary) { vm.togglePin(n) },
-                                            SwipeAction("主题", Icons.AutoMirrored.Outlined.Label, cs.tertiary) { filingId = n.id },
+                                            SwipeAction("主题", Icons.AutoMirrored.Outlined.Label, cs.tertiary) { filingIds = arrayListOf(n.id) },
                                         ),
                                         onDelete = { vm.delete(n) },
                                         enabled = reorder.dragging == null && !selecting,
@@ -552,16 +562,22 @@ fun NotesScreen(
             )
         }
     }
-    filingId?.let { id ->
-        val n = notes.firstOrNull { it.id == id }
-        if (n == null) {
-            filingId = null
-        } else {
+    if (filingIds.isNotEmpty()) {
+        val picked = notes.filter { it.id in filingIds }
+        if (picked.isNotEmpty()) {
+            val current = picked.map { it.topicId ?: NotesViewModel.UNSORTED }.distinct().singleOrNull().orEmpty()
+            fun file(topic: String?, newName: String? = null) {
+                vm.fileNotes(filingIds, topic, newName) {
+                    filingIds = arrayListOf()
+                    selection = emptySet()
+                }
+            }
             TopicSheet(
-                "放到哪个主题", topics, counts, n.topicId ?: NotesViewModel.UNSORTED, showAll = false,
-                onPick = { k -> vm.setTopic(n, k.takeIf { it != NotesViewModel.UNSORTED }); filingId = null },
-                onCreate = { name -> vm.createTopic(name) { t -> vm.setTopic(n, t) }; filingId = null },
-                onDismiss = { filingId = null },
+                if (picked.size == 1) "放到哪个主题" else "将 ${picked.size} 篇笔记放到主题",
+                topics, counts, current, showAll = false,
+                onPick = { file(it.takeIf { key -> key != NotesViewModel.UNSORTED }) },
+                onCreate = { file(null, it) },
+                onDismiss = { filingIds = arrayListOf() },
             )
         }
     }
@@ -746,7 +762,7 @@ private fun EmptyNotes(modifier: Modifier = Modifier) {
         Surface(color = cs.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Hint(Icons.Outlined.Lightbulb, "从日记提炼", "在日记页点右上角的灯泡，勾选值得留下的段落")
-                Hint(Icons.Outlined.Edit, "直接写", "在列表顶部往下拉，松手就新建一篇；第一行就是标题")
+                Hint(Icons.Outlined.Edit, "直接写", "点右上角的加号，或在列表顶部下拉。第一行就是标题")
             }
         }
     }

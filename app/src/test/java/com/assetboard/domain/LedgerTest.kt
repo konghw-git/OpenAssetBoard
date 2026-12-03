@@ -14,6 +14,24 @@ import org.junit.Test
 
 /** The calculation cases from section 9 of the design doc. Amounts are yuan * 100. */
 class LedgerTest {
+    @Test fun historyAgreesWithPointQueriesAtEveryRecordIncludingSameTimeFlows() {
+        val fund = account("fund", baselineAt = 2, cost = 500, investment = true)
+        val values = listOf(v("fund", 5, 840), v("fund", 2, 600), v("fund", 9, 900))
+        val flows = listOf(
+            flow(FlowKind.BUY, "cash", "fund", 80, at = 5, fee = 2),
+            flow(FlowKind.BUY, "cash", "fund", 90, at = 5, fee = 1),
+            flow(FlowKind.SELL, "fund", "cash", 60, at = 8),
+            flow(FlowKind.BUY, "cash", "fund", 300, at = 2),
+        )
+        val data = LedgerData(emptyList(), listOf(fund), values, flows, emptyList(), emptyList())
+        val history = data.accountHistory(fund)
+        val expected = listOf(2L, 5L, 8L, 9L).map { at ->
+            SeriesPoint(at, data.balanceAt(fund.id, at)!!, data.netInvested(fund, at))
+        }
+        assertEquals(expected, history.series)
+        values.forEach { assertEquals(data.impliedBefore(it), history.impliedBefore[it.at]) }
+    }
+
     private fun account(id: String, baselineAt: Long = 0, cost: Long? = null, investment: Boolean = false) = Account(
         id = id, groupId = "g", name = id,
         kind = if (investment) AccountKind.INVESTMENT else AccountKind.NORMAL,

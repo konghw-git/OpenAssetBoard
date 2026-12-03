@@ -1,5 +1,6 @@
 package com.assetboard.data
 
+import androidx.room.withTransaction
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.LedgerData
 import com.assetboard.domain.Rules
@@ -59,9 +60,9 @@ class LedgerRepository(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    suspend fun loadOnce(): LedgerData = LedgerData(
-        dao.groups(), dao.accounts(), dao.valuations(), dao.flows(), dao.snapshots(), dao.snapshotItems(),
-    )
+    suspend fun loadOnce(): LedgerData = db.withTransaction {
+        LedgerData(dao.groups(), dao.accounts(), dao.valuations(), dao.flows(), dao.snapshots(), dao.snapshotItems())
+    }
 
     private suspend fun <T> write(block: suspend () -> T): T {
         val result = gate.write { block() }

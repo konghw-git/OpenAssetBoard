@@ -1,6 +1,7 @@
 package com.assetboard.domain
 
 import com.assetboard.data.AccountGroup
+import com.assetboard.data.Account
 import kotlin.math.abs
 
 /**
@@ -33,6 +34,11 @@ object NetWorthTrend {
     data class GroupChange(val group: AccountGroup, val start: Long, val end: Long) {
         /** The effect on net worth: a debt that grew lowers it. */
         val effect: Long get() = if (group.isLiability) start - end else end - start
+    }
+
+    /** Stored signs match each account's contribution to net worth, including debts. */
+    data class AccountChange(val account: Account, val start: Long?, val end: Long?) {
+        val effect: Long get() = (end ?: 0L) - (start ?: 0L)
     }
 
     /** [days] null means all of history. Null when there is no stocktake at all. */
@@ -68,6 +74,36 @@ object NetWorthTrend {
         val b = groupValues(ledger, period.end.snapshot.id)
         return (a.keys + b.keys)
             .mapNotNull { id -> ledger.groupById[id]?.let { GroupChange(it, a[id] ?: 0L, b[id] ?: 0L) } }
+            .filter { it.effect != 0L }
+            .sortedByDescending { abs(it.effect) }
+    }
+
+    private fun includedAt(ledger: LedgerData, id: String) =
+        ledger.itemsOf(id).mapNotNull { item ->
+            val value = ledger.valuationById[item.valuationId]?.value
+            if (item.included && value != null) item.accountId to value else null
+        }.toMap()
+
+    data class LiveChange(val baseline: NetWorthPoint, val current: Long, val accounts: List<AccountChange>) {
+        val effect: Long get() = current - baseline.netWorth
+    }
+
+    /** Compare the last frozen set of balances with the accounts counted by the overview now. */
+    fun liveChange(ledger: LedgerData): LiveChange? {
+        val baseline = ledger.netWorthSeries().lastOrNull() ?: return null
+        val start = includedAt(ledger, baseline.snapshot.id)
+        val end = ledger.countedAccounts().associate { it.id to ledger.currentBalance(it.id) }
+        val changes = ledger.accounts.map { AccountChange(it, start[it.id], end[it.id]) }
+            .filter { it.start != it.end }
+            .sortedByDescending { abs(it.effect) }
+        return LiveChange(baseline, end.values.sum(), changes)
+    }
+
+    fun accountsInChange(ledger: LedgerData, period: Period, groupId: String): List<AccountChange> {
+        val start = includedAt(ledger, period.start.snapshot.id)
+        val end = includedAt(ledger, period.end.snapshot.id)
+        return ledger.accounts.filter { it.groupId == groupId }
+            .map { AccountChange(it, start[it.id], end[it.id]) }
             .filter { it.effect != 0L }
             .sortedByDescending { abs(it.effect) }
     }

@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
+import com.assetboard.BuildConfig
 import com.assetboard.data.SettingsStore
 import com.assetboard.domain.LedgerException
 import java.io.File
@@ -26,14 +27,14 @@ import java.io.File
  * can reconnect or restore the exact same directory in one tap across phone brands.
  */
 object FixedBackupStorage {
-    const val SUBDIR_NAME = "日盈"
-    const val DOCUMENTS_RELATIVE = "Documents/$SUBDIR_NAME/"
-    const val DOWNLOAD_RELATIVE = "Download/$SUBDIR_NAME/"
-    const val DOCUMENTS_DISPLAY = "内部存储/Documents/$SUBDIR_NAME"
-    const val DOWNLOAD_DISPLAY = "内部存储/Download/$SUBDIR_NAME"
+    private val subdirectory = if (BuildConfig.DEBUG) "日盈体验版" else "日盈"
+    private val DOCUMENTS_RELATIVE = "Documents/$subdirectory/"
+    private val DOWNLOAD_RELATIVE = "Download/$subdirectory/"
+    val DOCUMENTS_DISPLAY = "内部存储/Documents/$subdirectory"
+    private val DOWNLOAD_DISPLAY = "内部存储/Download/$subdirectory"
 
     private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
-    private const val INITIAL_DOC_ID = "primary:Documents/$SUBDIR_NAME"
+    private val INITIAL_DOC_ID = "primary:Documents/$subdirectory"
 
     /** Injectable directory for unit tests so tests never touch host shared storage. */
     @Volatile internal var testOverrideDir: File? = null
@@ -97,7 +98,7 @@ object FixedBackupStorage {
 
         // 4. Fallback for environments without MediaStore providers (e.g. Robolectric / FUSE direct).
         val publicDocs = runCatching {
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), SUBDIR_NAME)
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), subdirectory)
         }.getOrNull()
         if (publicDocs != null && runCatching { writeAtomically(publicDocs, fileName, text) }.isSuccess) {
             settings.setFixedBackupDisplay(DOCUMENTS_DISPLAY)
@@ -105,7 +106,7 @@ object FixedBackupStorage {
         }
         val appExternal = File(
             context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: File(context.filesDir, "fixed-backup"),
-            SUBDIR_NAME,
+            subdirectory,
         )
         writeAtomically(appExternal, fileName, text)
         return fileName

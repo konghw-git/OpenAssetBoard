@@ -46,7 +46,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Spellcheck
@@ -103,7 +108,6 @@ import com.assetboard.data.DiaryEntry
 import com.assetboard.data.WeekSession
 import com.assetboard.data.Weeks
 import com.assetboard.domain.AiAction
-import com.assetboard.domain.Dates
 import com.assetboard.domain.Habit
 import com.assetboard.domain.Money
 import com.assetboard.domain.Mood
@@ -115,6 +119,9 @@ import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.amount
+import com.assetboard.ui.notes.LocalSaveStatus
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.notes.AiStreamPreview
 import com.assetboard.ui.components.ambient
@@ -135,7 +142,12 @@ import com.assetboard.ui.components.verticalScrollWithIndicator
  * in the header card step between weeks.
  */
 @Composable
-fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote: (String) -> Unit) {
+fun WeekScreen(
+    onBack: () -> Unit,
+    onOpenDiary: (LocalDate) -> Unit,
+    onOpenNote: (String) -> Unit,
+    onOpenAccount: (String) -> Unit = {},
+) {
     val container = LocalContainer.current
     val vm: WeekViewModel = viewModel { WeekViewModel(container, createSavedStateHandle()) }
     val start by vm.start.collectAsStateWithLifecycle()
@@ -155,6 +167,7 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
     val aiStatus by vm.aiStatus.collectAsStateWithLifecycle()
     val canUndoAi by vm.canUndoAi.collectAsStateWithLifecycle()
     var pendingAiSetup by remember { mutableStateOf<AiAction?>(null) }
+    var chooseSources by rememberSaveable(start) { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.needAiSetup.collect { pendingAiSetup = it } }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -224,7 +237,7 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
                             HeaderAction(
                                 Icons.Outlined.AutoAwesome,
                                 if (text.isBlank()) "AI生成复盘" else "AI更新复盘",
-                                { vm.runAi(AiAction.GENERATE) },
+                                { if (aiBusy == null && status == WeekSession.Status.READY) chooseSources = true },
                             )
                             // The review sits at the bottom, under the week it looks back on: this goes straight there.
                             HeaderAction(Icons.Outlined.EditNote, "写复盘", {
@@ -250,6 +263,7 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
                 start, stats,
                 onPrev = { vm.go(start.minusWeeks(1)) },
                 onNext = if (start < thisWeek) ({ vm.go(start.plusWeeks(1)) }) else null,
+                onOpenAccount = onOpenAccount,
             )
             if (!editing) {
                 Section("这一周的日记") {
@@ -288,7 +302,7 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
-                        onClick = { vm.runAi(AiAction.GENERATE) },
+                        onClick = { chooseSources = true },
                         enabled = aiBusy == null && status == WeekSession.Status.READY,
                     ) {
                         Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
@@ -342,11 +356,24 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
             onConfirm = { askDelete = false; vm.delete() }, onDismiss = { askDelete = false },
         )
     }
+    if (chooseSources) {
+        val settings = container.settings
+        val endpoint by settings.aiBaseUrl.collectAsStateWithLifecycle()
+        val model by settings.aiModel.collectAsStateWithLifecycle()
+        val hidden by settings.hideAmounts.collectAsStateWithLifecycle()
+        WeekSourcesSheet(
+            endpoint, model, hidden, text.isNotBlank(), vm.lastSources(),
+            onDismiss = { chooseSources = false },
+            onSend = { chooseSources = false; vm.generate(it) },
+        )
+    }
     pendingAiSetup?.let { pendingKind ->
         AiConfigSheet(
             onDismiss = { pendingAiSetup = null },
             onSaved = {
-                if (container.settings.aiApiKey.value.isNotBlank()) vm.runAi(pendingKind)
+                if (container.settings.aiApiKey.value.isNotBlank()) {
+                    if (pendingKind == AiAction.GENERATE) chooseSources = true else vm.runAi(pendingKind)
+                }
             },
         )
     }
@@ -359,6 +386,44 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
             },
             onDismiss = { vm.unsavedLeave.value = null },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WeekSourcesSheet(
+    endpoint: String, model: String, hidden: Boolean, hasDraft: Boolean, previous: Set<WeekAiSource>,
+    onDismiss: () -> Unit, onSend: (Set<WeekAiSource>) -> Unit,
+) {
+    var selected by rememberSaveable { mutableStateOf(ArrayList(previous.map { it.name })) }
+    val sources = WeekAiSource.entries.filterTo(mutableSetOf()) { it.name in selected && (it != WeekAiSource.MONEY || !hidden) }
+    val host = remember(endpoint) { android.net.Uri.parse(endpoint).host ?: "当前配置的 AI 服务" }
+    val cs = MaterialTheme.colorScheme
+    GlassSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp).navigationBarsPadding()) {
+            Text("用于生成复盘的资料", style = MaterialTheme.typography.titleLarge)
+            Text("发送至 $host · $model", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
+            if (hasDraft) Text("更新时会发送当前复盘全文，包括你写下的数字。", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            WeekAiSource.entries.forEach { option ->
+                val enabled = option != WeekAiSource.MONEY || !hidden
+                val checked = option in sources
+                Row(
+                    Modifier.fillMaxWidth().toggleable(checked, enabled, role = Role.Checkbox) { on ->
+                        selected = ArrayList(if (on) selected + option.name else selected - option.name)
+                    }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (enabled) option.label else "净资产变动（金额已隐藏）", color = if (enabled) cs.onSurface else cs.outline)
+                }
+            }
+            if (WeekAiSource.DIARY in sources || WeekAiSource.TODOS in sources) {
+                Text("勾选的摘录和待办标题会按原文发送。", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            Button(onClick = { onSend(sources) }, enabled = sources.isNotEmpty() || hasDraft,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) { Text("发送并生成") }
+        }
     }
 }
 
@@ -385,8 +450,9 @@ private fun DoneButton(onClick: () -> Unit) {
 
 /** The week's title, the arrows to its neighbours, and its numbers. */
 @Composable
-private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, onNext: (() -> Unit)?) {
+private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, onNext: (() -> Unit)?, onOpenAccount: (String) -> Unit) {
     val extra = AppTheme.extra
+    var showAccounts by rememberSaveable(start) { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -421,7 +487,9 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
             Spacer(Modifier.height(8.dp))
             Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.hasWeights) Tile("体重", s.weightChangeG?.let { Health.kgDelta(it) } ?: "记录不足", if (s.weightChangeG != null) "kg" else "")
-                if (s.netWorthNow != null) Tile("净资产", s.netWorthChange?.let { (if (it >= 0) "+" else "") + Money.short(it) } ?: "首次记录", "")
+                s.netWorthChange?.let { change ->
+                    Tile("本周净资产变动", amount((if (change > 0) "+" else "") + Money.short(change)), "", onClick = { showAccounts = true })
+                }
             }
         }
         if (s != null) {
@@ -434,18 +502,56 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
             }
         }
     }
+    if (showAccounts && stats != null) WeekAccountsSheet(start, stats, onOpenAccount) { showAccounts = false }
 }
 
 @Composable
-private fun RowScope.Tile(label: String, value: String, unit: String) {
+private fun RowScope.Tile(label: String, value: String, unit: String, onClick: (() -> Unit)? = null) {
     val extra = AppTheme.extra
     Column(
-        Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.12f))
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClickLabel = "查看账户明细", onClick = onClick))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+            if (onClick != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(16.dp))
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(value, style = MaterialTheme.typography.titleLarge, color = extra.onHero, fontWeight = FontWeight.SemiBold, maxLines = 1)
             if (unit.isNotEmpty()) Text(" $unit", style = MaterialTheme.typography.bodySmall, color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 3.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WeekAccountsSheet(start: LocalDate, stats: WeekStats, onOpenAccount: (String) -> Unit, onDismiss: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    GlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("净资产变动明细", style = MaterialTheme.typography.titleLarge)
+            Text(Weeks.range(start) + " · 按本周余额记录与流水计算。新建账户从期初余额算起，负债减少会提高净资产。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            stats.accountMovements.forEach { row ->
+                Column(Modifier.fillMaxWidth().clickable(onClickLabel = "查看账户记录") { onOpenAccount(row.accountId) }.padding(vertical = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(amount(Money.format(row.change, signed = true)), style = MaterialTheme.typography.titleSmall)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
+                    }
+                    val balances = amount(Money.format(row.startDisplay)) + " → " + amount(Money.format(row.endDisplay))
+                    val counts = listOfNotNull(
+                        "余额记录 ${row.valuations} 次".takeIf { row.valuations > 0 },
+                        "流水 ${row.flows} 笔".takeIf { row.flows > 0 },
+                    ).joinToString(" · ")
+                    Text((if (row.liability) "欠款 " else "余额 ") + balances + " · " + counts, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }
 }
@@ -575,18 +681,7 @@ private fun ReviewEditor(session: WeekSession, focus: FocusRequester, onInput: (
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val count = value.text.count { !it.isWhitespace() }
                 Text("$count 字", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                val label = when {
-                    status != WeekSession.Status.READY -> null
-                    session.dirty -> "正在保存…"
-                    savedAt != null -> "已保存 " + Dates.time(savedAt!!)
-                    value.text.isNotEmpty() -> "已保存"
-                    else -> null
-                }
-                label?.let {
-                    Icon(Icons.Outlined.CloudDone, null, tint = cs.outline, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(it, style = MaterialTheme.typography.labelMedium, color = cs.outline)
-                }
+                if (status == WeekSession.Status.READY) LocalSaveStatus(session.dirty, savedAt, value.text.isNotEmpty())
             }
         }
     }

@@ -99,6 +99,7 @@ import com.assetboard.ui.components.RangeChips
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
+import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import com.assetboard.ui.components.scrollIndicator
@@ -142,8 +143,9 @@ fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false):
     // The subtitles are plain sentences, so their amounts are masked here rather than by MoneyText.
     val money: (Long) -> String = { if (hideAmounts) MASKED else Money.format(it) }
     val snapshotOfValuation = l.snapshotItems.associate { it.valuationId to it.snapshotId }
+    val history = l.accountHistory(a)
     val valuationEntries = l.valuationsOf(a.id).map { v ->
-        val implied = l.impliedBefore(v)
+        val implied = history.impliedBefore[v.at]
         val baseline = l.isBaseline(v)
         val sid = v.snapshotId ?: snapshotOfValuation[v.id]
         val type = when {
@@ -203,7 +205,7 @@ fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false):
         balance = l.toDisplay(a.id, l.currentBalance(a.id)),
         pnl = if (a.isInvestment) l.pnl(a) else null,
         invested = if (a.isInvestment) l.netInvested(a) else null,
-        series = l.accountSeries(a),
+        series = history.series,
         timeline = timeline,
     )
 }
@@ -308,6 +310,14 @@ fun AccountDetailScreen(
             }
             return@GlassScaffold
         }
+        var flowFilter by rememberSaveable(accountId) { mutableStateOf<Boolean?>(null) }
+        val showFilters = remember(d.timeline) {
+            d.timeline.any { it.type == EntryType.FLOW } && d.timeline.any { it.type != EntryType.FLOW }
+        }
+        val selectedFilter = flowFilter.takeIf { showFilters }
+        val records = remember(d.timeline, selectedFilter) {
+            if (selectedFilter == null) d.timeline else d.timeline.filter { (it.type == EntryType.FLOW) == selectedFilter }
+        }
         val barState = rememberLazyListState()
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).scrollIndicator(barState), state = barState,
@@ -325,20 +335,31 @@ fun AccountDetailScreen(
                 }
             }
             item { ChartCard(d) }
-            item {
-                SectionCard {
-                    SectionHeader("记录（${d.timeline.size}）")
-                    d.timeline.forEachIndexed { i, e ->
-                        if (i > 0) RowDivider(startIndent = 70.dp)
-                        TimelineRow(e) {
-                            when {
-                                e.type == EntryType.BASELINE -> onEdit()
-                                e.bill -> billEditing = e.flowId
-                                e.flowId != null -> onOpenFlow(e.flowId)
-                                // A stocktake entry is edited in that stocktake; its own page says so.
-                                e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
-                                e.valuationId != null -> onOpenValuation(e.valuationId)
+            item(key = "records-heading") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionHeader("记录（${records.size}）")
+                    if (showFilters) SegmentedControl(
+                        listOf(null, true, false), selectedFilter,
+                        label = {
+                            when (it) {
+                                true -> "资金流水"
+                                false -> "余额记录"
+                                null -> "全部"
                             }
+                        },
+                        onSelect = { flowFilter = it },
+                    )
+                }
+            }
+            items(records, key = { it.key }, contentType = { "account-record" }) { e ->
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    TimelineRow(e) {
+                        when {
+                            e.type == EntryType.BASELINE -> onEdit()
+                            e.bill -> billEditing = e.flowId
+                            e.flowId != null -> onOpenFlow(e.flowId)
+                            e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
+                            e.valuationId != null -> onOpenValuation(e.valuationId)
                         }
                     }
                 }

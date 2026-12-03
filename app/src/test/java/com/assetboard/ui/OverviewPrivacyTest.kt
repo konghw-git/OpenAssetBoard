@@ -10,9 +10,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextReplacement
@@ -21,6 +23,7 @@ import com.assetboard.CloseTestContainers
 import com.assetboard.PinnedClock
 import com.assetboard.TestContainers
 import com.assetboard.data.ThemeMode
+import com.assetboard.data.AccountDraft
 import com.assetboard.data.StocktakeEntry
 import com.assetboard.data.seedDemo
 import com.assetboard.domain.AppClock
@@ -47,6 +50,32 @@ import org.robolectric.annotation.GraphicsMode
 class OverviewPrivacyTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(compose).around(CloseTestContainers())
+
+    @Test fun overviewOpensLiveChangeEvenWhenTwoAccountsOffsetOneAnother() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val now = AppClock.millis()
+        val bank = runBlocking(c.gate.bound()) {
+            val g = c.repository.createGroup("现金", false, 0)
+            val a = c.repository.createAccount(AccountDraft(g, "银行卡"), now - 3000, 100_00, null)
+            val b = c.repository.createAccount(AccountDraft(g, "零钱"), now - 3000, 200_00, null)
+            c.repository.createSnapshot(now - 2000, listOf(StocktakeEntry(a, 100_00), StocktakeEntry(b, 200_00)))
+            c.repository.addValuation(a, now - 1000, 150_00, null)
+            c.repository.addValuation(b, now - 1000, 150_00, null)
+            a
+        }
+        var opened: String? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c, LocalHideAmounts provides true) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { OverviewScreen({ opened = it }, {}, {}, {}, {}, {}) }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("较上次盘点 ").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("较上次盘点 ").performClick()
+        compose.onNodeWithText("较上次盘点的变化").assertExists()
+        compose.onNodeWithText("150.00", substring = true).assertDoesNotExist()
+        compose.onNode(hasText("银行卡") and hasText("余额 · **** → ****")).performClick()
+        org.junit.Assert.assertEquals(bank, opened)
+    }
 
     @Test fun hiddenOverviewDoesNotRevealRatios() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
@@ -75,7 +104,7 @@ class OverviewPrivacyTest {
             }
         }
         compose.waitUntil(10_000) { c.repository.ledger.value != null }
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToIndex(2)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToKey("accounts")
         compose.onNodeWithText("全部展开").performSemanticsAction(SemanticsActions.OnClick)
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithText("农行①").performTouchInput {

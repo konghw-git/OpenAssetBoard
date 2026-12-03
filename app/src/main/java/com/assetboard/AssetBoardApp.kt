@@ -91,6 +91,7 @@ class AppContainer(
             if (enableRealTimeAutoBackup) backup.noteLocalChange(appScope)
         }
         settings.onAiConfigChanged = { account.noteAiConfigChanged() }
+        settings.onAutomaticSyncEnabled = { account.resumeAutomaticSync() }
     }
 
     private val refreshWidget: () -> Unit = { WidgetRefresh.request(context, appScope, ::NetWorthWidget) }
@@ -138,7 +139,7 @@ class AppContainer(
         _announcements.resetReplayCache()
     }
 
-    val backup by lazy {
+    val backup: BackupManager by lazy {
         BackupManager(
             context, db, settings, gate, diary, notes, editors,
             calendar = { holidays.table.value },
@@ -150,6 +151,7 @@ class AppContainer(
             },
             weeks = weeks,
             profileId = profile.id,
+            onLocalReplace = { account.noteLocalChange() },
         )
     }
 
@@ -218,7 +220,7 @@ class AssetBoardApp : Application() {
         // Before anything opens Room: moves the pre-account database to the first profile's name.
         profiles = ProfileStore(this)
         val active = profiles.active()
-        activeContainer = AppContainer(this, active, active.dbFile, profiles, ::switchProfile).apply {
+        activeContainer = AppContainer(this, active, active.dbFile, profiles, ::switchAfterLogin).apply {
             enableRealTimeAutoBackup = true
         }
         WidgetDay.schedule(this)
@@ -251,7 +253,9 @@ class AssetBoardApp : Application() {
      * database is closed a grace period later so the composition being torn down can finish
      * reading ([OLD_DB_CLOSE_GRACE_MS]).
      */
-    suspend fun switchProfile(target: Profile) = switchLock.withLock {
+    private suspend fun switchAfterLogin(target: Profile) = switchProfile(target, afterLogin = true)
+
+    suspend fun switchProfile(target: Profile, afterLogin: Boolean = false): Unit = switchLock.withLock {
         val old = activeContainer ?: return@withLock
         if (old.profile.id == target.id) {
             profiles.setActive(target.id)
@@ -261,7 +265,7 @@ class AssetBoardApp : Application() {
         withContext(NonCancellable) {
             profiles.setActive(target.id)
             val next = try {
-                AppContainer(this@AssetBoardApp, target, target.dbFile, profiles, ::switchProfile).apply {
+                AppContainer(this@AssetBoardApp, target, target.dbFile, profiles, ::switchAfterLogin).apply {
                     enableRealTimeAutoBackup = true
                 }
             } catch (e: Exception) {
@@ -282,7 +286,7 @@ class AssetBoardApp : Application() {
                 runCatching { WidgetRefresh.all(this@AssetBoardApp) }
                 // A profile reached by signing in should show its data now, not after the
                 // startup delay.
-                runCatching { next.account.syncNow() }
+                if (afterLogin) runCatching { next.account.syncNow(fromUser = true) }
             }
         }
     }

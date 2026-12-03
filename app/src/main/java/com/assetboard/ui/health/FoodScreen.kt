@@ -320,7 +320,7 @@ private fun FoodContent(
         item { Box(Modifier.appear(3)) { WeekCard(s, today, date, onSelect) } }
         item {
             Text(
-                "基础代谢按 Mifflin-St Jeor 公式估算，体重取当天或之前最近的一次称重。缺口 = 基础代谢 − 摄入，是完全不运动时的缺口，动了只会更大。只是估算，供记录时对照。",
+                "基础代谢按 Mifflin-St Jeor 公式估算。优先采用当天或之前最近的体重，更早的日期采用首次称重。图中比较已记摄入与基础代谢，全天消耗还受活动等因素影响。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 textAlign = TextAlign.Center,
@@ -388,7 +388,7 @@ private fun DayHero(
                 val deficit = day.deficitCal
                 if (deficit != null && day.entries.isNotEmpty()) {
                     HeroChip(
-                        (if (deficit >= 0) "缺口 ${Energy.kcal(deficit)} kcal" else "超出基础代谢 ${Energy.kcal(-deficit)} kcal") +
+                        (if (deficit >= 0) "比基础代谢少 ${Energy.kcal(deficit)} kcal" else "比基础代谢多 ${Energy.kcal(-deficit)} kcal") +
                             if (isToday) " · 截至现在" else "",
                     )
                 }
@@ -397,7 +397,7 @@ private fun DayHero(
             Spacer(Modifier.height(18.dp))
             if (burn != null) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("吃到基础代谢的", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).padding(bottom = 3.dp))
+                    Text("已记摄入占基础代谢", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).padding(bottom = 3.dp))
                     // Counts up with the kcal above it.
                     Text(
                         "${(intake * 100 + burn.restingCal / 2) / burn.restingCal}%",
@@ -409,7 +409,7 @@ private fun DayHero(
                 Spacer(Modifier.height(16.dp))
                 Row {
                     HeroFigure("基础代谢", Energy.kcal(burn.restingCal) + " kcal", null, Modifier.weight(1f))
-                    HeroFigure("按体重", Health.kg(burn.weight.weightG) + " kg", null, Modifier.weight(1f))
+                    HeroFigure("采用体重 · " + dayLabel(burn.weight.date, today), Health.kg(burn.weight.weightG) + " kg", null, Modifier.weight(1f))
                 }
             } else {
                 val (text, action) = when {
@@ -660,8 +660,8 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
         Text(
             when {
                 average == null -> "前 7 天还没有可比较的记录"
-                average.first >= 0 -> "前 7 天记了 ${average.second} 天，平均每天缺口 ${Energy.kcal(average.first)} kcal"
-                else -> "前 7 天记了 ${average.second} 天，平均每天超出基础代谢 ${Energy.kcal(-average.first)} kcal"
+                average.first >= 0 -> "此前 7 天中有 ${average.second} 天可比较，已记摄入平均比基础代谢少 ${Energy.kcal(average.first)} kcal"
+                else -> "此前 7 天中有 ${average.second} 天可比较，已记摄入平均比基础代谢多 ${Energy.kcal(-average.first)} kcal"
             },
             style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant,
         )

@@ -77,12 +77,25 @@ class WriteGate(
      * profile on this device has used, before any alarm or widget token can be minted from it.
      */
     fun ensureEpochAtLeast(value: Long) {
-        if (epochNow() >= value) return
+        val previous = epochNow()
+        // Older builds tagged drafts with the current session's epoch. Accept that last session
+        // on upgrade; a new database must never inherit drafts left behind by another file.
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT OR IGNORE INTO app_meta(`key`, value) VALUES(?, ?)",
+            arrayOf(KEY_REPLACED_AT_EPOCH, (if (previous == 0L) value else previous).toString()),
+        )
+        if (previous >= value) return
         db.openHelper.writableDatabase.execSQL(
             "INSERT OR REPLACE INTO app_meta(`key`, value) VALUES(?, ?)",
             arrayOf(KEY_EPOCH, value.toString()),
         )
         cachedEpoch = value
+    }
+
+    /** The oldest session whose device-local drafts still refer to this ledger. */
+    internal suspend fun acceptsDraft(draftEpoch: Long, editorEpoch: Long): Boolean {
+        val since = db.metaDao().get(KEY_REPLACED_AT_EPOCH)?.toLongOrNull() ?: epochNow()
+        return draftEpoch in since..editorEpoch && editorEpoch == epochNow()
     }
 
     /** Runs [block] in one transaction under the read side of the gate, after the epoch check. */
@@ -162,9 +175,10 @@ class WriteGate(
     }
 
     /** Called inside the restore transaction, which holds the write side. */
-    internal suspend fun bumpEpochInTransaction(): Long {
+    internal suspend fun bumpEpochInTransaction(replacingLedger: Boolean = false): Long {
         val next = (db.metaDao().get(KEY_EPOCH)?.toLong() ?: 0L) + 1
         db.metaDao().put(AppMeta(KEY_EPOCH, next.toString()))
+        if (replacingLedger) db.metaDao().put(AppMeta(KEY_REPLACED_AT_EPOCH, next.toString()))
         return next
     }
 
@@ -180,6 +194,7 @@ class WriteGate(
 
     companion object {
         const val KEY_EPOCH = "data_epoch"
+        private const val KEY_REPLACED_AT_EPOCH = "last_ledger_replacement_epoch"
         const val MSG_RESTORING = "正在恢复数据，本次操作未保存"
         const val MSG_STALE = "数据已恢复，本次操作未保存"
     }

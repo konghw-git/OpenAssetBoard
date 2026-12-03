@@ -36,6 +36,7 @@ data class WeekStats(
     val netWorthChange: Long?,
     /** Habits with at least one rest day in the week, and how many. */
     val habitRestDays: Map<Habit, Int> = emptyMap(),
+    val accountMovements: List<AccountMovement> = emptyList(),
 ) {
     companion object {
         fun of(
@@ -75,7 +76,8 @@ data class WeekStats(
             // Balances at the last moment of the week before, and at the end of this one or now.
             val from = start.atStartOfDay(zone).toInstant().toEpochMilli() - 1
             val to = minOf(start.plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli() - 1, now)
-            val recorded = ledger != null && to > from && ledger.hasRecordsIn(from, to)
+            val balances = if (to > from) ledger?.accountMovements(from, to).orEmpty() else emptyList()
+            val recorded = balances.filter { it.recorded }
             return WeekStats(
                 diaryDays = diaryDates.count { inWeek(it) && !it.isAfter(today) },
                 diaryOf = of,
@@ -84,8 +86,9 @@ data class WeekStats(
                 todosDone = done,
                 hasWeights = weights.isNotEmpty(),
                 weightChangeG = if (thisWeek != null && lastWeek != null) thisWeek - lastWeek else null,
-                netWorthNow = if (recorded) ledger!!.netWorthAt(to) else null,
-                netWorthChange = if (recorded) ledger!!.netWorthChange(from, to) else null,
+                netWorthNow = balances.sumOf { it.end }.takeIf { recorded.isNotEmpty() },
+                netWorthChange = recorded.sumOf { it.change }.takeIf { recorded.isNotEmpty() },
+                accountMovements = recorded.sortedByDescending { kotlin.math.abs(it.change) },
             )
         }
     }

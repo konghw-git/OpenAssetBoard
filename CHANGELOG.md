@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-03
+
+- Android 手机上，资产首页优先展示账户。新账本可以直接添加第一个账户，也可以选择现有备份。盘点输入会作为本机草稿保留，确认保存才生成盘点记录。
+- 账单支持跨月搜索备注、分类和账户。按分类查看时，日小计随列表更新。首页和周复盘可以打开净资产变动明细，趋势可以从分组变化追到账户。账户记录支持分别查看资金流水和余额记录。
+- 待办支持跨清单搜索标题、备注与检查项，以及可记住的紧凑列表。笔记页增加直接新建和批量归类入口，日记可打开当天已经保存的盘点。
+- 周复盘金额遵循全局隐藏设置。生成 AI 复盘前可以选择要发送的资料。
+- 登录账号可以选择仅手动同步。设置中显示待上传改动，恢复前会说明对其他设备的影响。饮食页标明已记录摄入与估算基础代谢的差。
+
 ## [1.5.0] - 2026-12-03
 
 - **账号一次登录长期有效**：延长云端与网页会话有效期，支持移动端弱网丢包下的幂等刷新与 401 自动续期，日常使用无需反复重新登录。
@@ -1196,7 +1204,10 @@ between minor versions; backup format v3 reads v1 and v2.
 - Reminder punctuality depends on the phone's autostart and background permissions; the in-app
   checklist walks through them.
 
-[Unreleased]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.8...HEAD
+[Unreleased]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.5.0...v1.5.1
+[1.5.0]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.9...v1.5.0
+[1.4.9]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.8...v1.4.9
 [1.4.8]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/konghw-git/OpenAssetBoard/compare/v1.4.6...v1.4.7
 [0.9.11]: https://github.com/konghw-git/OpenAssetBoard/compare/v0.9.10...v0.9.11

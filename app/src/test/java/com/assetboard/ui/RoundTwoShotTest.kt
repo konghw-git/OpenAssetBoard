@@ -290,7 +290,7 @@ class RoundTwoShotTest {
             c.food.save(FoodDraft(null, today.minusDays(1), "火锅", null, null, null, 2_300_000, false, null, null, null, null))
         }
         set(c) { FoodScreen({}) }
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("吃到基础代谢的")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("已记摄入占基础代谢")).fetchSemanticsNodes().isNotEmpty() }
         compose.mainClock.advanceTimeBy(2_000)
         shot("63-food-resting")
     }

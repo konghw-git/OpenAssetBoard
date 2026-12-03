@@ -43,11 +43,13 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +68,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalDensity
@@ -104,6 +108,10 @@ import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 import java.time.YearMonth
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** The page's own [BillViewModel], so its undo messages show on this page. */
 @Composable
@@ -137,6 +145,10 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     var only by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    fun closeSearch() { searching = false; query = "" }
+    androidx.activity.compose.BackHandler(searching && editing == null && !creating) { closeSearch() }
     val swipe = rememberSwipeGroup()
     val listState = rememberLazyListState()
     val pull = rememberPullToCreate(enabled = !creating && editing == null) { swipe.closeAll(); creating = true }
@@ -145,9 +157,14 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text("账单") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "记一笔") } },
+                title = { Text(if (searching) "搜索账单" else "账单") },
+                navigationIcon = { IconButton(onClick = { if (searching) closeSearch() else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+                actions = {
+                    if (!searching) {
+                        IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "搜索全部账单") }
+                        IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "记一笔") }
+                    }
+                },
                 colors = glassBarColors(),
             )
         },
@@ -160,7 +177,38 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
         }
         val m = remember(l, month) { Bills.month(l.flows, month) }
         val shownCategory = only?.let { key -> (m.expenseShares + m.incomeShares).firstOrNull { it.category.key == key && it.category.income == incomeShares }?.category }
-        PullToCreateBox(pull, "下拉记一笔", "松手记一笔", Modifier.fillMaxSize().padding(padding), icon = Icons.AutoMirrored.Outlined.ReceiptLong) {
+        if (searching) {
+            val term = query.trim()
+            val matches by key(l, term) {
+                produceState<List<MoneyFlow>?>(null) {
+                    value = withContext(Dispatchers.Default) { Bills.search(l, term) }
+                }
+            }
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    label = { Text("搜索所有月份") }, placeholder = { Text("备注、分类或账户") },
+                    singleLine = true,
+                )
+                val found = matches
+                when {
+                    term.isEmpty() -> Unit
+                    found == null -> Text("搜索中…", modifier = Modifier.padding(vertical = 14.dp))
+                    found.isEmpty() -> Text("没有找到匹配的账单", modifier = Modifier.padding(vertical = 14.dp))
+                    else -> {
+                        Text("共 ${found.size} 笔", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 10.dp))
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(found, key = { it.id }) { bill ->
+                                BillRow(bill, l, onClick = { editing = bill.id }, showDate = true)
+                            }
+                        }
+                    }
+                }
+            }
+        } else PullToCreateBox(pull, "下拉记一笔", "松手记一笔", Modifier.fillMaxSize().padding(padding), icon = Icons.AutoMirrored.Outlined.ReceiptLong) {
             LazyColumn(
                 Modifier.fillMaxSize().scrollIndicator(listState),
                 state = listState,
@@ -191,8 +239,8 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                         }
                     }
                 }
-                val days = m.days.mapNotNull { d ->
-                    val bills = d.bills.filter { shownCategory == null || (Bills.category(it) == shownCategory) }
+                val days = if (shownCategory == null) m.days else m.days.mapNotNull { d ->
+                    val bills = d.bills.filter { Bills.category(it) == shownCategory }
                     if (bills.isEmpty()) null else d.copy(bills = bills)
                 }
                 if (days.isEmpty()) {
@@ -365,7 +413,7 @@ internal fun BillRow(f: MoneyFlow, l: LedgerData, onClick: () -> Unit, modifier:
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(f.note?.takeIf { it.isNotBlank() } ?: c.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val time = if (showDate) Dates.short(f.at) + " " + Dates.time(f.at) else Dates.time(f.at)
+            val time = if (showDate) Dates.date(f.at) + " " + Dates.time(f.at) else Dates.time(f.at)
             Text(
                 listOfNotNull(if (f.note.isNullOrBlank()) null else c.label, account, time).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,

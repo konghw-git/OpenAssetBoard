@@ -76,7 +76,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -134,6 +133,7 @@ import com.assetboard.ui.settings.TrashScreen
 import com.assetboard.ui.stocktake.StocktakeScreen
 import com.assetboard.ui.sync.AccountScreen
 import com.assetboard.ui.todo.TodoHomeScreen
+import com.assetboard.ui.todo.TodoSearchScreen
 import com.assetboard.ui.trend.TrendScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -190,6 +190,7 @@ object Routes {
     const val REMINDER_GUIDE = "reminder_guide"
     const val BILLS = "bills"
     const val DIARY_SEARCH = "diary_search"
+    const val TODO_SEARCH = "todo_search"
     const val NOTE_SEARCH = "note_search"
     /** A note's page; without [id] a new note, placed in [topicId] on its first write. */
     fun note(id: String? = null, topicId: String? = null) = "note?id=${id.orEmpty()}&topic=${topicId.orEmpty()}"
@@ -383,6 +384,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                 onEditStocktake = { nav.navigate(Routes.stocktake(it)) },
                                 onTrend = { nav.navigate(Routes.TREND) },
                                 onSettings = settings,
+                                onRestoreBackup = { nav.navigate("${Routes.SETTINGS}?restore=true") },
                                 onAddAccount = { groupId -> nav.navigate(Routes.accountEdit(groupId = groupId)) },
                                 onHealth = { record -> nav.navigate(Routes.health(record)) },
                                 onFood = { record -> nav.navigate(Routes.food(record)) },
@@ -391,6 +393,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                             )
                             Tab.TODO -> TodoHomeScreen(
                                 onSettings = settings,
+                                onSearch = { nav.navigate(Routes.TODO_SEARCH) },
                                 onGuide = { nav.navigate(Routes.REMINDER_GUIDE) },
                                 request = todoRequest,
                                 onRequestHandled = { todoRequest = null },
@@ -405,6 +408,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                     onSearch = { nav.navigate(Routes.DIARY_SEARCH) },
                                     onSettings = settings,
                                     onStocktake = { nav.navigate(Routes.stocktake()) },
+                                    onOpenStocktake = { nav.navigate(Routes.stocktake(it)) },
                                     // Leaving the tab ends the typing first; the focused text keeps the
                                     // page composed, so its own dispose would never come.
                                     active = pager.targetPage == Tab.DIARY.ordinal,
@@ -430,11 +434,13 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                     DiaryCalendarScreen(initial = it.arg("date"), onBack = back, onPick = pickDate, onWeek = openWeek)
                 }
                 composable(Routes.DIARY_SEARCH) { DiarySearchScreen(onBack = back, onPick = pickDate) }
+                composable(Routes.TODO_SEARCH) { TodoSearchScreen(onBack = back) }
                 composable("note?id={id}&topic={topic}", arguments = listOf(optional("id"), optional("topic"))) {
                     NoteScreen(onBack = back, onOpenDiary = openDiary, onOpenWeek = openWeek)
                 }
                 composable("week?start={start}", arguments = listOf(optional("start"))) {
-                    WeekScreen(onBack = back, onOpenDiary = openDiary, onOpenNote = openNote)
+                    WeekScreen(onBack = back, onOpenDiary = openDiary, onOpenNote = openNote,
+                        onOpenAccount = { nav.navigate(Routes.account(it)) })
                 }
                 composable(Routes.NOTE_SEARCH) {
                     // The results stay underneath: back from a note returns to them.
@@ -458,6 +464,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                         onBack = back,
                         onOpenStocktake = { id -> nav.navigate(Routes.stocktake(id)) },
                         onNewStocktake = { nav.navigate(Routes.stocktake()) },
+                        onOpenAccount = { nav.navigate(Routes.account(it)) },
                     )
                 }
                 composable("account/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
@@ -492,9 +499,10 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                 composable("flow?accountId={accountId}&id={id}&kind={kind}", arguments = listOf(optional("accountId"), optional("id"), optional("kind"))) {
                     FlowEditScreen(accountId = it.arg("accountId"), flowId = it.arg("id"), initialKind = it.arg("kind"), onBack = back)
                 }
-                composable(Routes.SETTINGS) {
+                composable("${Routes.SETTINGS}?restore={restore}", arguments = listOf(optional("restore"))) { entry ->
                     SettingsScreen(
                         onBack = back,
+                        startRestore = entry.arg("restore") == "true",
                         onGroups = { nav.navigate(Routes.GROUPS) },
                         onTrash = { nav.navigate(Routes.TRASH) },
                         onPreRestore = { nav.navigate(Routes.PRE_RESTORE) },
@@ -553,7 +561,7 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
     val cs = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(50)
     val haptic = LocalHapticFeedback.current
-    val pos = pager.currentPage + pager.currentPageOffsetFraction
+    fun position() = pager.currentPage + pager.currentPageOffsetFraction
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -565,7 +573,7 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
         val w = maxWidth / Tab.entries.size
         Box(
             Modifier
-                .offset { IntOffset((w.toPx() * pos).roundToInt(), 0) }
+                .offset { IntOffset((w.toPx() * position()).roundToInt(), 0) }
                 .width(w)
                 .fillMaxHeight()
                 .clip(shape)
@@ -576,8 +584,8 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
             Tab.entries.forEach { tab ->
                 val selected = pager.currentPage == tab.ordinal
                 // How much of the highlight is under this tab, from 0 to 1.
-                val near = (1f - abs(pos - tab.ordinal)).coerceIn(0f, 1f)
-                val color = lerp(cs.onSurfaceVariant, cs.primary, near)
+                fun proximity() = (1f - abs(position() - tab.ordinal)).coerceIn(0f, 1f)
+                val color = if (selected) cs.primary else cs.onSurfaceVariant
                 Column(
                     Modifier
                         .weight(1f)
@@ -593,12 +601,13 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.graphicsLayer {
+                        val near = proximity()
                         val s = 1f + 0.10f * near
                         scaleX = s; scaleY = s
                         translationY = -1.5.dp.toPx() * near
                     }) {
-                        Icon(tab.icon, null, tint = color, modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - near })
-                        Icon(tab.selectedIcon, null, tint = color, modifier = Modifier.size(22.dp).graphicsLayer { alpha = near })
+                        Icon(tab.icon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - proximity() })
+                        Icon(tab.selectedIcon, null, tint = cs.primary, modifier = Modifier.size(22.dp).graphicsLayer { alpha = proximity() })
                     }
                     Spacer(Modifier.height(1.dp))
                     Text(tab.label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)

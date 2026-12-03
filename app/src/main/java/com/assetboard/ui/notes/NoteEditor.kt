@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FormatIndentDecrease
 import androidx.compose.material.icons.outlined.FormatIndentIncrease
@@ -211,19 +210,19 @@ private fun EditorFooter(
             Text("${doc.doneTasks}/${doc.tasks.size}", style = MaterialTheme.typography.labelMedium, color = cs.primary)
         }
         Spacer(Modifier.weight(1f))
-        val label = when {
-            status != NoteSession.Status.READY -> null
-            dirty -> "正在保存…"
-            savedAt != null -> "已保存 " + Dates.time(savedAt)
-            hasText -> "已保存"
-            else -> null
-        }
-        label?.let {
-            Icon(Icons.Outlined.CloudDone, null, tint = cs.outline, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(it, style = MaterialTheme.typography.labelMedium, color = cs.outline)
-        }
+        if (status == NoteSession.Status.READY) LocalSaveStatus(dirty, savedAt, hasText)
     }
+}
+
+@Composable
+internal fun LocalSaveStatus(dirty: Boolean, savedAt: Long?, hasText: Boolean) {
+    val label = when {
+        dirty -> "正在保存到本机…"
+        savedAt != null -> "已存本机 " + Dates.time(savedAt)
+        hasText -> "已存本机"
+        else -> "输入后自动保存"
+    }
+    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 

@@ -53,6 +53,9 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -210,6 +213,23 @@ fun SwipeActionsBox(
         Box(
             Modifier
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .semantics {
+                    if (enabled && !hidden) {
+                        customActions = buildList {
+                            for (action in (actions + listOfNotNull(full)).distinctBy { it.label }) {
+                                add(CustomAccessibilityAction(action.label) {
+                                    settle(0f)
+                                    action.onClick()
+                                    true
+                                })
+                            }
+                            if (onDelete != null) add(CustomAccessibilityAction(deleteLabel) {
+                                runDelete()
+                                true
+                            })
+                        }
+                    }
+                }
                 .rowDrag(
                     enabled = enabled && (actions.isNotEmpty() || onDelete != null),
                     open = { offset.value != 0f },

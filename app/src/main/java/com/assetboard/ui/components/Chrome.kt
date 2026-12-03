@@ -52,6 +52,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.assetboard.ui.theme.AppTheme
@@ -92,7 +95,7 @@ fun TabHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = cs.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.headlineMedium, color = cs.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
             if (subtitle != null) {
                 // A new line of context rises in under the title as the old one fades.
                 AnimatedContent(
@@ -104,7 +107,7 @@ fun TabHeader(
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
 
@@ -112,31 +115,23 @@ fun TabHeader(
 @Composable
 fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface, badge: Boolean = false) {
     val source = remember { MutableInteractionSource() }
-    // Glass on a page with colour behind it; a plain soft card elsewhere.
-    val onGlass = LocalAmbient.current != null
-    Box(modifier.size(40.dp)) {
+    Box(
+        modifier.size(48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
             Modifier
-                .size(40.dp)
-                .pressScale(source, 0.88f)
-                .then(
-                    if (onGlass) {
-                        Modifier.glass(CircleShape, glass, elevation = 6.dp)
-                    } else {
-                        Modifier
-                            .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.10f))
-                            .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                    },
-                )
-                .clip(CircleShape)
-                .clickable(interactionSource = source, indication = null, onClick = onClick),
+                .size(36.dp)
+                .pressScale(source, 0.94f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, description, tint = tint, modifier = Modifier.size(20.dp))
         }
         if (badge) {
             Box(
-                Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp).size(10.dp).clip(CircleShape)
+                Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).size(10.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface).padding(1.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error),
             )
         }

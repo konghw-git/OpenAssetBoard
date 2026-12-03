@@ -95,6 +95,9 @@ import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.DonutLarge
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Add
@@ -226,7 +229,7 @@ internal val viewStyles = mapOf(
 internal val viewOrder = listOf(TodoView.TODAY, TodoView.UPCOMING, TodoView.INBOX, TodoView.SOMEDAY, TodoView.LOGBOOK)
 
 @Composable
-private fun todoViewModel(): TodoViewModel {
+internal fun todoViewModel(): TodoViewModel {
     val container = LocalContainer.current
     return viewModel(key = "todo") { TodoViewModel(container) }
 }
@@ -253,8 +256,11 @@ fun TodoHomeScreen(
     request: OpenRequest? = null,
     onRequestHandled: () -> Unit = {},
     initialView: String = ViewKey.of(TodoView.TODAY),
+    onSearch: () -> Unit = {},
 ) {
     val vm = todoViewModel()
+    val displaySettings = LocalContainer.current.settings
+    val compact by displaySettings.compactTodos.collectAsStateWithLifecycle()
     val data by vm.data.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val confirm by vm.confirmRecord.collectAsStateWithLifecycle()
@@ -483,7 +489,14 @@ fun TodoHomeScreen(
     var customizing by rememberSaveable { mutableStateOf(false) }
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
     val dial: @Composable (Modifier) -> Unit = { m ->
-        ViewsAndHabits(
+        if (compact) {
+            LazyRow(m.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(viewOrder) { destination ->
+                    val key = ViewKey.of(destination)
+                    FilterChip(selected = selected == key, onClick = { selected = key }, label = { Text(destination.label) })
+                }
+            }
+        } else ViewsAndHabits(
             d, today, selected, doneToday, todayRows.size, composer, habits, checkedHabits,
             onSelect = { selected = it },
             onHub = { if (composer) closeComposer() else openComposer() },
@@ -546,7 +559,7 @@ fun TodoHomeScreen(
         onMove = { moveFor = it },
         onListMenu = { listDialog = it },
         onSection = { sectionDialog = it },
-        onAdd = if (dialGone && !composer) ({ openComposer() }) else null,
+        onAdd = if ((compact || dialGone) && !composer) ({ openComposer() }) else null,
         onDelete = { ids ->
             // On-screen cards turn to dust first; the rest just go.
             scope.launch {
@@ -562,6 +575,11 @@ fun TodoHomeScreen(
     )
     val cs = MaterialTheme.colorScheme
 
+    val title: @Composable () -> Unit = {
+        HomeTitle(today, doneToday, todayRows.size, onSettings, onSearch, compact) {
+            displaySettings.setBool(displaySettings.compactTodos, !compact)
+        }
+    }
     // A Surface, so text outside a Scaffold still gets the theme's content color.
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize().ambient(ambient)) {
         CompositionLocalProvider(LocalAmbient provides ambient, LocalChecklistDrag provides checklistDrag) {
@@ -581,7 +599,7 @@ fun TodoHomeScreen(
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
                         // The gaps of the column it replaced, which spaced everything by 14dp.
-                        item("title") { Box(Modifier.padding(bottom = 14.dp)) { HomeTitle(today, doneToday, todayRows.size, onSettings) } }
+                        item("title") { Box(Modifier.padding(bottom = 14.dp)) { title() } }
                         item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) { ReminderBanners(vm, onGuide) } }
                         item("views") { Box(Modifier.padding(bottom = 14.dp)) { dial(Modifier) } }
                         item("composer") { Box(Modifier.padding(bottom = 8.dp)) { composerField() } }
@@ -604,7 +622,7 @@ fun TodoHomeScreen(
                     PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
                     // Keep DIAL_ITEM in step with the item order here.
                     LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
-                        item("title") { HomeTitle(today, doneToday, todayRows.size, onSettings) }
+                        item("title") { title() }
                         item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { ReminderBanners(vm, onGuide) } }
                         item("views") { dial(Modifier.padding(top = 2.dp, bottom = 6.dp)) }
                         item("composer") { composerField() }
@@ -774,13 +792,18 @@ fun TodoHomeScreen(
 }
 
 @Composable
-private fun HomeTitle(today: LocalDate, done: Int, total: Int, onSettings: () -> Unit) {
+private fun HomeTitle(today: LocalDate, done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, toggleLayout: () -> Unit) {
     val progress = when {
         total == 0 -> "今天没有安排"
         done == total -> "今天的事都做完了"
         else -> "今天完成 $done/$total"
     }
     TabHeader("待办", dayTitle(today, today).removePrefix("今天 · ") + " · " + progress, statusBar = false) {
+        HeaderAction(
+            if (compact) Icons.Outlined.DonutLarge else Icons.Outlined.FormatListBulleted,
+            if (compact) "显示转盘和习惯" else "切换为紧凑列表", toggleLayout,
+        )
+        HeaderAction(Icons.Outlined.Search, "搜索待办", onSearch)
         SettingsAction(onSettings)
     }
 }

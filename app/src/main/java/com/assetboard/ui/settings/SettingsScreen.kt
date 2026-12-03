@@ -55,7 +55,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.assetboard.ui.sync.syncStatus
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -171,6 +173,7 @@ fun SettingsScreen(
     onPreRestore: () -> Unit = {},
     onGuide: () -> Unit = {},
     onSyncAccount: () -> Unit = {},
+    startRestore: Boolean = false,
 ) {
     val container = LocalContainer.current
     val settings = container.settings
@@ -186,6 +189,8 @@ fun SettingsScreen(
     val message by vm.message.collectAsStateWithLifecycle()
     val account by container.account.state.collectAsStateWithLifecycle()
     val networkOn by settings.networkEnabled.collectAsStateWithLifecycle()
+    val interval by settings.syncIntervalMinutes.collectAsStateWithLifecycle()
+    val pendingSync by settings.pendingLedgerSync.collectAsStateWithLifecycle()
     val weatherOn by settings.weatherEnabled.collectAsStateWithLifecycle()
     val allAlarms by settings.allRemindersAsAlarms.collectAsStateWithLifecycle()
     val aiKey by settings.aiApiKey.collectAsStateWithLifecycle()
@@ -229,6 +234,14 @@ fun SettingsScreen(
     val pickBackup = rememberLauncherForActivityResult(OpenFixedDocument()) { uri ->
         if (uri != null) vm.inspect(uri)
     }
+    val openBackup = { pickBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+    var requestedRestore by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(startRestore) {
+        if (startRestore && !requestedRestore) {
+            requestedRestore = true
+            openBackup()
+        }
+    }
 
     val cs = MaterialTheme.colorScheme
     val palette = AppTheme.extra
@@ -258,8 +271,7 @@ fun SettingsScreen(
                 if (account.signedIn) {
                     ListRow(
                         title = account.username ?: "已登录账号",
-                        subtitle = "云端 v${account.revision} · " +
-                            (account.lastSyncAt?.let { "上次同步 " + Dates.relative(it) } ?: "自动实时同步"),
+                        subtitle = syncStatus(account, networkOn, interval, pendingSync),
                         leading = { IconTile(Icons.Outlined.Person, palette.group(4)) },
                         trailing = {
                             if (account.busy) {
@@ -275,7 +287,7 @@ fun SettingsScreen(
                 } else {
                     ListRow(
                         title = "登录账号",
-                        subtitle = "一次登录长期有效 · 自动同步数据与密钥",
+                        subtitle = "跨设备同步数据与 AI 密钥",
                         leading = { IconTile(Icons.Outlined.Person, palette.group(4)) },
                         onClick = onSyncAccount,
                     )
@@ -348,7 +360,7 @@ fun SettingsScreen(
                     subtitle = "自动留存恢复前副本",
                     leading = { IconTile(Icons.Outlined.Restore, palette.group(2)) },
                     trailing = { CompactAction("恢复前副本", onClick = onPreRestore) },
-                    onClick = { pickBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                    onClick = openBackup,
                 )
                 RowDivider(startIndent = RowIndent)
                 ListRow(
@@ -547,7 +559,8 @@ fun SettingsScreen(
     confirmReset?.let { resetScope ->
         ConfirmDialog(
             title = resetScope.confirmTitle,
-            text = resetScope.confirmText + "\n\n执行前会自动另存一份当前数据，可以在「恢复前副本」里一键还原。",
+            text = resetScope.confirmText + "\n\n执行前会自动另存一份当前数据，可以在「恢复前副本」里一键还原。" +
+                if (account.signedIn) "下次同步会把这次更改应用到云端和其他设备。" else "",
             confirmLabel = resetScope.confirmLabel,
             destructive = true,
             onConfirm = { confirmReset = null; vm.reset(resetScope) },

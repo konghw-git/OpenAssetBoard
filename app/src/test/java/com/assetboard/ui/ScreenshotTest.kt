@@ -28,6 +28,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
@@ -85,7 +87,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
 class ScreenshotTest {
     private val composeRule = createAndroidComposeRule<ComponentActivity>()
-    @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(composeRule).around(CloseTestContainers())
+    @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(composeRule)
     private val compose get() = composeRule
 
     private val day = 24L * 3600 * 1000
@@ -240,6 +242,10 @@ class ScreenshotTest {
      */
     @Test fun accountSwipes() {
         val c = demoContainer()
+        // Moving a baseline back keeps its original valuation. Give the edit its own later
+        // timestamp on both the test thread and the activity thread.
+        val lastValuation = runBlocking { c.repository.loadOnce() }.valuations.maxOf { it.at }
+        AppClock.clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(lastValuation + 1_000), AppClock.clock.zone)
         show(c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
         compose.onNode(hasScrollAction()).performScrollToKey("accounts")
         compose.mainClock.advanceTimeBy(1_000)
@@ -251,12 +257,14 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithText("改余额").assertExists()
         compose.onRoot().captureRoboImage("screenshots/01g-account-edit-inline.png", roborazziOptions = SHOT_OPTIONS)
-        compose.onNode(hasSetTextAction()).performTextReplacement("123.45")
-        compose.onNodeWithContentDescription("保存").performClick()
-        compose.waitUntil(5_000) {
-            val l = c.repository.ledger.value!!
-            l.currentBalance(l.accounts.first { it.name == "农行①" }.id) == 123_45L
-        }
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("123.45")
+        input.assertTextContains("123.45")
+        compose.onNodeWithContentDescription("保存").assertIsEnabled().performClick()
+        // The editor closes from the success callback, after the Room transaction commits.
+        compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+        val saved = runBlocking { c.repository.loadOnce() }
+        org.junit.Assert.assertEquals(123_45L, saved.currentBalance(saved.accounts.single { it.name == "农行①" }.id))
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithText("改余额").assertDoesNotExist()
 
@@ -274,7 +282,9 @@ class ScreenshotTest {
         compose.onRoot().captureRoboImage("screenshots/01h-account-disabled-undo.png", roborazziOptions = SHOT_OPTIONS)
         compose.onNodeWithText("撤销").performClick()
         compose.mainClock.autoAdvance = true
-        compose.waitUntil(5_000) { !c.repository.ledger.value!!.accounts.first { it.name == "农行②" }.isDisabled }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("农行②").fetchSemanticsNodes().isNotEmpty() }
+        val restored = runBlocking { c.repository.loadOnce() }
+        org.junit.Assert.assertFalse(restored.accounts.single { it.name == "农行②" }.isDisabled)
     }
 
     /** Pulling the assets list down past its top is 记一笔; the hint says so while armed. 新建账户 stays in the header. */
@@ -408,23 +418,28 @@ class ScreenshotTest {
     @Test fun newAccountPicksAnIcon() {
         val c = demoContainer()
         val group = runBlocking { c.repository.loadOnce().groups.first { !it.isLiability }.id }
-        var created: String? = null
-        show(c) { AccountEditScreen(null, group, noop, { created = it }, noop, {}) }
+        val created = androidx.compose.runtime.mutableStateOf<String?>(null)
+        show(c) {
+            if (created.value == null) AccountEditScreen(null, group, noop, { created.value = it }, noop, {})
+            else androidx.compose.material3.Text("已创建账户")
+        }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("图标").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("图标").performClick()
         compose.onNodeWithContentDescription("钱包").performClick()
         assert(compose.onNodeWithContentDescription("钱包").fetchSemanticsNode().config[SemanticsProperties.Selected])
-        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("测试钱包")
-        compose.onAllNodes(hasSetTextAction())[2].performTextReplacement("100")
-        compose.onNodeWithText("保存").performClick()
-        // The write runs on Room's executor in real time; waitUntil would run the virtual clock
-        // past it, so give the executor a few real ticks while the page idles.
-        val deadline = System.currentTimeMillis() + 5_000
-        while (created == null && System.currentTimeMillis() < deadline) {
-            compose.waitForIdle()
-            Thread.sleep(20)
-        }
-        assert(created != null)
-        org.junit.Assert.assertEquals("wallet", runBlocking { c.repository.loadOnce() }.accountById.getValue(created!!).icon)
+        val name = compose.onNode(hasSetTextAction() and hasText("名称"))
+        name.performTextReplacement("测试钱包")
+        name.assertTextContains("测试钱包")
+        val balance = compose.onNode(hasSetTextAction() and hasText("期初余额"))
+        balance.performTextReplacement("100")
+        balance.assertTextContains("100")
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("已创建账户").fetchSemanticsNodes().isNotEmpty() }
+        val id = compose.runOnIdle { checkNotNull(created.value) }
+        val ledger = runBlocking { c.repository.loadOnce() }
+        org.junit.Assert.assertEquals("测试钱包", ledger.accountById.getValue(id).name)
+        org.junit.Assert.assertEquals("wallet", ledger.accountById.getValue(id).icon)
+        org.junit.Assert.assertEquals(10_000L, ledger.currentBalance(id))
     }
 
     @Test fun flowEdit() {

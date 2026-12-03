@@ -5,6 +5,7 @@ import com.assetboard.PinnedClock
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTextInput
@@ -23,6 +25,7 @@ import com.assetboard.AppContainer
 import com.assetboard.CloseTestContainers
 import com.assetboard.TestContainers
 import com.assetboard.data.DiarySession
+import com.assetboard.data.Weeks
 import com.assetboard.data.SourceRef
 import com.assetboard.data.ThemeMode
 import com.assetboard.ui.theme.AssetBoardTheme
@@ -47,7 +50,8 @@ import java.time.LocalDate
 @Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
 class NoteScreenshotTest {
     private val composeRule = createAndroidComposeRule<ComponentActivity>()
-    @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(composeRule).around(CloseTestContainers())
+    // Destroy the activity and its ViewModels before closing their Room connections.
+    @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(composeRule)
     private val compose get() = composeRule
 
     private val today: LocalDate get() = AppClock.today()
@@ -318,7 +322,8 @@ class NoteScreenshotTest {
         show(demo())
         compose.onNodeWithText("日记").performClick()
         compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("提炼到笔记")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("提炼到笔记").performClick()
+        // Capture the open sheet without a touch ripple lingering on the toolbar behind it.
+        compose.onNodeWithContentDescription("提炼到笔记").performSemanticsAction(SemanticsActions.OnClick)
         waitFor("提炼到笔记")
         // The second match is the sheet's paragraph; the first is the diary's own text.
         compose.onAllNodes(hasText("复盘这周的定投", substring = true))[1].performClick()
@@ -340,9 +345,13 @@ class NoteScreenshotTest {
         compose.waitUntil(8_000) { compose.onAllNodes(hasText("周复盘", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         capture("64-diary-week-row")
         compose.onAllNodes(hasText("周复盘", substring = true))[0].performClick()
-        waitFor("这一周的日记")
+        val thisWeek = Weeks.start(today)
+        waitFor(Weeks.range(thisWeek))
+        waitFor("1/7")
         capture("65-week")
         compose.onNodeWithContentDescription("上一周").performClick()
+        waitFor(Weeks.range(thisWeek.minusWeeks(1)))
+        waitFor("0/7")
         compose.waitUntil(8_000) { compose.onAllNodes(hasText("没写")).fetchSemanticsNodes().size >= 7 }
         capture("66-week-before")
     }

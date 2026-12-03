@@ -92,7 +92,10 @@ object Bills {
             .take(limit)
             .map { it.key }
 
-    data class Day(val date: LocalDate, val expense: Long, val income: Long, val bills: List<MoneyFlow>)
+    data class Day(val date: LocalDate, val bills: List<MoneyFlow>) {
+        val expense = bills.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
+        val income = bills.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount }
+    }
 
     data class Share(val category: BillCategory, val total: Long, val count: Int)
 
@@ -112,6 +115,18 @@ object Bills {
 
     fun bills(flows: List<MoneyFlow>): List<MoneyFlow> = flows.filter { it.kind.isBill }
 
+    fun search(ledger: LedgerData, query: String): List<MoneyFlow> {
+        val term = query.trim()
+        if (term.isEmpty()) return emptyList()
+        return ledger.flows.asSequence().filter { flow ->
+            flow.kind.isBill && (
+                flow.note.orEmpty().contains(term, ignoreCase = true) ||
+                    category(flow).label.contains(term, ignoreCase = true) ||
+                    ledger.accountById[accountOf(flow)]?.name.orEmpty().contains(term, ignoreCase = true)
+            )
+        }.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt }).toList()
+    }
+
     fun month(flows: List<MoneyFlow>, month: YearMonth, zone: ZoneId = ZoneId.systemDefault()): Month {
         fun date(f: MoneyFlow) = Instant.ofEpochMilli(f.at).atZone(zone).toLocalDate()
         val inMonth = bills(flows).filter { YearMonth.from(date(it)) == month }
@@ -122,8 +137,6 @@ object Bills {
         val days = inMonth.groupBy(::date).toSortedMap(compareByDescending { it }).map { (d, fs) ->
             Day(
                 date = d,
-                expense = fs.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount },
-                income = fs.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount },
                 bills = fs.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt }),
             )
         }

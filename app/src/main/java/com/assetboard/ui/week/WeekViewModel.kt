@@ -42,6 +42,11 @@ import java.time.LocalDate
 /** A message after an extract, with the note to open when there is one. */
 data class WeekMessage(val text: String, val noteId: String? = null)
 
+enum class WeekAiSource(val label: String) {
+    ACTIVITY("日记天数、习惯和待办完成数"), WEIGHT("体重变化"), MONEY("净资产变动"),
+    DIARY("日记摘录（每天最多 280 字）"), TODOS("已完成的待办标题"),
+}
+
 /**
  * One week's review page: the week in numbers (worked out on opening), its seven diary days,
  * the notes taken from it, and the review text, which saves itself like a diary entry. The page
@@ -120,6 +125,7 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
     }
 
     private fun open(start: LocalDate) {
+        if (_start.value != start) cancelAi()
         statusJob?.cancel()
         _start.value = start
         handle[KEY_START] = start.toString()
@@ -175,7 +181,19 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
         messages.tryEmit(WeekMessage("已撤销 AI 修改"))
     }
 
-    fun runAi(kind: AiAction) {
+    private val sourcesKey = "week_ai_sources_" + container.profile.id
+
+    fun lastSources(): Set<WeekAiSource> {
+        val stored = container.settings.string(sourcesKey)?.split(",") ?: return setOf(WeekAiSource.ACTIVITY)
+        return WeekAiSource.entries.filterTo(mutableSetOf()) { it.name in stored }
+    }
+
+    fun generate(sources: Set<WeekAiSource>) {
+        container.settings.putString(sourcesKey, sources.joinToString(",") { it.name })
+        runAi(AiAction.GENERATE, sources)
+    }
+
+    fun runAi(kind: AiAction, sources: Set<WeekAiSource> = emptySet()) {
         val s = _session.value ?: return
         if (s.status.value != WeekSession.Status.READY || aiBusy.value != null) return
         val before = s.text.value
@@ -193,7 +211,7 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
                     else aiPreview.value = ""
                 }
                 val out = if (kind == AiAction.GENERATE) {
-                    val prompt = buildWeekPrompt(s.weekStart, before)
+                    val prompt = buildWeekPrompt(s.weekStart, before, sources)
                     aiStatus.value = if (before.isBlank()) "正在撰写本周复盘…" else "正在结合本周数据更新复盘…"
                     AiEdit.unwrap(
                         container.ai.stream(AiEdit.WEEK_SYSTEM, prompt) { preview(AiEdit.unwrap(it)) },
@@ -245,21 +263,13 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
         }
     }
 
-    private suspend fun buildWeekPrompt(weekStart: LocalDate, existing: String): String {
+    private suspend fun buildWeekPrompt(weekStart: LocalDate, existing: String, sources: Set<WeekAiSource>): String {
         val end = weekStart.plusDays(6)
-        val st = stats.value
-        val statsLines = buildList {
-            if (st != null) {
-                if (st.diaryOf > 0) add("写日记 ${st.diaryDays}/${st.diaryOf} 天")
-                add("完成待办 ${st.todosDone} 项")
-                st.habits.entries.filter { it.value > 0 }.takeIf { it.isNotEmpty() }?.let { list ->
-                    add("习惯打卡：" + list.joinToString("、") { "${it.key.label} ${it.value}天" })
-                }
-                st.weightChangeG?.let { add("体重变化 ${Health.kgDelta(it)} kg") }
-                st.netWorthChange?.let { add("净资产变动 ${(if (it >= 0) "+" else "") + Money.short(it)}") }
-            }
+        if (stats.value == null && sources.any { it == WeekAiSource.ACTIVITY || it == WeekAiSource.WEIGHT || it == WeekAiSource.MONEY }) {
+            loadStats(weekStart)
         }
-        val completedTitles = container.todos.loadOnce().todos
+        val st = stats.value.takeIf { start.value == weekStart }
+        val completedTitles = if (WeekAiSource.TODOS !in sources) emptyList() else container.todos.loadOnce().todos
             .filter { t ->
                 val doneAt = t.completedAt ?: return@filter false
                 val d = TodoViews.localDate(doneAt)
@@ -267,10 +277,23 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
             }
             .map { it.title }
             .distinct()
-        val diaryLines = days.value
+        val diaryLines = if (WeekAiSource.DIARY !in sources) emptyList() else container.diary.observeBetween(weekStart, end).first()
             .filter { it.body.isNotBlank() }
             .sortedBy { it.date }
             .map { e -> "【${e.date}】" + e.body.trim().take(280).replace("\n\n", "\n") }
+        val statsLines = buildList {
+            if (st != null && WeekAiSource.ACTIVITY in sources) {
+                if (st.diaryOf > 0) add("写日记 ${st.diaryDays}/${st.diaryOf} 天")
+                add("完成待办 ${st.todosDone} 项")
+                st.habits.entries.filter { it.value > 0 }.takeIf { it.isNotEmpty() }?.let { list ->
+                    add("习惯打卡：" + list.joinToString("、") { "${it.key.label} ${it.value}天" })
+                }
+            }
+            if (WeekAiSource.WEIGHT in sources) st?.weightChangeG?.let { add("体重变化 ${Health.kgDelta(it)} kg") }
+            if (WeekAiSource.MONEY in sources && !container.settings.hideAmounts.value) {
+                st?.netWorthChange?.let { add("本周净资产变动 ${Money.format(it, signed = true)}") }
+            }
+        }
         return AiEdit.weekUser(
             weekLabel = "${Weeks.title(weekStart)}（${Weeks.range(weekStart)}）",
             statsLines = statsLines,

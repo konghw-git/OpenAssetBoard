@@ -1,6 +1,7 @@
 package com.assetboard.domain
 
 import com.assetboard.data.FlowKind
+import com.assetboard.data.Account
 import com.assetboard.data.MoneyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -25,6 +26,18 @@ class BillsTest {
     )
 
     private fun typed(vararg keys: String) = keys.fold("") { s, k -> Bills.press(s, k) }
+
+    @Test fun searchFindsOlderBillsByAccountCategoryOrNote() {
+        val old = bill(30_00, "2025-02-12").copy(note = "Coffee")
+        val recent = bill(20_00, "2026-10-02", "transport")
+        val transfer = recent.copy(id = "transfer", kind = FlowKind.TRANSFER, note = "Coffee")
+        val account = Account("cash", "group", "我的钱包", baselineAt = 0, createdAt = 0)
+        val ledger = LedgerData(emptyList(), listOf(account), emptyList(), listOf(old, recent, transfer), emptyList(), emptyList())
+        assertEquals(listOf(old), Bills.search(ledger, " coffee "))
+        assertEquals(listOf(recent), Bills.search(ledger, "交通"))
+        assertEquals(listOf(recent, old), Bills.search(ledger, "钱包"))
+        assertEquals(emptyList<MoneyFlow>(), Bills.search(ledger, " "))
+    }
 
     @Test fun keysBuildAnAmountAndRefuseWhatCannotBeRead() {
         assertEquals("12.5", typed("1", "2", ".", "5"))

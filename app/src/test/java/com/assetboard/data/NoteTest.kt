@@ -49,6 +49,20 @@ class NoteTest {
 
     private suspend fun note(body: String, topicId: String? = null) = repo.note(repo.create(body, null, topicId))!!
 
+    @Test fun filingASelectionCreatesOneTopicAndKeepsBodyRevisions() = f.run {
+        val one = note("第一篇")
+        val two = note("第二篇")
+        val gone = note("已删除")
+        repo.deleteMany(listOf(gone.id))
+        assertEquals(2, repo.fileNotes(listOf(one.id, two.id, one.id, gone.id), null, "读书摘录"))
+        val topic = dao.topics().single { it.name == "读书摘录" }
+        assertEquals(topic.id, repo.note(one.id)!!.topicId)
+        assertEquals(topic.id, repo.note(two.id)!!.topicId)
+        assertEquals(one.bodyRev, repo.note(one.id)!!.bodyRev)
+        assertNull(repo.note(gone.id)!!.topicId)
+        assertEquals(0, repo.fileNotes(listOf(one.id, two.id), topic.id))
+    }
+
     private fun file(name: String, text: String) = Uri.fromFile(File(f.context.cacheDir, name).apply { writeText(text) })
 
     // ------------------------------------------------------------ body

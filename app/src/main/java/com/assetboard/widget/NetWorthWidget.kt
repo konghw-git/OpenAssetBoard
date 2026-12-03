@@ -78,7 +78,7 @@ class NetWorthWidget : GlanceAppWidget() {
             if (ledger == null) {
                 WidgetFrame(background = R.drawable.widget_aurora) { EmptyState("资产看板", "正在读取…") }
             } else {
-                AssetContent(Board.of(ledger, goal), hide, upIsRed)
+                AssetContent(remember(ledger, goal) { Board.of(ledger, goal) }, hide, upIsRed)
             }
         }
     }
@@ -148,8 +148,10 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
     val chartable = b.line.size >= 2
     val hasGoal = b.goal != null && b.goal > 0
     val chart: @Composable (Dp, Dp, GlanceModifier) -> Unit = { w, h, modifier ->
+        val density = context.resources.displayMetrics.density
+        val trend = remember(b.line, w, h, density) { ImageProvider(sparkline(context, b.line, w, h)) }
         Image(
-            ImageProvider(sparkline(context, b.line, w, h)), "净资产走势", modifier,
+            trend, "净资产走势", modifier,
             contentScale = ContentScale.FillBounds,
             colorFilter = ColorFilter.tint(WColors.flame),
         )

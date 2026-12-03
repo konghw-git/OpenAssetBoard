@@ -88,6 +88,11 @@ class WeekStatsTest {
         val s = stats(ledger)
         assertEquals(3_000_00L, s.netWorthChange)
         assertEquals(101_000_00L, s.netWorthNow)
+        val bank = s.accountMovements.single()
+        assertEquals("bank", bank.name)
+        assertEquals(1, bank.valuations)
+        assertEquals(100_000_00L, bank.startDisplay)
+        assertEquals(103_000_00L, bank.endDisplay)
         // A later week with nothing recorded shows nothing.
         assertNull(stats(ledger, now = at("2026-11-04"), start = date("2026-11-02")).netWorthNow)
         // While the week runs, only what was recorded by now counts.
@@ -106,5 +111,21 @@ class WeekStatsTest {
         val s = stats(ledger)
         assertEquals(-1_200_00L, s.netWorthChange)
         assertEquals(128_800_00L, s.netWorthNow)
+        assertEquals("bank", s.accountMovements.single().name)
+        assertEquals(1, s.accountMovements.single().flows)
+    }
+
+    @Test fun payingDownDebtRaisesNetWorthWhileBothDisplayedDebtBalancesArePositive() {
+        val ledger = LedgerData(
+            groups = listOf(debts), accounts = listOf(account("card", "2026-09-01", debts)),
+            valuations = listOf(value("card", "2026-09-01", -500_00), value("card", "2026-10-20", -200_00)),
+            flows = emptyList(), snapshots = emptyList(), snapshotItems = emptyList(),
+        )
+        val result = stats(ledger)
+        val movement = result.accountMovements.single()
+        assertEquals(500_00L, movement.startDisplay)
+        assertEquals(200_00L, movement.endDisplay)
+        assertEquals(300_00L, movement.change)
+        assertEquals(movement.change, result.netWorthChange)
     }
 }

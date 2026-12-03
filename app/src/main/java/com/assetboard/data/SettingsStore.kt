@@ -30,6 +30,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
 
     /** Invoked after a local edit to AI credentials/model so a signed-in account can push it. */
     var onAiConfigChanged: (() -> Unit)? = null
+    /** Only explicit setting changes can resume automatic cloud sync. */
+    var onAutomaticSyncEnabled: (() -> Unit)? = null
 
     private val _themeMode = MutableStateFlow(
         runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "") }.getOrDefault(ThemeMode.SYSTEM),
@@ -53,7 +55,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     val backupTreeUri: StateFlow<String?> = _backupTreeUri.asStateFlow()
 
     private val _fixedBackupDisplay = MutableStateFlow(
-        prefs.getString(KEY_FIXED_BACKUP_DISPLAY, null) ?: "内部存储/Documents/日盈",
+        prefs.getString(KEY_FIXED_BACKUP_DISPLAY, null) ?: com.assetboard.data.backup.FixedBackupStorage.DOCUMENTS_DISPLAY,
     )
     val fixedBackupDisplay: StateFlow<String> = _fixedBackupDisplay.asStateFlow()
 
@@ -79,6 +81,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     val autoUpdateCheck = bool(KEY_AUTO_UPDATE, true)
     /** Amounts read **** on the overview, wherever an amount is shown as such, and on the widget. */
     val hideAmounts = bool(KEY_HIDE_AMOUNTS, false)
+    val compactTodos = bool(KEY_COMPACT_TODOS, false)
+    val showHealthTiles = bool(KEY_SHOW_HEALTH_TILES, true)
 
     /** The self-hosted server the account page signs in to; a fork sets its own default. */
     private val _syncServerUrl = MutableStateFlow(
@@ -101,10 +105,23 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     )
     val syncIntervalMinutes: StateFlow<Int> = _syncIntervalMinutes.asStateFlow()
 
+    // Device-local bookkeeping, separate for each account's working database.
+    private val pendingSyncSlot = "pending_ledger_sync_$profileId"
+    private val _pendingLedgerSync = bool(pendingSyncSlot, false)
+    val pendingLedgerSync: StateFlow<Boolean> = _pendingLedgerSync.asStateFlow()
+
+    internal fun setPendingLedgerSync(value: Boolean) {
+        if (_pendingLedgerSync.value == value) return
+        prefs.edit { putBoolean(pendingSyncSlot, value) }
+        _pendingLedgerSync.value = value
+    }
+
     fun setSyncInterval(minutes: Int) {
         val value = if (minutes in SYNC_INTERVALS) minutes else 15
+        val resuming = _syncIntervalMinutes.value == 0 && value > 0 && networkEnabled.value
         prefs.edit { putInt(KEY_SYNC_INTERVAL, value) }
         _syncIntervalMinutes.value = value
+        if (resuming) onAutomaticSyncEnabled?.invoke()
     }
 
     // ------------------------------------------------------------ AI assistant
@@ -233,6 +250,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     }
 
     fun setBool(flow: MutableStateFlow<Boolean>, value: Boolean) {
+        val resuming = flow === networkEnabled && !flow.value && value && _syncIntervalMinutes.value > 0
         val key = when (flow) {
             networkEnabled -> KEY_NETWORK
             weatherEnabled -> KEY_WEATHER
@@ -242,10 +260,13 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
             reminderGuideSeen -> KEY_GUIDE_SEEN
             autoUpdateCheck -> KEY_AUTO_UPDATE
             hideAmounts -> KEY_HIDE_AMOUNTS
+            compactTodos -> KEY_COMPACT_TODOS
+            showHealthTiles -> KEY_SHOW_HEALTH_TILES
             else -> error("unknown setting")
         }
         prefs.edit { putBoolean(key, value) }
         flow.value = value
+        if (resuming) onAutomaticSyncEnabled?.invoke()
     }
 
     fun setDiaryReminderMinutes(minutes: Int) {
@@ -360,6 +381,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_AUTO_UPDATE = "auto_update_check"
         private const val KEY_RESCHEDULE = "reschedule_needed"
         private const val KEY_HIDE_AMOUNTS = "hide_amounts"
+        private const val KEY_COMPACT_TODOS = "compact_todos"
+        private const val KEY_SHOW_HEALTH_TILES = "show_health_tiles"
         private const val KEY_SYNC_SERVER = "sync_server_url"
         private const val KEY_SYNC_INTERVAL = "sync_interval_minutes"
         private const val KEY_BACKUP_ERROR = "backup_error"

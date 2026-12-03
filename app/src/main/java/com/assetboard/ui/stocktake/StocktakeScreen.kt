@@ -90,10 +90,10 @@ import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import com.assetboard.ui.components.verticalScrollWithIndicator
 
@@ -116,6 +116,9 @@ data class StocktakeUi(
     val editing: Boolean = false,
     val at: Long = AppClock.millis(),
     val rows: List<StockRow> = emptyList(),
+    val hasDraft: Boolean = false,
+    val resumed: Boolean = false,
+    val saving: Boolean = false,
 ) {
     val changedCount: Int get() = rows.count { it.changed }
     val invalidCount: Int get() = rows.count { it.parsed == null }
@@ -126,16 +129,37 @@ data class StocktakeUi(
 
 data class DeleteImpact(val name: String, val before: Long, val after: Long)
 
+@Serializable
+private data class StocktakeDraft(val epoch: Long, val at: Long, val edits: Map<String, String>)
+
 class StocktakeViewModel(private val container: AppContainer, private val snapshotId: String?) : ActionViewModel(container) {
     private val repo = container.repository
+    private var formLedger: LedgerData? = null
     private val dateDrafts = mutableMapOf<String, String>()
+    private val draftKey = "stocktake_draft_${container.profile.id}_${snapshotId ?: "new"}"
+    private var originalAt = 0L
     private val _ui = MutableStateFlow(StocktakeUi(editing = snapshotId != null))
     val ui = _ui.asStateFlow()
 
     init {
         viewModelScope.launch {
-            val l = repo.ledger.filterNotNull().first()
-            _ui.value = if (snapshotId != null) loadExisting(l, snapshotId) else loadNew(l, AppClock.millis(), emptyMap())
+            val l = repo.loadOnce()
+            formLedger = l
+            val draft = container.settings.string(draftKey)?.let {
+                runCatching { Json.decodeFromString<StocktakeDraft>(it) }.getOrNull()
+            }?.takeIf { container.gate.acceptsDraft(it.epoch, epoch.value) }
+            val initial = if (snapshotId != null) loadExisting(l, snapshotId) else loadNew(l, draft?.at ?: AppClock.millis(), emptyMap())
+            originalAt = initial.at
+            if (draft != null && (snapshotId == null || initial.rows.isNotEmpty())) {
+                dateDrafts.putAll(draft.edits.filterKeys { it in l.accountById })
+                persist(initial.copy(
+                    at = draft.at, resumed = true,
+                    rows = initial.rows.map { row -> dateDrafts[row.account.id]?.let { row.copy(input = it) } ?: row },
+                ))
+            } else {
+                _ui.value = initial
+                clearDraft()
+            }
         }
     }
 
@@ -161,29 +185,61 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
     }
 
     fun onInput(accountId: String, text: String) {
-        _ui.update { s -> s.copy(rows = s.rows.map { if (it.account.id == accountId) it.copy(input = text) else it }) }
+        val s = _ui.value
+        if (s.saving) return
+        persist(s.copy(rows = s.rows.map { if (it.account.id == accountId) it.copy(input = text) else it }))
+    }
+
+    private fun persist(s: StocktakeUi) {
+        for (row in s.rows) {
+            if (row.parsed == row.original) dateDrafts.remove(row.account.id)
+            else dateDrafts[row.account.id] = row.input
+        }
+        val dirty = dateDrafts.isNotEmpty() || (s.editing && s.at != originalAt)
+        _ui.value = s.copy(hasDraft = dirty, resumed = s.resumed && dirty)
+        if (canWriteDraft()) {
+            val draft = if (dirty) Json.encodeToString(StocktakeDraft(epoch.value, s.at, dateDrafts)) else null
+            container.settings.putString(draftKey, draft)
+        }
+    }
+
+    private fun clearDraft() {
+        dateDrafts.clear()
+        if (canWriteDraft()) container.settings.putString(draftKey, null)
+    }
+
+    private fun canWriteDraft() = !container.gate.frozen.value && container.gate.epochNow() == epoch.value
+
+    fun discardDraft() {
+        val l = formLedger ?: return
+        if (_ui.value.saving) return
+        clearDraft()
+        _ui.value = if (snapshotId == null) loadNew(l, AppClock.millis(), emptyMap()) else loadExisting(l, snapshotId)
+        originalAt = _ui.value.at
     }
 
     /** A new stocktake re-reads balances at the chosen moment; rows the user already edited keep their input. */
     fun setDate(at: Long) {
         val s = _ui.value
+        if (s.saving) return
         if (s.editing) {
-            _ui.value = s.copy(at = at)
+            persist(s.copy(at = at))
             return
         }
-        val l = repo.ledger.value ?: return
-        for (row in s.rows) {
-            if (row.parsed == row.original) dateDrafts.remove(row.account.id)
-            else dateDrafts[row.account.id] = row.input
-        }
-        _ui.value = loadNew(l, at, dateDrafts)
+        val l = formLedger ?: return
+        persist(loadNew(l, at, dateDrafts).copy(resumed = s.resumed))
     }
 
     fun save(onDone: () -> Unit) {
         val s = _ui.value
-        if (!s.valid) return
+        if (!s.valid || s.saving) return
         val entries = s.rows.map { StocktakeEntry(it.account.id, requireNotNull(it.parsed)) }
-        action(onDone) {
+        _ui.value = s.copy(saving = true)
+        action(onSuccess = {
+            clearDraft()
+            _ui.update { it.copy(hasDraft = false, resumed = false, saving = false) }
+            onDone()
+        }, onFailure = { _ui.update { it.copy(saving = false) } }) {
             if (snapshotId == null) repo.createSnapshot(s.at, entries) else repo.updateSnapshot(snapshotId, s.at, entries)
         }
     }
@@ -202,7 +258,7 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
 
     fun delete(onDone: () -> Unit) {
         val id = snapshotId ?: return
-        action(onDone) { repo.deleteSnapshot(id) }
+        action(onSuccess = { clearDraft(); onDone() }) { repo.deleteSnapshot(id) }
     }
 }
 
@@ -214,6 +270,7 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
     val error by vm.error.collectAsStateWithLifecycle()
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     ErrorDialog(error) { vm.error.value = null }
 
     GlassScaffold(
@@ -232,11 +289,12 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
                 Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) {
                     Button(
                         onClick = { vm.save(onBack) },
-                        enabled = ui.valid,
+                        enabled = ui.valid && !ui.saving,
                         modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
                     ) {
                         Text(
                             when {
+                                ui.saving -> "正在保存…"
                                 !ui.valid -> "检查 ${ui.invalidCount} 项金额后保存"
                                 ui.changedCount == 0 -> "确认无变化，保存"
                                 else -> "保存盘点 · 改了 ${ui.changedCount} 项"
@@ -259,6 +317,7 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
                         Text("${Dates.date(ui.at)} 没有符合条件的账户。请选择账户期初之后的日期。",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         TextButton(onClick = { pickDate = true }) { Text("更改盘点日期") }
+                        if (ui.hasDraft) TextButton(onClick = { confirmDiscard = true }) { Text("舍弃草稿") }
                     }
                 }
             }
@@ -274,6 +333,12 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SummaryCard(ui, onPickDate = { pickDate = true })
+            if (ui.hasDraft) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (ui.resumed) "已接续上次盘点草稿" else "草稿已留在本机",
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = { confirmDiscard = true }, enabled = !ui.saving) { Text("舍弃草稿") }
+            }
             ui.rows.groupBy { it.group?.id }.forEach { (_, rows) ->
                 GroupBlock(rows, onInput = vm::onInput)
             }
@@ -290,6 +355,10 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
             },
             maxDate = AppClock.today(),
         )
+    }
+    if (confirmDiscard) {
+        ConfirmDialog(title = "舍弃这份草稿？", text = "这次尚未保存的输入会清除。", confirmLabel = "舍弃",
+            onConfirm = { confirmDiscard = false; vm.discardDraft() }, onDismiss = { confirmDiscard = false })
     }
     if (confirmDelete) {
         val impact = vm.deleteImpact()

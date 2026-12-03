@@ -1,15 +1,12 @@
 package com.assetboard.ui.components
 
 import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -259,24 +256,20 @@ val LocalAmbient = compositionLocalOf<Ambient?> { null }
 /**
  * Colour fields fixed behind a page, for the glass over it to show: green from the top left,
  * brass from the right, blue lower down and teal at the bottom, from the app's group palette.
- * They breathe in once as the page is first shown ([reveal]). A sticky header draws its own
+ * A sticky header draws its own
  * slice of the same fields ([ambientSlice]), so it covers the rows under it without a seam.
  */
 @Stable
 class Ambient internal constructor(val background: Color, val palette: List<Color>, val dark: Boolean) {
     internal var origin by mutableStateOf(Offset.Zero)
     internal var size by mutableStateOf(Size.Zero)
-    /** How far the fields have come in: zero when the page is first composed, one at rest. */
-    internal val reveal = Animatable(0f)
 }
 
 @Composable
 fun rememberAmbient(): Ambient {
     val cs = MaterialTheme.colorScheme
     val palette = AppTheme.extra.groupPalette
-    val a = remember(cs.background, palette) { Ambient(cs.background, palette, cs.background.luminance() < 0.5f) }
-    LaunchedEffect(a) { a.reveal.animateTo(1f, tween(1_100, easing = Motion.Decelerate)) }
-    return a
+    return remember(cs.background, palette) { Ambient(cs.background, palette, cs.background.luminance() < 0.5f) }
 }
 
 private fun DrawScope.drawAmbient(a: Ambient, w: Float, h: Float) {
@@ -286,13 +279,12 @@ private fun DrawScope.drawAmbient(a: Ambient, w: Float, h: Float) {
         Brush.radialGradient(0f to c.copy(alpha = alpha), 0.55f to c.copy(alpha = alpha * 0.7f), 1f to Color.Transparent, center = Offset(x, y), radius = r),
         r, Offset(x, y),
     )
-    val t = a.reveal.value
-    val k = (if (a.dark) 1.15f else 1.25f) * t
-    val s = 0.82f + 0.18f * t
-    orb(a.palette[0], 0.27f * k, w * 0.10f, h * 0.05f, w * 0.80f * s)
-    orb(a.palette[2], 0.25f * k, w * 1.00f, h * 0.26f, w * 0.62f * s)
-    orb(a.palette[1], 0.21f * k, w * 0.02f, h * 0.58f, w * 0.72f * s)
-    orb(a.palette[5], 0.21f * k, w * 0.92f, h * 0.88f, w * 0.68f * s)
+    if (w <= 0f || h <= 0f) return
+    val strength = if (a.dark) 0.85f else 0.72f
+    orb(a.palette[0], 0.27f * strength, w * 0.10f, h * 0.05f, w * 0.80f)
+    orb(a.palette[2], 0.25f * strength, w, h * 0.26f, w * 0.62f)
+    orb(a.palette[1], 0.21f * strength, w * 0.02f, h * 0.58f, w * 0.72f)
+    orb(a.palette[5], 0.21f * strength, w * 0.92f, h * 0.88f, w * 0.68f)
 }
 
 /** A page with [Ambient] colour behind [content], for the glass on it. */

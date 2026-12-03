@@ -96,20 +96,20 @@ class LedgerData(
      * How the net worth moved over (from, to], from the balances then rather than from stocktakes,
      * so that an amount changed in place or a flow counts too: for each account counted today, its
      * balance at [to] minus its balance at [from], or minus its opening balance when it opened in
-     * between (opening an account changes what is tracked, not what one owns). Null when no
-     * counted account has a balance at [to].
+     * between (opening an account changes what is tracked, not what one owns).
      */
-    fun netWorthChange(from: Long, to: Long): Long? {
-        var any = false
-        var change = 0L
-        for (a in countedAccounts()) {
-            val end = balanceAt(a.id, to) ?: continue
-            any = true
-            val start = if (a.baselineAt > from) balanceAt(a.id, a.baselineAt) else balanceAt(a.id, from)
-            change += end - (start ?: end)
-        }
-        return if (any) change else null
+    fun accountMovements(from: Long, to: Long): List<AccountMovement> = countedAccounts().mapNotNull { a ->
+        val end = balanceAt(a.id, to) ?: return@mapNotNull null
+        val start = balanceAt(a.id, maxOf(from, a.baselineAt)) ?: end
+        AccountMovement(
+            accountId = a.id, name = a.name, start = start, end = end, liability = isLiability(a.id),
+            valuations = valuationsOf(a.id).count { it.at > from && it.at <= to && it.at != a.baselineAt },
+            flows = flowsOf(a.id).count { it.at > from && it.at <= to },
+        )
     }
+
+    fun netWorthChange(from: Long, to: Long): Long? =
+        accountMovements(from, to).takeIf { it.isNotEmpty() }?.sumOf { it.change }
 
     /** The net worth at [t] from the balances then, over the accounts counted today; null when none had one yet. */
     fun netWorthAt(t: Long): Long? {
@@ -141,19 +141,36 @@ class LedgerData(
     )
 
     /** Points where the balance (and, for investments, net invested) can change. */
-    fun accountSeries(account: Account): List<SeriesPoint> {
-        val times = (valuationsOf(account.id).map { it.at } + flowsOf(account.id).map { it.at })
-            .filter { it >= account.baselineAt }
-            .distinct()
-            .sorted()
-        return times.mapNotNull { t ->
-            val b = balanceAt(account.id, t) ?: return@mapNotNull null
-            SeriesPoint(
-                at = t,
-                value = toDisplay(account.id, b),
-                invested = if (account.isInvestment) netInvested(account, t) else null,
-            )
+    fun accountSeries(account: Account): List<SeriesPoint> = accountHistory(account).series
+
+    /** Replay the two sorted streams once for both the chart and its reconciliation rows. */
+    fun accountHistory(account: Account): AccountHistory {
+        val values = valuationsOf(account.id)
+        val flows = flowsOf(account.id)
+        val points = mutableListOf<SeriesPoint>()
+        val implied = mutableMapOf<Long, Long>()
+        var balance: Long? = null
+        var invested = if (account.isInvestment) account.baselineCost ?: Ledger.baselineValue(account, values) else null
+        var vi = 0
+        var fi = 0
+        while (vi < values.size || fi < flows.size) {
+            val at = minOf(values.getOrNull(vi)?.at ?: Long.MAX_VALUE, flows.getOrNull(fi)?.at ?: Long.MAX_VALUE)
+            while (fi < flows.size && flows[fi].at == at) {
+                val flow = flows[fi++]
+                balance = balance?.plus(Ledger.flowDelta(flow, account.id))
+                if (at > account.baselineAt) invested = invested?.plus(Ledger.contribution(flow, account.id))
+            }
+            if (vi < values.size && values[vi].at == at) {
+                balance?.let { implied[at] = it }
+                balance = values[vi++].value
+                // Same-time anchors in legacy data follow balanceAt's first-match rule.
+                while (vi < values.size && values[vi].at == at) vi++
+            }
+            if (at >= account.baselineAt && balance != null) {
+                points += SeriesPoint(at, toDisplay(account.id, balance), invested)
+            }
         }
+        return AccountHistory(points, implied)
     }
 
     fun netWorthSeries(): List<NetWorthPoint> = snapshots.sortedBy { it.at }.map { s ->
@@ -163,6 +180,23 @@ class LedgerData(
 }
 
 data class SeriesPoint(val at: Long, val value: Long, val invested: Long?)
+
+/** Signed ledger balances: paying off debt contributes positively to [change]. */
+data class AccountMovement(
+    val accountId: String,
+    val name: String,
+    val start: Long,
+    val end: Long,
+    val liability: Boolean,
+    val valuations: Int,
+    val flows: Int,
+) {
+    val change: Long get() = end - start
+    val startDisplay: Long get() = if (liability) -start else start
+    val endDisplay: Long get() = if (liability) -end else end
+    val recorded: Boolean get() = valuations > 0 || flows > 0
+}
+data class AccountHistory(val series: List<SeriesPoint>, val impliedBefore: Map<Long, Long>)
 
 /** [cash] is spendable now; [invested] and [locked] are the rest of the counted assets. */
 data class Liquidity(val cash: Long, val accounts: List<Pair<Account, Long>>, val invested: Long, val locked: Long) {

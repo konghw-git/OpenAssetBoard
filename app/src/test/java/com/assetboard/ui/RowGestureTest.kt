@@ -36,7 +36,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.data.seedDemo
@@ -223,7 +223,7 @@ class RowGestureTest {
         }
         compose.waitUntil(10_000) { c.repository.ledger.value != null }
         settle()
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToIndex(2)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToKey("accounts")
         settle()
         compose.onNodeWithText("全部展开").performSemanticsAction(SemanticsActions.OnClick)
         settle()

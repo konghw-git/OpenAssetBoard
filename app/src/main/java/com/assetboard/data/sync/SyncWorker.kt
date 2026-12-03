@@ -16,7 +16,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val container = (applicationContext as AssetBoardApp).container
         if (!container.account.isSignedIn()) return Result.success()
         return try {
-            when (container.account.syncNow()) {
+            when (container.account.syncFromWorker()) {
                 // A dropped connection or a 5xx comes back later with WorkManager's backoff.
                 SyncOutcome.RETRY -> Result.retry()
                 else -> Result.success()

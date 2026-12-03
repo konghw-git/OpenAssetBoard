@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.sync.RemoteMeta
+import com.assetboard.data.sync.AccountState
 import com.assetboard.data.sync.ServerCheck
 import com.assetboard.domain.Dates
 import com.assetboard.ui.LocalContainer
@@ -89,6 +90,8 @@ fun AccountScreen(onBack: () -> Unit) {
     var historyOpen by remember { mutableStateOf(false) }
     var pickedRevision by remember { mutableStateOf<RemoteMeta?>(null) }
     val interval by container.settings.syncIntervalMinutes.collectAsStateWithLifecycle()
+    val networkOn by container.settings.networkEnabled.collectAsStateWithLifecycle()
+    val pending by container.settings.pendingLedgerSync.collectAsStateWithLifecycle()
     val screenScope = rememberCoroutineScope()
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.assetboard.AssetBoardApp
     var otherProfiles by remember(state) {
@@ -163,11 +166,7 @@ fun AccountScreen(onBack: () -> Unit) {
                     RowDivider(startIndent = 64.dp)
                     ListRow(
                         title = "立即同步",
-                        subtitle = when {
-                            state.busy -> "同步中…"
-                            state.lastSyncAt != null -> "上次同步 ${Dates.relative(state.lastSyncAt!!)} ${Dates.time(state.lastSyncAt!!)} · 云端版本 ${state.revision}"
-                            else -> "还没有同步过"
-                        },
+                        subtitle = syncStatus(state, networkOn, interval, pending),
                         leading = { IconTile(Icons.Outlined.Sync, cs.primary) },
                         onClick = { container.appScope.launch { account.syncNow(fromUser = true) } },
                     )
@@ -268,7 +267,8 @@ fun AccountScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                Note("账号由服务器管理员创建，没有注册。登录后可以在本页修改密码；忘记密码时，只能请服务器管理员在服务器上重置。不登录时一切照旧，数据只在本机。")
+                Note("登录会立即同步一次。资产、待办、日记、笔记、周复盘、打卡、健康与饮食、倒数日，以及已配置的 AI 密钥，会随账号同步到这台服务器。")
+                Note("账号由服务器管理员创建。登录后可在本页修改密码，忘记密码请联系管理员。")
                 if (!state.username.isNullOrBlank()) {
                     Note("上次登录：${state.username}")
                 }
@@ -347,7 +347,7 @@ fun AccountScreen(onBack: () -> Unit) {
             title = { Text("自动同步") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("登录后按这个间隔自动同步；回到应用时也会尝试一次。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text("开启自动同步后，编辑完成、回到应用或网络恢复时会尝试同步，也会定时检查。仅手动模式下，这些操作只保存在本机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     for (minutes in listOf(0, 5, 15, 30, 60)) {
                         TextButton(
                             onClick = {
@@ -417,9 +417,24 @@ fun AccountScreen(onBack: () -> Unit) {
 }
 
 private fun intervalText(minutes: Int): String = when (minutes) {
-    0 -> "关闭自动同步"
+    0 -> "仅手动同步"
     5 -> "每 5 分钟（仅应用打开时）"
     else -> "每 $minutes 分钟（含后台）"
+}
+
+internal fun syncStatus(state: AccountState, networkOn: Boolean, interval: Int, pending: Boolean): String {
+    val mode = when {
+        !networkOn -> "联网已关闭"
+        interval == 0 -> "仅手动同步"
+        else -> "自动同步"
+    }
+    val detail = when {
+        state.busy -> "正在同步…"
+        pending -> "本机有更改待同步"
+        state.lastSyncAt != null -> "上次成功 ${Dates.relative(state.lastSyncAt)} ${Dates.time(state.lastSyncAt)}"
+        else -> "尚未完成首次同步"
+    }
+    return "$mode · $detail"
 }
 
 private fun sizeText(bytes: Long): String = when {

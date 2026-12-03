@@ -210,6 +210,7 @@ class BackupManager(
     private val weeks: WeekRepository = WeekRepository(db, gate, editors, clock),
     /** Names this profile's backup files apart from the first install's and other accounts'. */
     private val profileId: String = Profile.LOCAL_ID,
+    private val onLocalReplace: () -> Unit = {},
 ) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 
@@ -884,7 +885,7 @@ class BackupManager(
                     overwrite(file)
                     db.metaDao().put(AppMeta(PENDING_REPLACE, pending))
                     if (failInsideRestoreTransaction) throw IllegalStateException("模拟写入失败")
-                    gate.bumpEpochInTransaction()
+                    gate.bumpEpochInTransaction(replacingLedger = true)
                 }
                 gate.epochCommitted(epoch)
                 committed = true
@@ -907,7 +908,10 @@ class BackupManager(
         } finally {
             gate.unfreeze()
             // Screens bound to the old epoch could not save anything; they are rebuilt either way.
-            if (committed) onRestored()
+            if (committed) {
+                onLocalReplace()
+                onRestored()
+            }
         }
     }
 

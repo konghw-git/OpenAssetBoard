@@ -254,7 +254,7 @@ fun AccountEditScreen(
     val accountTint = extra.group(vm.group?.colorIndex ?: 0)
 
     var pickGroup by rememberSaveable { mutableStateOf(false) }
-    var iconOpen by rememberSaveable { mutableStateOf(isNew) }
+    var iconOpen by rememberSaveable { mutableStateOf(false) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
     var pickLock by rememberSaveable { mutableStateOf(false) }
     var baselineDialog by rememberSaveable { mutableStateOf(false) }
@@ -310,6 +310,18 @@ fun AccountEditScreen(
                     Spacer(Modifier.width(12.dp))
                     OutlinedTextField(vm.name, { vm.name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.weight(1f), shape = FieldShape, colors = glassFieldColors())
                 }
+                if (isNew) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        vm.baselineInput, { vm.baselineInput = it },
+                        label = { Text(if (vm.isLiability) "期初欠款" else if (vm.kind == AccountKind.INVESTMENT) "期初市值" else "期初余额") },
+                        singleLine = true,
+                        isError = Money.parse(vm.baselineInput) == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = FieldShape, colors = glassFieldColors(),
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier
@@ -338,17 +350,6 @@ fun AccountEditScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    vm.purpose, { vm.purpose = it },
-                    label = { Text("用途") },
-                    placeholder = { Text("如：日常消费、周转资金") },
-                    supportingText = { Text("显示在名称下方的灰字") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = FieldShape,
-                    colors = glassFieldColors(),
-                )
-                Spacer(Modifier.height(4.dp))
                 SelectField(
                     label = "分组",
                     value = vm.group?.let { it.name + if (it.isLiability) "（负债）" else "" } ?: "请选择",
@@ -386,17 +387,6 @@ fun AccountEditScreen(
                         modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
                     )
                     DateField("期初时间", vm.baselineAt, { vm.baselineAt = it })
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        vm.baselineInput, { vm.baselineInput = it },
-                        label = { Text(if (vm.isLiability) "期初欠款" else if (vm.kind == AccountKind.INVESTMENT) "期初市值" else "期初余额") },
-                        singleLine = true,
-                        isError = Money.parse(vm.baselineInput) == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = FieldShape,
-                        colors = glassFieldColors(),
-                    )
                     if (vm.kind == AccountKind.INVESTMENT) {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
@@ -431,13 +421,14 @@ fun AccountEditScreen(
             SectionCard {
                 ListRow(
                     title = "更多信息",
-                    subtitle = "机构、卡号后四位" + if (vm.kind == AccountKind.INVESTMENT) "、代码、锁定日期" else "",
+                    subtitle = "用途、机构、卡号后四位" + if (vm.kind == AccountKind.INVESTMENT) "、代码、锁定日期" else "",
                     onClick = { moreOpen = !moreOpen },
                     chevron = false,
                     trailing = { Icon(if (moreOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = cs.onSurfaceVariant) },
                 )
                 AnimatedVisibility(moreOpen) {
                     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(vm.purpose, { vm.purpose = it }, label = { Text("用途") }, placeholder = { Text("如：日常消费、周转资金") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
                         OutlinedTextField(vm.institution, { vm.institution = it }, label = { Text("机构") }, placeholder = { Text("如：中国农业银行、支付宝") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
                         OutlinedTextField(
                             vm.cardTail, { t -> vm.cardTail = t.filter { it.isDigit() }.take(4) },

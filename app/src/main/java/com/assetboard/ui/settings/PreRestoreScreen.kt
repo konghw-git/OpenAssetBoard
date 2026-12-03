@@ -66,6 +66,7 @@ class PreRestoreViewModel(container: AppContainer) : RestoreViewModel(container)
 fun RestoreConfirm(vm: RestoreViewModel) {
     val pending by vm.pending.collectAsStateWithLifecycle()
     val (_, p) = pending ?: return
+    val account by LocalContainer.current.account.state.collectAsStateWithLifecycle()
     val text = if (p.formatVersion == 1) {
         "此备份来自旧版本，不含待办、日记和笔记。恢复后将清空当前 ${p.currentTodos} 条待办、${p.currentDiaries} 篇日记、${p.currentNotes} 篇笔记、${p.currentWeeks} 篇周复盘。\n\n恢复前会自动另存一份当前数据，可以在「恢复前副本」里一键还原。"
     } else {
@@ -85,7 +86,7 @@ fun RestoreConfirm(vm: RestoreViewModel) {
     }
     ConfirmDialog(
         title = "用这份备份覆盖全部数据？",
-        text = text,
+        text = if (account.signedIn) text + "\n\n下次同步会把这次恢复应用到云端和其他设备。备份中缺少的旧记录也会随之删除。" else text,
         confirmLabel = "覆盖恢复",
         destructive = true,
         onConfirm = vm::confirm,

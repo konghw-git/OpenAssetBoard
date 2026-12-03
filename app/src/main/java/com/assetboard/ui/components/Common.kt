@@ -2,6 +2,7 @@ package com.assetboard.ui.components
 
 import com.assetboard.domain.AppClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,10 +75,17 @@ fun SectionCard(
 ) {
     val shape = MaterialTheme.shapes.large
     val click = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
-    // Glass on a page with colour behind it, like the cards in the todo and notes tabs.
+    // Reading surfaces use a single quiet edge. Reserve the reflective rim for floating controls.
     if (LocalAmbient.current != null) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            Column(modifier.fillMaxWidth().glass(shape, glass).clip(shape).then(click).padding(contentPadding), content = content)
+        val cs = MaterialTheme.colorScheme
+        val surface = glass.fill.compositeOver(cs.surface.copy(alpha = 0.76f))
+        CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
+            Column(
+                modifier.fillMaxWidth().clip(shape).background(surface)
+                    .border(1.dp, cs.outlineVariant.copy(alpha = 0.62f), shape)
+                    .then(click).padding(contentPadding),
+                content = content,
+            )
         }
         return
     }
@@ -93,7 +104,7 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: @Compo
         modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
         trailing?.invoke()
     }
 }
@@ -192,7 +203,7 @@ fun ListRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = 46.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -200,7 +211,7 @@ fun ListRow(
             leading()
             Spacer(Modifier.width(12.dp))
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis)
