@@ -70,11 +70,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as AssetBoardApp).container.account.onForeground()
+        val app = application as AssetBoardApp
+        app.inForeground = true
+        app.container.account.onForeground()
     }
 
     override fun onStop() {
-        (application as AssetBoardApp).container.account.onBackground()
+        val app = application as AssetBoardApp
+        app.inForeground = false
+        app.container.onAppBackground()
         super.onStop()
     }
 

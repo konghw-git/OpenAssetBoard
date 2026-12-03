@@ -77,16 +77,20 @@ class AppContainer(
 ) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db = AppDatabase.build(context, dbName)
-    val settings = SettingsStore(context)
+    val settings = SettingsStore(context, profile.id)
     val gate = WriteGate(db, crashOnMissingEpoch = BuildConfig.DEBUG)
+    @Volatile var enableRealTimeAutoBackup: Boolean = false
 
     init {
         // A database opened for a profile has no epoch of its own yet. Give it one no other
         // profile on this device has used, before any alarm or widget token is minted from it.
         gate.ensureEpochAtLeast(profiles.nextProfileEpoch())
-        // Every committed edit feeds the 10-second upload debounce; signing in is optional, so
-        // the account manager simply ignores it when there is no session.
-        gate.onCommitted = { account.noteLocalChange() }
+        // Every committed edit feeds the upload debounce and fixed-folder auto-backup.
+        gate.onCommitted = {
+            account.noteLocalChange()
+            if (enableRealTimeAutoBackup) backup.noteLocalChange(appScope)
+        }
+        settings.onAiConfigChanged = { account.noteAiConfigChanged() }
     }
 
     private val refreshWidget: () -> Unit = { WidgetRefresh.request(context, appScope, ::NetWorthWidget) }
@@ -172,7 +176,14 @@ class AppContainer(
         }
     }
 
+    /** Flushes pending local auto-backup and cloud sync as soon as the app goes to background. */
+    fun onAppBackground() {
+        if (enableRealTimeAutoBackup) backup.flushAutoBackup(appScope)
+        account.onBackground()
+    }
+
     fun close() {
+        account.close()
         appScope.cancel()
         runCatching { db.close() }
     }
@@ -188,6 +199,7 @@ private const val OLD_DB_CLOSE_GRACE_MS = 2_000L
 class AssetBoardApp : Application() {
     private lateinit var profiles: ProfileStore
     @Volatile private var activeContainer: AppContainer? = null
+    @Volatile internal var inForeground: Boolean = false
 
     /** The profile shown right now; widget receivers and reminders read it every time. */
     val container: AppContainer get() = activeContainer ?: error("AppContainer is not ready")
@@ -206,7 +218,9 @@ class AssetBoardApp : Application() {
         // Before anything opens Room: moves the pre-account database to the first profile's name.
         profiles = ProfileStore(this)
         val active = profiles.active()
-        activeContainer = AppContainer(this, active, active.dbFile, profiles, ::switchProfile)
+        activeContainer = AppContainer(this, active, active.dbFile, profiles, ::switchProfile).apply {
+            enableRealTimeAutoBackup = true
+        }
         WidgetDay.schedule(this)
         container.appScope.launch { runCatching { CrashLog.recordExitReasons(this@AssetBoardApp, container.settings) } }
         val work = WorkManager.getInstance(this)
@@ -247,7 +261,9 @@ class AssetBoardApp : Application() {
         withContext(NonCancellable) {
             profiles.setActive(target.id)
             val next = try {
-                AppContainer(this@AssetBoardApp, target, target.dbFile, profiles, ::switchProfile)
+                AppContainer(this@AssetBoardApp, target, target.dbFile, profiles, ::switchProfile).apply {
+                    enableRealTimeAutoBackup = true
+                }
             } catch (e: Exception) {
                 profiles.setActive(old.profile.id)
                 old.gate.unfreeze()
@@ -259,6 +275,8 @@ class AssetBoardApp : Application() {
                 delay(OLD_DB_CLOSE_GRACE_MS)
                 old.close()
             }
+            next.account.onAppStart()
+            if (inForeground) next.account.onForeground()
             next.appScope.launch {
                 runCatching { next.reminders.onAppStart() }
                 runCatching { WidgetRefresh.all(this@AssetBoardApp) }

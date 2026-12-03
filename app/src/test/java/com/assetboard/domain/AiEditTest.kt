@@ -194,4 +194,29 @@ class AiEditTest {
         // And a format may still split one paragraph into two.
         assertTrue(AiEdit.valid(AiAction.FORMAT, "一句两句。", "一句。\n\n两句。"))
     }
+
+    @Test fun chineseListMarkersAndFormattedThousandsDoNotRejectValidAiEdits() {
+        assertTrue(AiEdit.valid(AiAction.FORMAT, "1、买菜\n1、做饭", "1. 买菜\n2. 做饭"))
+        assertTrue(AiEdit.valid(AiAction.FORMAT, "（1）买菜\n（3）做饭", "1. 买菜\n2. 做饭"))
+        assertTrue(AiEdit.valid(AiAction.POLISH, "本月攒了 10000 元", "本月攒下了 10,000 元。"))
+        assertEquals("https://api.deepseek.com/v1", com.assetboard.data.ai.AiService.normalizeBaseUrl("https://api.deepseek.com/"))
+        assertEquals(
+            "https://api.openai.com/v1",
+            com.assetboard.data.ai.AiService.normalizeBaseUrl("https://api.openai.com/v1/chat/completions"),
+        )
+    }
+
+    @Test fun weekUserPromptIncludesStatsCompletedTodosAndDraft() {
+        val p = AiEdit.weekUser(
+            weekLabel = "2026年第43周",
+            statsLines = listOf("写日记 5/7 天"),
+            diarySummaries = listOf("【2026-10-20】今天跑了五公里"),
+            completedTitles = listOf("提交周报"),
+            existing = "初稿内容",
+        )
+        assertTrue(p.contains("2026年第43周"))
+        assertTrue(p.contains("写日记 5/7 天"))
+        assertTrue(p.contains("提交周报"))
+        assertTrue(p.contains("初稿内容"))
+    }
 }

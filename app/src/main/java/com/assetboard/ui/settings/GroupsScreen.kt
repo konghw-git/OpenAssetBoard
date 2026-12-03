@@ -71,6 +71,9 @@ class GroupsViewModel(private val container: AppContainer) : ActionViewModel(con
         if (id == null) repo.createGroup(name, liability, color) else repo.updateGroup(id, name, liability, color)
     }
     fun delete(id: String, onDone: () -> Unit) = action(onDone) { repo.deleteGroup(id) }
+    fun deleteWithAccounts(id: String, moveToGroupId: String?, onDone: () -> Unit) = action(onDone) {
+        repo.deleteGroupWithAccounts(id, moveToGroupId)
+    }
     fun move(id: String, delta: Int) = action { repo.moveGroup(id, delta) }
 }
 
@@ -126,14 +129,57 @@ fun GroupsScreen(onBack: () -> Unit) {
     }
 
     val target = groups.firstOrNull { it.id == editing }
+    var confirmDeleteGroup by rememberSaveable { mutableStateOf<String?>(null) }
     if (creating || target != null) {
         GroupDialog(
             group = target,
             accountCount = target?.let { counts[it.id] } ?: 0,
             nextColor = groups.size,
             onSave = { name, liab, color -> vm.save(target?.id, name, liab, color) { creating = false; editing = null } },
-            onDelete = target?.let { g -> { vm.delete(g.id) { editing = null } } },
+            onDelete = target?.let { g ->
+                {
+                    if ((counts[g.id] ?: 0) == 0) vm.delete(g.id) { editing = null }
+                    else { editing = null; confirmDeleteGroup = g.id }
+                }
+            },
             onDismiss = { creating = false; editing = null },
+        )
+    }
+    val deletingGroup = groups.firstOrNull { it.id == confirmDeleteGroup }
+    if (deletingGroup != null) {
+        val candidates = groups.filter { it.id != deletingGroup.id && it.isLiability == deletingGroup.isLiability }
+        val count = counts[deletingGroup.id] ?: 0
+        AlertDialog(
+            onDismissRequest = { confirmDeleteGroup = null },
+            title = { Text("删除分组「${deletingGroup.name}」？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("该分组下还有 $count 个账户，请选择处理方式：")
+                    candidates.forEach { dest ->
+                        TextButton(
+                            onClick = {
+                                val gid = deletingGroup.id
+                                confirmDeleteGroup = null
+                                vm.deleteWithAccounts(gid, dest.id) {}
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("将账户移至「${dest.name}」并删除此分组", modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            val gid = deletingGroup.id
+                            confirmDeleteGroup = null
+                            vm.deleteWithAccounts(gid, null) {}
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("连同组内 $count 个账户一起彻底删除", color = cs.error, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { confirmDeleteGroup = null }) { Text("取消") } },
         )
     }
 }
@@ -188,8 +234,8 @@ private fun GroupDialog(
         dismissButton = {
             Row {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete, enabled = accountCount == 0) {
-                        Text("删除", color = if (accountCount == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline)
+                    TextButton(onClick = onDelete) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 TextButton(onClick = onDismiss) { Text("取消") }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -87,14 +88,14 @@ data class GlassStyle(
 // static initialiser came out of R8 with a wide-register move the ART verifier rejects
 // (VerifyError on GlassKt.<clinit>, the app dead before its first frame); plain constants do not.
 private val LightClear = GlassStyle(
-    fill = Color(0x57FFFFFF),       // white 34%
-    sheen = Color(0x3DFFFFFF),      // white 24%
+    fill = Color(0x6BFFFFFF),       // white 42%
+    sheen = Color(0x42FFFFFF),      // white 26%
     rimLight = Color(0xFFFFFFFF),
     rimShade = Color(0xC7FFFFFF),   // white 78%
     glow = Color(0xF2FFFFFF),       // white 95%
-    edge = Color(0x0A1E3A33),       // ink 4%
+    edge = Color(0x0D1E3A33),       // ink 5%
     shadow = Color(0x121E3A33),     // ink 7%
-    floatFill = Color(0x85FFFFFF),  // white 52%
+    floatFill = Color(0x8FFFFFFF),  // white 56%
     blur = 0.dp,
 )
 
@@ -154,26 +155,59 @@ fun Modifier.glass(shape: Shape, style: GlassStyle, tint: Color = Color.Unspecif
     val blur = ambient != null && style.blur > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val layer = if (blur) rememberGraphicsLayer() else null
     var at by remember { mutableStateOf(Offset.Unspecified) }
-    (if (blur) onGloballyPositioned { at = it.positionInRoot() } else Modifier).drawBehind {
+    (if (blur) onGloballyPositioned { at = it.positionInRoot() } else Modifier).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val path = Path().apply { addOutline(outline) }
-        if (elevation > 0.dp) softShadow(path, style.shadow, elevation)
-        if (layer != null && ambient != null && at.isSpecified) {
-            clipPath(path) {
-                val r = style.blur.toPx()
-                layer.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-                layer.record(size.toIntSize()) {
-                    translate(ambient.origin.x - at.x, ambient.origin.y - at.y) { drawAmbient(ambient, ambient.size.width, ambient.size.height) }
+        val shadowPaint = if (elevation > 0.dp) {
+            Paint().asFrameworkPaint().apply {
+                isAntiAlias = true
+                color = android.graphics.Color.WHITE
+                setShadowLayer(elevation.toPx() * 1.4f, 0f, elevation.toPx() * 0.45f, style.shadow.toArgb())
+            }
+        } else null
+        val sheenBrush = Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.5f)
+        val rimBrush = Brush.linearGradient(
+            0f to style.rimLight,
+            0.4f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.6f),
+            0.75f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.75f),
+            1f to style.rimShade,
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
+        val glowBrush = Brush.verticalGradient(listOf(style.glow, Color.Transparent), startY = 0f, endY = minOf(size.height * 0.45f, 24.dp.toPx()))
+        val edgeStroke = Stroke(1.6.dp.toPx())
+        val rimStroke = Stroke(1.1.dp.toPx())
+        val glowStroke = Stroke(2.6.dp.toPx())
+        onDrawBehind {
+            if (shadowPaint != null) {
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.clipPath(path, ClipOp.Difference)
+                    canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
+                    canvas.restore()
                 }
-                drawLayer(layer)
+            }
+            if (layer != null && ambient != null && at.isSpecified) {
+                clipPath(path) {
+                    val r = style.blur.toPx()
+                    layer.renderEffect = BlurEffect(r, r, TileMode.Clamp)
+                    layer.record(size.toIntSize()) {
+                        translate(ambient.origin.x - at.x, ambient.origin.y - at.y) { drawAmbient(ambient, ambient.size.width, ambient.size.height) }
+                    }
+                    drawLayer(layer)
+                }
+            }
+            drawPath(path, style.fill)
+            if (tint != Color.Unspecified) drawPath(path, tint)
+            clipPath(path) {
+                drawRect(sheenBrush)
+            }
+            drawPath(path, style.edge, style = edgeStroke)
+            drawPath(path, rimBrush, style = rimStroke)
+            clipPath(path) {
+                drawPath(path, glowBrush, style = glowStroke)
             }
         }
-        drawPath(path, style.fill)
-        if (tint != Color.Unspecified) drawPath(path, tint)
-        clipPath(path) {
-            drawRect(Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.5f))
-        }
-        rim(path, style)
     }
 }
 
@@ -319,24 +353,44 @@ fun Modifier.frosted(backdrop: Backdrop?, shape: Shape, style: GlassStyle, blur:
     val blurred = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
     val canBlur = backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {
+    onGloballyPositioned { origin = it.positionInRoot() }.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val path = Path().apply { addOutline(outline) }
-        if (elevation > 0.dp) softShadow(path, style.shadow, elevation)
-        clipPath(path) {
-            if (canBlur) {
-                val r = blur.toPx()
-                blurred.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-                blurred.record(size.toIntSize()) {
-                    translate(backdrop!!.origin.x - origin.x, backdrop.origin.y - origin.y) { drawLayer(backdrop.layer) }
-                }
-                drawLayer(blurred)
-                drawRect(style.floatFill)
-            } else {
-                drawRect(style.floatFill.copy(alpha = (style.floatFill.alpha + 0.3f).coerceAtMost(0.97f)))
+        val shadowPaint = if (elevation > 0.dp) {
+            Paint().asFrameworkPaint().apply {
+                isAntiAlias = true
+                color = android.graphics.Color.WHITE
+                setShadowLayer(elevation.toPx() * 1.4f, 0f, elevation.toPx() * 0.45f, style.shadow.toArgb())
             }
-            drawRect(Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.6f))
+        } else null
+        val sheenBrush = Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.6f)
+        val blurEffect = if (canBlur) {
+            val r = blur.toPx()
+            BlurEffect(r, r, TileMode.Clamp)
+        } else null
+        onDrawBehind {
+            if (shadowPaint != null) {
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.clipPath(path, ClipOp.Difference)
+                    canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
+                    canvas.restore()
+                }
+            }
+            clipPath(path) {
+                if (canBlur && blurEffect != null) {
+                    blurred.renderEffect = blurEffect
+                    blurred.record(size.toIntSize()) {
+                        translate(backdrop!!.origin.x - origin.x, backdrop.origin.y - origin.y) { drawLayer(backdrop.layer) }
+                    }
+                    drawLayer(blurred)
+                    drawRect(style.floatFill)
+                } else {
+                    drawRect(style.floatFill.copy(alpha = (style.floatFill.alpha + 0.3f).coerceAtMost(0.97f)))
+                }
+                drawRect(sheenBrush)
+            }
+            rim(path, style)
         }
-        rim(path, style)
     }
 }

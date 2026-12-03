@@ -324,4 +324,57 @@ class RepositoryTest {
         repo.saveFlow(expense(cash, 10_00, 700))
         assertEquals(790_00L, repo.loadOnce().currentBalance(cash))
     }
+
+    @Test fun cascadeDeletePreservesCounterpartBalancesAndSupportsFullUndo() = runBlocking(gate.bound()) {
+        val g = group()
+        val cash = repo.createAccount(AccountDraft(g, "招商银行"), 0, 10_000_00, null)
+        val fund = repo.createAccount(AccountDraft(g, "沪深300", kind = AccountKind.INVESTMENT), 0, 0, 0)
+        // Buy with fee on TO, buy with fee on FROM, sell with fee on FROM, plus an expense bill on cash.
+        repo.saveFlow(MoneyFlow(newId(), FlowKind.BUY, cash, fund, 2_000_00, fee = 20_00, feeOn = FeeOn.TO, at = 10, createdAt = 10))
+        repo.saveFlow(MoneyFlow(newId(), FlowKind.TRANSFER, cash, fund, 1_000_00, fee = 10_00, feeOn = FeeOn.FROM, at = 20, createdAt = 20))
+        repo.saveFlow(MoneyFlow(newId(), FlowKind.SELL, fund, cash, 500_00, fee = 5_00, feeOn = FeeOn.FROM, at = 30, createdAt = 30))
+        repo.saveFlow(expense(cash, 88_00, 40))
+        val snapBoth = repo.createSnapshot(50, listOf(StocktakeEntry(cash, 7_412_00), StocktakeEntry(fund, 2_600_00)))
+        repo.saveFlow(MoneyFlow(newId(), FlowKind.BUY, cash, fund, 300_00, fee = 3_00, feeOn = FeeOn.TO, at = 60, createdAt = 60))
+
+        val before = repo.loadOnce()
+        val fundBalanceBefore = before.currentBalance(fund)
+        val fundInvestedBefore = before.netInvested(before.accountById.getValue(fund))
+
+        now = 2_000_000L
+        val deleted = repo.deleteAccountCascade(cash)
+
+        val after = repo.loadOnce()
+        assertEquals(listOf(fund), after.accounts.map { it.id })
+        assertEquals(fundBalanceBefore, after.currentBalance(fund))
+        assertEquals(fundInvestedBefore, after.netInvested(after.accountById.getValue(fund)))
+        assertEquals(listOf(snapBoth), after.snapshots.map { it.id })
+
+        // Export & restore validates all foreign-key and ledger invariants on the post-delete state.
+        val bm = backupManager()
+        val exported = bm.exportJson()
+        val checkFile = File(context.cacheDir, "cascade-check.json").apply { writeText(exported) }
+        assertEquals(1, bm.inspect(Uri.fromFile(checkFile)).accounts)
+
+        // Full undo brings back the deleted account, its valuations, stocktake items and original flows.
+        now = 3_000_000L
+        repo.restoreAccount(deleted)
+        val restored = repo.loadOnce()
+        assertEquals(2, restored.accounts.size)
+        assertEquals(before.currentBalance(cash), restored.currentBalance(cash))
+        assertEquals(fundBalanceBefore, restored.currentBalance(fund))
+        assertEquals(fundInvestedBefore, restored.netInvested(restored.accountById.getValue(fund)))
+    }
+
+    @Test fun groupWithAccountsCanMoveOrCascadeDelete() = runBlocking(gate.bound()) {
+        val g1 = repo.createGroup("银行卡", false, 0)
+        val g2 = repo.createGroup("零钱", false, 1)
+        val a = repo.createAccount(AccountDraft(g1, "建行"), 0, 500_00, null)
+        repo.deleteGroupWithAccounts(g1, moveToGroupId = g2)
+        assertEquals(g2, repo.loadOnce().accountById.getValue(a).groupId)
+
+        repo.deleteGroupWithAccounts(g2, moveToGroupId = null)
+        assertTrue(repo.loadOnce().accounts.isEmpty())
+        assertTrue(repo.loadOnce().groups.isEmpty())
+    }
 }

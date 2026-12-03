@@ -44,9 +44,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Spellcheck
+import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +102,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.data.DiaryEntry
 import com.assetboard.data.WeekSession
 import com.assetboard.data.Weeks
+import com.assetboard.domain.AiAction
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Habit
 import com.assetboard.domain.Money
@@ -106,10 +111,12 @@ import com.assetboard.domain.WeekStats
 import com.assetboard.domain.health.Health
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
+import com.assetboard.ui.notes.AiStreamPreview
 import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.iconVector
@@ -143,6 +150,12 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
     val error by vm.error.collectAsStateWithLifecycle()
     val status = session?.status?.collectAsStateWithLifecycle()?.value
     val text = session?.text?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val aiBusy by vm.aiBusy.collectAsStateWithLifecycle()
+    val aiPreview by vm.aiPreview.collectAsStateWithLifecycle()
+    val aiStatus by vm.aiStatus.collectAsStateWithLifecycle()
+    val canUndoAi by vm.canUndoAi.collectAsStateWithLifecycle()
+    var pendingAiSetup by remember { mutableStateOf<AiAction?>(null) }
+    LaunchedEffect(vm) { vm.needAiSetup.collect { pendingAiSetup = it } }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -208,6 +221,11 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
                         DoneButton(done)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HeaderAction(
+                                Icons.Outlined.AutoAwesome,
+                                if (text.isBlank()) "AI生成复盘" else "AI更新复盘",
+                                { vm.runAi(AiAction.GENERATE) },
+                            )
                             // The review sits at the bottom, under the week it looks back on: this goes straight there.
                             HeaderAction(Icons.Outlined.EditNote, "写复盘", {
                                 scope.launch {
@@ -263,6 +281,46 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
                 }
             }
             Section("复盘") {
+                AiStreamPreview(aiBusy != null, aiPreview, aiStatus, vm::cancelAi)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { vm.runAi(AiAction.GENERATE) },
+                        enabled = aiBusy == null && status == WeekSession.Status.READY,
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (text.isBlank()) "AI 生成复盘" else "AI 更新复盘")
+                    }
+                    if (text.isNotBlank()) {
+                        TextButton(
+                            onClick = { vm.runAi(AiAction.POLISH) },
+                            enabled = aiBusy == null && status == WeekSession.Status.READY,
+                        ) {
+                            Icon(Icons.Outlined.Spellcheck, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("润色")
+                        }
+                        TextButton(
+                            onClick = { vm.runAi(AiAction.FORMAT) },
+                            enabled = aiBusy == null && status == WeekSession.Status.READY,
+                        ) {
+                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("排版")
+                        }
+                    }
+                    if (canUndoAi && aiBusy == null) {
+                        TextButton(onClick = vm::undoAi) {
+                            Icon(Icons.Outlined.Undo, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("撤销")
+                        }
+                    }
+                }
                 session?.let { s -> ReviewEditor(s, focus, onInput = vm::onInput, onFocus = { editing = it }) }
             }
         }
@@ -282,6 +340,14 @@ fun WeekScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenNote:
         ConfirmDialog(
             "删除这篇复盘？", "复盘会进回收站，30 天内可以恢复。", "删除", destructive = true,
             onConfirm = { askDelete = false; vm.delete() }, onDismiss = { askDelete = false },
+        )
+    }
+    pendingAiSetup?.let { pendingKind ->
+        AiConfigSheet(
+            onDismiss = { pendingAiSetup = null },
+            onSaved = {
+                if (container.settings.aiApiKey.value.isNotBlank()) vm.runAi(pendingKind)
+            },
         )
     }
     unsavedLeave?.let {

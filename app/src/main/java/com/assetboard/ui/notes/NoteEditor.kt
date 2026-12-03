@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CloudDone
@@ -240,9 +241,10 @@ fun NoteFormatBar(
     BoxWithConstraints(modifier.fillMaxWidth().testTag("note-format-bar")
         .glass(RoundedCornerShape(16.dp), glass, elevation = 12.dp)) {
         val wide = maxWidth >= 680.dp
-        val columns = if (wide) (if (onOutline != null) 19 else 18) else (if (onOutline != null) 8 else 7)
+        val columns = if (wide) (if (onOutline != null) 20 else 19) else (if (onOutline != null) 8 else 7)
         val buttonSize = ((maxWidth - 12.dp) / columns).coerceAtMost(48.dp)
         val secondary: @Composable () -> Unit = {
+            AiButton(Icons.Outlined.AutoAwesome, "AI提炼", "AI提炼：提炼核心要点与可执行待办清单", AiAction.SUMMARIZE, aiBusy, buttonSize) { onAi(AiAction.SUMMARIZE) }
             FormatButton(Icons.Outlined.Redo, "重做", "重做被撤销的一步", false, enabled = state.canRedo, size = buttonSize) { state.redo() }
             HeadingButton("H1", "一级标题", "一级标题", line.kind == Kind.HEADING && line.level == 1, buttonSize) { state.format(Format.H1) }
             HeadingButton("H3", "三级标题", "三级标题", line.kind == Kind.HEADING && line.level == 3, buttonSize) { state.format(Format.H3) }
@@ -420,6 +422,7 @@ fun NoteOutlineSheet(
     onJump: (Int) -> Unit,
     onDismiss: () -> Unit,
     onOrganize: (() -> Unit)? = null,
+    onSummarize: (() -> Unit)? = null,
     aiBusy: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -446,11 +449,16 @@ fun NoteOutlineSheet(
                     Icon(Icons.Outlined.Toc, null, tint = cs.primary, modifier = Modifier.size(22.dp))
                 }
             }
-            if (onOrganize != null) {
+            if (onOrganize != null || onSummarize != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("整理标题后，点小标题即可跳转正文。", style = MaterialTheme.typography.bodySmall,
+                    Text("整理结构或一键提炼核心要点与待办。", style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onOrganize, enabled = doc.text.isNotBlank() && !aiBusy) { Text("AI整理大纲") }
+                    if (onSummarize != null) {
+                        TextButton(onClick = onSummarize, enabled = doc.text.isNotBlank() && !aiBusy) { Text("AI提炼要点") }
+                    }
+                    if (onOrganize != null) {
+                        TextButton(onClick = onOrganize, enabled = doc.text.isNotBlank() && !aiBusy) { Text("AI整理大纲") }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))

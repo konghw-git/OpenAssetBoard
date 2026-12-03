@@ -13,7 +13,13 @@ import com.assetboard.data.WeekSession
 import com.assetboard.data.WeeklyDraft
 import com.assetboard.data.WeeklyReview
 import com.assetboard.data.Weeks
+import com.assetboard.data.ai.AiException
+import com.assetboard.domain.AiAction
+import com.assetboard.domain.AiEdit
+import com.assetboard.domain.DocKind
+import com.assetboard.domain.Money
 import com.assetboard.domain.WeekStats
+import com.assetboard.domain.health.Health
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +60,15 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
     val session: StateFlow<WeekSession?> = _session.asStateFlow()
     val stats = MutableStateFlow<WeekStats?>(null)
     val messages = MutableSharedFlow<WeekMessage>(extraBufferCapacity = 4)
+    val aiBusy = MutableStateFlow<AiAction?>(null)
+    val aiPreview = MutableStateFlow("")
+    val aiStatus = MutableStateFlow("正在汇总本周记录…")
+    val needAiSetup = MutableSharedFlow<AiAction>(extraBufferCapacity = 1)
+    val canUndoAi = MutableStateFlow(false)
+    private var aiUndoSnapshot: Pair<WeekSession, String>? = null
+    private var aiJob: Job? = null
+
+    fun cancelAi() { aiJob?.cancel() }
     /** Where the page goes once nothing can be lost on the way. */
     sealed interface Leave {
         data object Back : Leave
@@ -145,7 +160,124 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
     }
 
     fun onInput(text: String) {
+        aiUndoSnapshot = null
+        canUndoAi.value = false
         _session.value?.onInput(text)
+    }
+
+    fun undoAi() {
+        val (s, before) = aiUndoSnapshot ?: return
+        if (_session.value !== s) return
+        aiUndoSnapshot = null
+        canUndoAi.value = false
+        s.onInput(before)
+        saveScope.launch { s.saveNow() }
+        messages.tryEmit(WeekMessage("已撤销 AI 修改"))
+    }
+
+    fun runAi(kind: AiAction) {
+        val s = _session.value ?: return
+        if (s.status.value != WeekSession.Status.READY || aiBusy.value != null) return
+        val before = s.text.value
+        if (kind != AiAction.GENERATE && before.isBlank()) {
+            messages.tryEmit(WeekMessage("先写点内容或点「AI 生成复盘」"))
+            return
+        }
+        aiPreview.value = ""
+        aiBusy.value = kind
+        aiStatus.value = if (kind == AiAction.GENERATE) "正在汇总本周日记与数据…" else "正在润色整理…"
+        aiJob = launchBound {
+            try {
+                suspend fun preview(partial: String) {
+                    if (_session.value === s && s.text.value == before) aiPreview.value = partial
+                    else aiPreview.value = ""
+                }
+                val out = if (kind == AiAction.GENERATE) {
+                    val prompt = buildWeekPrompt(s.weekStart, before)
+                    aiStatus.value = if (before.isBlank()) "正在撰写本周复盘…" else "正在结合本周数据更新复盘…"
+                    AiEdit.unwrap(
+                        container.ai.stream(AiEdit.WEEK_SYSTEM, prompt) { preview(AiEdit.unwrap(it)) },
+                    ).trim()
+                } else {
+                    AiEdit.editText(
+                        complete = { sys, usr ->
+                            preview("")
+                            container.ai.stream(sys, usr) { preview(AiEdit.stripFrame(AiEdit.unwrap(it))) }
+                        },
+                        kind = kind,
+                        doc = DocKind.WEEK,
+                        text = before,
+                        range = 0 until before.length,
+                    )
+                }
+                if (_session.value !== s || s.text.value != before) {
+                    messages.tryEmit(WeekMessage("复盘内容已改动，AI 结果未覆盖"))
+                    return@launchBound
+                }
+                if (out.isBlank() || out == before) {
+                    messages.tryEmit(WeekMessage("内容没有需要调整的地方"))
+                    return@launchBound
+                }
+                aiUndoSnapshot = s to before
+                canUndoAi.value = true
+                s.onInput(out)
+                saveScope.launch { s.saveNow() }
+                messages.tryEmit(
+                    WeekMessage(
+                        when (kind) {
+                            AiAction.GENERATE -> if (before.isBlank()) "已生成本周复盘" else "已更新本周复盘"
+                            AiAction.POLISH -> "已润色本周复盘"
+                            else -> "已排版本周复盘"
+                        },
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                if (e.missingKey) needAiSetup.tryEmit(kind)
+                else messages.tryEmit(WeekMessage("AI 处理失败：${e.message ?: "未知错误"}"))
+            } catch (e: Exception) {
+                messages.tryEmit(WeekMessage("AI 处理失败：${e.message ?: "未知错误"}"))
+            } finally {
+                aiPreview.value = ""
+                aiBusy.value = null
+            }
+        }
+    }
+
+    private suspend fun buildWeekPrompt(weekStart: LocalDate, existing: String): String {
+        val end = weekStart.plusDays(6)
+        val st = stats.value
+        val statsLines = buildList {
+            if (st != null) {
+                if (st.diaryOf > 0) add("写日记 ${st.diaryDays}/${st.diaryOf} 天")
+                add("完成待办 ${st.todosDone} 项")
+                st.habits.entries.filter { it.value > 0 }.takeIf { it.isNotEmpty() }?.let { list ->
+                    add("习惯打卡：" + list.joinToString("、") { "${it.key.label} ${it.value}天" })
+                }
+                st.weightChangeG?.let { add("体重变化 ${Health.kgDelta(it)} kg") }
+                st.netWorthChange?.let { add("净资产变动 ${(if (it >= 0) "+" else "") + Money.short(it)}") }
+            }
+        }
+        val completedTitles = container.todos.loadOnce().todos
+            .filter { t ->
+                val doneAt = t.completedAt ?: return@filter false
+                val d = TodoViews.localDate(doneAt)
+                t.deletedAt == null && !d.isBefore(weekStart) && !d.isAfter(end)
+            }
+            .map { it.title }
+            .distinct()
+        val diaryLines = days.value
+            .filter { it.body.isNotBlank() }
+            .sortedBy { it.date }
+            .map { e -> "【${e.date}】" + e.body.trim().take(280).replace("\n\n", "\n") }
+        return AiEdit.weekUser(
+            weekLabel = "${Weeks.title(weekStart)}（${Weeks.range(weekStart)}）",
+            statsLines = statsLines,
+            diarySummaries = diaryLines,
+            completedTitles = completedTitles,
+            existing = existing,
+        )
     }
 
     fun flush() {

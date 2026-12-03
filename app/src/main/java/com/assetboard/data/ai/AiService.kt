@@ -56,7 +56,11 @@ private data class ChatMessage(val role: String, val content: String)
 private data class ChatRequest(val model: String, val messages: List<ChatMessage>, val stream: Boolean)
 
 @Serializable
-private data class ChatChoice(val delta: ChatDelta? = null, val finish_reason: String? = null)
+private data class ChatChoice(
+    val delta: ChatDelta? = null,
+    val message: ChatDelta? = null,
+    val finish_reason: String? = null,
+)
 
 @Serializable
 private data class ChatDelta(val content: String? = null)
@@ -94,9 +98,9 @@ class AiService(private val settings: SettingsStore) : AiGateway {
         system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val key = settings.aiApiKey.value.trim()
-        if (key.isEmpty()) throw AiException("未配置 API Key，请到设置里填写")
+        if (key.isEmpty()) throw AiException("未配置 API Key，请先填写", missingKey = true)
         if (!settings.networkEnabled.value) throw AiException("已关闭联网，请到设置里开启")
-        val base = settings.aiBaseUrl.value.trim().trimEnd('/').ifEmpty { SettingsStore.DEFAULT_AI_BASE_URL }
+        val base = normalizeBaseUrl(settings.aiBaseUrl.value)
         val body = json.encodeToString(
             ChatRequest.serializer(),
             ChatRequest(
@@ -134,7 +138,7 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                             throw AiException(it.message ?: "AI 服务中断了输出")
                         }
                         val choice = reply.choices.firstOrNull() ?: return
-                        choice.delta?.content?.takeIf { it.isNotEmpty() }?.let {
+                        (choice.delta?.content ?: choice.message?.content)?.takeIf { it.isNotEmpty() }?.let {
                             answer.append(it)
                             onText(answer.toString())
                         }
@@ -152,6 +156,10 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                             line.startsWith("data:") -> {
                                 if (event.isNotEmpty()) event.append('\n')
                                 event.append(line.substring(5).removePrefix(" "))
+                            }
+                            line.trimStart().startsWith("{") && event.isEmpty() -> {
+                                // Non-SSE JSON fallback from compatible gateways that ignore stream=true.
+                                event.append(line)
                             }
                         }
                     }
@@ -184,7 +192,31 @@ class AiService(private val settings: SettingsStore) : AiGateway {
             else -> detail ?: "AI 服务出错（HTTP $status）"
         })
     }
+    companion object {
+        private val BARE_V1_HOSTS = setOf(
+            "https://api.deepseek.com",
+            "https://api.openai.com",
+            "https://api.siliconflow.cn",
+            "https://api.moonshot.cn",
+        )
+
+        fun normalizeBaseUrl(raw: String): String {
+            var base = raw.trim().trimEnd('/')
+            if (base.isEmpty()) return SettingsStore.DEFAULT_AI_BASE_URL
+            if (base.endsWith("/chat/completions")) {
+                base = base.removeSuffix("/chat/completions").trimEnd('/')
+            }
+            if (base.lowercase() in BARE_V1_HOSTS) {
+                base += "/v1"
+            }
+            return base
+        }
+    }
 }
 
 /** A failure meant to be shown to the user as it is; [message] is already user-readable. */
-class AiException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class AiException(
+    message: String,
+    cause: Throwable? = null,
+    val missingKey: Boolean = false,
+) : Exception(message, cause)

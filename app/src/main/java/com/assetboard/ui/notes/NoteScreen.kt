@@ -88,6 +88,7 @@ import com.assetboard.data.SourceRef
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.Dates
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.HeaderAction
@@ -121,12 +122,14 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenWeek:
     val editorState = remember(vm) { NoteEditorState(vm::onInput) }
     val aiBusy by vm.aiBusy.collectAsStateWithLifecycle()
     val aiPreview by vm.aiPreview.collectAsStateWithLifecycle()
+    var pendingAiSetup by remember { mutableStateOf<AiAction?>(null) }
     // The AI passes act on the selection when there is one, the whole body otherwise; the result
     // lands as one undo step on the editor state.
     val runAi: (AiAction) -> Unit = { kind ->
         val v = editorState.value
         vm.aiEdit(kind, v.text, v.selection.start, v.selection.end) { editorState.apply(it) }
     }
+    LaunchedEffect(vm) { vm.needAiSetup.collect { pendingAiSetup = it } }
     var toolbarHeight by remember { mutableStateOf(56.dp) }
     val toolbarDensity = LocalDensity.current
     val scroll = rememberScrollState()
@@ -272,6 +275,20 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenWeek:
                 outline = false
                 val text = editorState.value.text
                 vm.aiEdit(AiAction.FORMAT, text, 0, text.length) { editorState.apply(it) }
+            },
+            onSummarize = {
+                outline = false
+                val text = editorState.value.text
+                vm.aiEdit(AiAction.SUMMARIZE, text, 0, text.length) { editorState.apply(it) }
+            },
+        )
+    }
+
+    pendingAiSetup?.let { pendingKind ->
+        AiConfigSheet(
+            onDismiss = { pendingAiSetup = null },
+            onSaved = {
+                if (container.settings.aiApiKey.value.isNotBlank()) runAi(pendingKind)
             },
         )
     }

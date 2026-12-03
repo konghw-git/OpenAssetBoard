@@ -56,10 +56,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.Aurora
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
@@ -89,7 +88,7 @@ fun TabHeader(
         modifier
             .fillMaxWidth()
             .then(if (statusBar) Modifier.statusBarsPadding() else Modifier)
-            .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -115,14 +114,14 @@ fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, mo
     val source = remember { MutableInteractionSource() }
     // Glass on a page with colour behind it; a plain soft card elsewhere.
     val onGlass = LocalAmbient.current != null
-    Box(modifier.size(44.dp)) {
+    Box(modifier.size(40.dp)) {
         Box(
             Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .pressScale(source, 0.88f)
                 .then(
                     if (onGlass) {
-                        Modifier.glass(CircleShape, glass, elevation = 8.dp)
+                        Modifier.glass(CircleShape, glass, elevation = 6.dp)
                     } else {
                         Modifier
                             .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.10f))
@@ -133,7 +132,7 @@ fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, mo
                 .clickable(interactionSource = source, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, description, tint = tint, modifier = Modifier.size(22.dp))
+            Icon(icon, description, tint = tint, modifier = Modifier.size(20.dp))
         }
         if (badge) {
             Box(
@@ -192,17 +191,17 @@ fun PrimaryActionButton(icon: ImageVector, text: String, onClick: () -> Unit, mo
             }
             .shine(delayMs = 700)
             .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(58.dp)
-            .padding(start = 7.dp, end = 24.dp),
+            .height(52.dp)
+            .padding(start = 6.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(extra.onHero),
+            Modifier.size(40.dp).clip(CircleShape).background(extra.onHero),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = extra.heroStart, modifier = Modifier.size(26.dp))
+            Icon(icon, null, tint = extra.heroStart, modifier = Modifier.size(23.dp))
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Text(text, color = extra.onHero, style = MaterialTheme.typography.titleMedium)
     }
 }
@@ -233,75 +232,84 @@ fun Modifier.heroSurface(shape: Shape, extra: ExtraColors, elevation: Dp = 14.dp
     }
     .shine()
 
-/** One lap of the warm fields under the net worth card; slow enough to read as light, not motion. */
-private const val AURORA_MS = 16_000
-/** One lap of the light running round the card's edge. */
-private const val RIM_MS = 7_000
-/** Where each warm field rests, as fractions of the card, and how many laps it makes per cycle, so the loop closes without a seam. */
+/** Where each warm field settles, as fractions of the card. */
 private val FieldHomes = listOf(Offset(0.12f, 0.18f), Offset(0.92f, 0.22f), Offset(0.30f, 0.98f), Offset(0.88f, 0.86f))
-private val FieldLaps = intArrayOf(1, -1, 2, -2)
 
 /**
  * The net worth card's surface: warm clear glass over the page, lit from inside by four soft
- * fields of amber, coral, persimmon and rose, each drifting on its own loop; a frosted sheen over
- * the top, a lit rim with a spark of light running round it, and one pass of light as the page
- * settles. Everything moving is read in the draw phase, so the card's content never recomposes
- * for it.
+ * fields of amber, coral, persimmon and rose that glide into place on entrance and rest cleanly
+ * with zero idle GPU wakeups; a frosted sheen over the top, a lit rim with a subtle corner arc,
+ * and one pass of light as the page settles.
  */
-fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 18.dp): Modifier = composed {
-    val clock = rememberInfiniteTransition(label = "aurora")
-    val drift = clock.animateFloat(0f, 1f, infiniteRepeatable(tween(AURORA_MS, easing = LinearEasing)), label = "drift")
-    val spark = clock.animateFloat(0f, 360f, infiniteRepeatable(tween(RIM_MS, easing = LinearEasing)), label = "spark")
+fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 16.dp): Modifier = composed {
+    val settle = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        settle.animateTo(1f, tween(900, easing = Motion.Decelerate))
+    }
     val dark = a.ink.luminance() > 0.5f
-    drawBehind {
+    drawWithCache {
         val w = size.width
         val h = size.height
-        val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-        softShadow(path, a.shadow, elevation)
-        clipPath(path) {
-            drawRect(Brush.linearGradient(a.wash, Offset.Zero, Offset(w, h)))
-            val turn = drift.value * 2f * PI.toFloat()
-            a.fields.forEachIndexed { i, c ->
-                val home = FieldHomes[i % FieldHomes.size]
-                val phase = turn * FieldLaps[i % FieldLaps.size] + i * 1.7f
-                val center = Offset(w * home.x + cos(phase) * w * 0.10f, h * home.y + sin(phase) * h * 0.16f)
-                val r = w * (0.58f + 0.06f * sin(turn + i))
-                drawCircle(
-                    Brush.radialGradient(0f to c.copy(alpha = a.fieldAlpha), 0.5f to c.copy(alpha = a.fieldAlpha * 0.5f), 1f to Color.Transparent, center = center, radius = r),
-                    r, center,
-                )
-            }
-            // Frost over the top, so the colour reads as under glass rather than painted on.
-            drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.07f else 0.30f), Color.Transparent), endY = h * 0.5f))
-        }
-        drawPath(path, Brush.linearGradient(listOf(a.rim, a.rim.copy(alpha = a.rim.alpha * 0.25f), a.rim.copy(alpha = a.rim.alpha * 0.6f)), Offset.Zero, Offset(w, h)), style = Stroke(1.3.dp.toPx()))
-        // The spark: a bright arc of a sweep gradient, seen only through a thin ring at the edge.
+        val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
         val inset = 2.dp.toPx()
         val inner = Path().apply {
-            addOutline(shape.createOutline(Size(w - inset * 2, h - inset * 2), layoutDirection, this@drawBehind))
+            addOutline(shape.createOutline(Size((w - inset * 2).coerceAtLeast(1f), (h - inset * 2).coerceAtLeast(1f)), layoutDirection, this@drawWithCache))
             translate(Offset(inset, inset))
         }
-        clipPath(path) {
-            clipPath(inner, ClipOp.Difference) {
-                rotate(spark.value) {
-                    val glow = a.flame.first()
-                    drawCircle(
-                        Brush.sweepGradient(
-                            0f to Color.Transparent, 0.36f to Color.Transparent, 0.47f to glow.copy(alpha = 0.55f),
-                            0.5f to Color.White.copy(alpha = 0.95f), 0.53f to glow.copy(alpha = 0.55f), 0.64f to Color.Transparent, 1f to Color.Transparent,
-                            center = center,
-                        ),
-                        radius = hypot(w, h) / 2f, center = center,
+        val washBrush = Brush.linearGradient(a.wash, Offset.Zero, Offset(w, h))
+        val frostBrush = Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.07f else 0.30f), Color.Transparent), endY = h * 0.5f)
+        val rimBrush = Brush.linearGradient(listOf(a.rim, a.rim.copy(alpha = a.rim.alpha * 0.25f), a.rim.copy(alpha = a.rim.alpha * 0.6f)), Offset.Zero, Offset(w, h))
+        val rimStroke = Stroke(1.3.dp.toPx())
+        val glow = a.flame.first()
+        val sparkBrush = Brush.sweepGradient(
+            0f to Color.Transparent, 0.36f to Color.Transparent, 0.47f to glow.copy(alpha = 0.50f),
+            0.5f to Color.White.copy(alpha = 0.90f), 0.53f to glow.copy(alpha = 0.50f), 0.64f to Color.Transparent, 1f to Color.Transparent,
+            center = Offset(w / 2f, h / 2f),
+        )
+        val sparkRadius = hypot(w, h) / 2f
+        onDrawBehind {
+            softShadow(path, a.shadow, elevation)
+            val t = settle.value
+            val turn = (1f - t) * 0.55f * PI.toFloat()
+            clipPath(path) {
+                drawRect(washBrush)
+                a.fields.forEachIndexed { i, c ->
+                    val home = FieldHomes[i % FieldHomes.size]
+                    val phase = turn + i * 1.4f
+                    val center = Offset(
+                        w * home.x + cos(phase) * w * 0.06f * (1f - t * 0.5f),
+                        h * home.y + sin(phase) * h * 0.10f * (1f - t * 0.5f),
                     )
+                    val r = w * (0.56f + 0.06f * t)
+                    drawCircle(
+                        Brush.radialGradient(
+                            0f to c.copy(alpha = a.fieldAlpha),
+                            0.5f to c.copy(alpha = a.fieldAlpha * 0.5f),
+                            1f to Color.Transparent,
+                            center = center,
+                            radius = r,
+                        ),
+                        r,
+                        center,
+                    )
+                }
+                drawRect(frostBrush)
+            }
+            drawPath(path, rimBrush, style = rimStroke)
+            clipPath(path) {
+                clipPath(inner, ClipOp.Difference) {
+                    rotate(-35f + 55f * t) {
+                        drawCircle(sparkBrush, radius = sparkRadius, center = center)
+                    }
                 }
             }
         }
-    }.shine(alpha = 0.22f)
+    }.shine(alpha = 0.20f)
 }
 
 /** A tinted rounded square holding a row's icon, so each settings row has its own color. */
 @Composable
-fun IconTile(icon: ImageVector, color: Color, size: Dp = 34.dp) {
+fun IconTile(icon: ImageVector, color: Color, size: Dp = 32.dp) {
     Box(
         Modifier.size(size).clip(RoundedCornerShape(size * 0.32f)).background(Brush.linearGradient(listOf(color.copy(alpha = 0.95f), color.copy(alpha = 0.75f)))),
         contentAlignment = Alignment.Center,

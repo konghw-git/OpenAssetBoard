@@ -4,6 +4,7 @@ import com.assetboard.domain.AppClock
 import androidx.lifecycle.viewModelScope
 import com.assetboard.AppContainer
 import com.assetboard.data.ai.AiDayTools
+import com.assetboard.data.ai.AiException
 import com.assetboard.data.AppendResult
 import com.assetboard.data.ai.ChatTurn
 import com.assetboard.data.DiaryDraft
@@ -75,6 +76,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     val aiBusy = MutableStateFlow<AiAction?>(null)
     val aiPreview = MutableStateFlow("")
     val aiStatus = MutableStateFlow("正在读取当天记录…")
+    val needAiSetup = MutableSharedFlow<AiAction>(extraBufferCapacity = 1)
     private var aiJob: Job? = null
 
     fun cancelAi() { aiJob?.cancel() }
@@ -285,6 +287,9 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     /** AI 润色: only the wording, on the selection or the whole body. */
     fun aiPolish(selStart: Int = -1, selEnd: Int = -1) = aiEdit(AiAction.POLISH, selStart, selEnd)
 
+    /** AI 提炼: concise bullet summary + action items above the text/selection. */
+    fun aiSummarize(selStart: Int = -1, selEnd: Int = -1) = aiEdit(AiAction.SUMMARIZE, selStart, selEnd)
+
     /** Generate or update the day from its records and the latest editor text. */
     fun aiGenerate() = aiEdit(AiAction.GENERATE, -1, -1)
 
@@ -312,8 +317,18 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
                     if (_session.value === s && s.text.value == before) aiPreview.value = partial
                     else aiPreview.value = ""
                 }
-                val out = if (kind == AiAction.GENERATE) generate(s.date, before, ::preview) else {
-                    AiEdit.editText({ system, user ->
+                val out = when (kind) {
+                    AiAction.GENERATE -> generate(s.date, before, ::preview)
+                    AiAction.SUMMARIZE -> {
+                        val targetText = before.substring(range)
+                        val summary = AiEdit.unwrap(
+                            container.ai.stream(AiEdit.SUMMARIZE_SYSTEM_NOTE, AiEdit.editUser(targetText)) {
+                                preview(AiEdit.stripFrame(AiEdit.unwrap(it)))
+                            },
+                        ).let(AiEdit::stripFrame).trim()
+                        if (summary.isBlank()) targetText else "$summary\n\n$targetText"
+                    }
+                    else -> AiEdit.editText({ system, user ->
                         preview("")
                         container.ai.stream(system, user) { preview(AiEdit.stripFrame(AiEdit.unwrap(it))) }
                     }, kind, DocKind.DIARY, before, range)
@@ -342,6 +357,9 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
                 tidied.tryEmit(t)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: AiException) {
+                if (e.missingKey) needAiSetup.tryEmit(kind)
+                else messages.tryEmit("${failedLabel(kind)}失败：${e.message ?: "未知错误"}")
             } catch (e: Exception) {
                 messages.tryEmit("${failedLabel(kind)}失败：${e.message ?: "未知错误"}")
             } finally {
@@ -394,18 +412,21 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     private fun unchangedText(kind: AiAction) = when (kind) {
         AiAction.FORMAT -> "已经很整齐了"
         AiAction.POLISH -> "润色后没有变化"
+        AiAction.SUMMARIZE -> "没有可提炼的新内容"
         AiAction.GENERATE -> "AI 没有生成内容"
     }
 
     private fun noticeText(kind: AiAction) = when (kind) {
         AiAction.FORMAT -> "已排版：标点、空行和段落都理好了"
         AiAction.POLISH -> "已润色"
+        AiAction.SUMMARIZE -> "已提炼核心要点"
         AiAction.GENERATE -> "已生成这篇日记"
     }
 
     private fun failedLabel(kind: AiAction) = when (kind) {
         AiAction.FORMAT -> "AI 排版"
         AiAction.POLISH -> "润色"
+        AiAction.SUMMARIZE -> "AI 提炼"
         AiAction.GENERATE -> "生成日记"
     }
 

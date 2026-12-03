@@ -109,6 +109,31 @@ class LedgerRepository(
         dao.deleteGroup(g)
     }
 
+    /**
+     * Deletes a group even when it holds accounts: either moves its accounts into [moveToGroupId]
+     * (must share the same asset/liability sign) or cascade-deletes every account in the group.
+     */
+    suspend fun deleteGroupWithAccounts(id: String, moveToGroupId: String? = null) = write {
+        val g = dao.group(id) ?: return@write
+        val inGroup = dao.accounts().filter { it.groupId == id }
+        val now = clock()
+        if (inGroup.isNotEmpty()) {
+            if (moveToGroupId != null) {
+                val target = dao.group(moveToGroupId) ?: throw com.assetboard.domain.LedgerException("目标分组不存在")
+                ensure(target.id != g.id) { "请选择其他分组" }
+                ensure(target.isLiability == g.isLiability) { "不能在资产分组和负债分组之间移动账户" }
+                val stamp = ChangeStamps.stamp(now)
+                for (a in inGroup) {
+                    dao.updateAccount(a.copy(groupId = target.id, changedAt = stamp.at, changeId = stamp.id))
+                }
+            } else {
+                for (a in inGroup) removeAccountCascadeInternal(a, now)
+            }
+        }
+        dao.putTombstone(deletedTombstone("groups", RowKey.of("groups", g.id), now))
+        dao.deleteGroup(g)
+    }
+
     suspend fun moveGroup(id: String, delta: Int) = write {
         val groups = dao.groups().toMutableList()
         val i = groups.indexOfFirst { it.id == id }
@@ -203,9 +228,15 @@ class LedgerRepository(
         dao.updateAccount(a.copy(isDisabled = disabled, changedAt = stamp.at, changeId = stamp.id))
     }
 
-    /** Only an account holding nothing but its baseline may be deleted; anything else is disabled instead. */
+    /** Only an account holding nothing but its baseline may be deleted by quick swipe; full deletion uses [deleteAccountCascade]. */
     suspend fun canDelete(id: String): Boolean =
         dao.flowCount(id) == 0 && dao.valuationCount(id) <= 1 && dao.snapshotItemCount(id) == 0
+
+    suspend fun recordCounts(id: String): AccountRecordCounts = AccountRecordCounts(
+        valuations = dao.valuationCount(id),
+        flows = dao.flowCount(id),
+        stocktakes = dao.snapshotItemCount(id),
+    )
 
     /** Returns what was removed, for [restoreAccount]. */
     suspend fun deleteAccount(id: String): DeletedAccount = write {
@@ -222,13 +253,125 @@ class LedgerRepository(
         DeletedAccount(a, baseline)
     }
 
-    /** Undoes [deleteAccount]: the account and its baseline come back as new changes (§5.4). */
+    /**
+     * Permanently deletes an account together with all of its valuations, stocktake items and
+     * single-party bills/flows, while converting two-party transfers/trades whose counterpart
+     * account survives into external inflows/outflows so every surviving account's balance and
+     * investment cost remain 100% unchanged.
+     */
+    suspend fun deleteAccountCascade(id: String): DeletedAccount = write {
+        val a = requireAccount(id)
+        removeAccountCascadeInternal(a, clock())
+    }
+
+    private suspend fun removeAccountCascadeInternal(a: Account, now: Long): DeletedAccount {
+        val id = a.id
+        val stamp = ChangeStamps.stamp(now)
+        val flows = dao.flowsOfAccount(id)
+        val items = dao.snapshotItemsOfAccount(id)
+        val valuations = dao.valuationsOfAccount(id)
+        val affectedSnapshots = items.map { it.snapshotId }.distinct()
+
+        val deletedFlows = mutableListOf<MoneyFlow>()
+        val rewrittenOriginals = mutableListOf<MoneyFlow>()
+
+        for (f in flows) {
+            val otherId = if (f.fromAccountId == id) f.toAccountId else f.fromAccountId
+            val other = otherId?.takeIf { it != id }?.let { dao.account(it) }
+            if (other == null) {
+                dao.putTombstone(deletedTombstone("flows", RowKey.of("flows", f.id), now))
+                dao.deleteFlow(f)
+                deletedFlows += f
+                continue
+            }
+            val converted = detachDeletedAccountFromFlow(f, deletedAccount = a, survivingAccount = other, stamp = stamp)
+            if (converted == null) {
+                dao.putTombstone(deletedTombstone("flows", RowKey.of("flows", f.id), now))
+                dao.deleteFlow(f)
+                deletedFlows += f
+            } else {
+                rewrittenOriginals += f
+                dao.updateFlow(converted)
+            }
+        }
+
+        for (item in items) {
+            dao.putTombstone(deletedTombstone("snapshotItems", RowKey.of("snapshotItems", item.snapshotId, item.accountId), now))
+            dao.deleteSnapshotItem(item)
+        }
+        for (v in valuations) {
+            dao.putTombstone(deletedTombstone("valuations", RowKey.of("valuations", v.id), now))
+            dao.deleteValuation(v)
+        }
+
+        val deletedSnapshots = mutableListOf<Snapshot>()
+        for (sid in affectedSnapshots) {
+            if (dao.itemsOfSnapshot(sid).isEmpty()) {
+                val snap = dao.snapshot(sid) ?: continue
+                for (orphanVal in dao.valuationsOfSnapshot(sid)) {
+                    dao.putTombstone(deletedTombstone("valuations", RowKey.of("valuations", orphanVal.id), now))
+                    dao.deleteValuation(orphanVal)
+                }
+                dao.putTombstone(deletedTombstone("snapshots", RowKey.of("snapshots", snap.id), now))
+                dao.deleteSnapshot(snap)
+                deletedSnapshots += snap
+            }
+        }
+
+        dao.putTombstone(deletedTombstone("accounts", RowKey.of("accounts", a.id), now))
+        dao.deleteAccount(a)
+        return DeletedAccount(
+            account = a,
+            valuations = valuations,
+            deletedSnapshots = deletedSnapshots,
+            snapshotItems = items,
+            deletedFlows = deletedFlows,
+            rewrittenFlows = rewrittenOriginals,
+        )
+    }
+
+    /** Undoes [deleteAccount] or [deleteAccountCascade], restoring all removed rows as new changes (§5.4). */
     suspend fun restoreAccount(d: DeletedAccount) = write {
         if (dao.account(d.account.id) != null) return@write
         ensure(dao.group(d.account.groupId) != null) { "原来的分组已删除，无法恢复" }
         val stamp = ChangeStamps.stamp(clock())
+        dao.deleteTombstone("accounts", RowKey.of("accounts", d.account.id))
         dao.insertAccount(d.account.copy(changedAt = stamp.at, changeId = stamp.id))
-        d.baseline?.let { dao.insertValuation(it.copy(changedAt = stamp.at, changeId = stamp.id)) }
+        for (s in d.deletedSnapshots) {
+            if (dao.snapshot(s.id) == null && dao.snapshotAt(s.at) == null) {
+                dao.deleteTombstone("snapshots", RowKey.of("snapshots", s.id))
+                dao.insertSnapshot(s.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
+        for (v in d.valuations) {
+            if (dao.valuation(v.id) == null && dao.valuationAt(v.accountId, v.at) == null &&
+                (v.snapshotId == null || dao.snapshot(v.snapshotId) != null)
+            ) {
+                dao.deleteTombstone("valuations", RowKey.of("valuations", v.id))
+                dao.insertValuation(v.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
+        for (item in d.snapshotItems) {
+            if (dao.snapshot(item.snapshotId) != null && dao.valuation(item.valuationId) != null) {
+                dao.deleteTombstone("snapshotItems", RowKey.of("snapshotItems", item.snapshotId, item.accountId))
+                dao.insertSnapshotItem(item.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
+        for (f in d.deletedFlows) {
+            val fromOk = f.fromAccountId == null || dao.account(f.fromAccountId) != null
+            val toOk = f.toAccountId == null || dao.account(f.toAccountId) != null
+            if (dao.flow(f.id) == null && fromOk && toOk) {
+                dao.deleteTombstone("flows", RowKey.of("flows", f.id))
+                dao.insertFlow(f.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
+        for (orig in d.rewrittenFlows) {
+            val fromOk = orig.fromAccountId == null || dao.account(orig.fromAccountId) != null
+            val toOk = orig.toAccountId == null || dao.account(orig.toAccountId) != null
+            if (dao.flow(orig.id) != null && fromOk && toOk) {
+                dao.updateFlow(orig.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
     }
 
     /**
@@ -450,4 +593,92 @@ class LedgerRepository(
 }
 
 /** An account as [LedgerRepository.deleteAccount] removed it, with its baseline valuation. */
-data class DeletedAccount(val account: Account, val baseline: Valuation?)
+data class AccountRecordCounts(
+    val valuations: Int,
+    val flows: Int,
+    val stocktakes: Int,
+) {
+    val hasHistory: Boolean get() = flows > 0 || valuations > 1 || stocktakes > 0
+}
+
+data class DeletedAccount(
+    val account: Account,
+    val valuations: List<Valuation> = emptyList(),
+    val deletedSnapshots: List<Snapshot> = emptyList(),
+    val snapshotItems: List<SnapshotItem> = emptyList(),
+    val deletedFlows: List<MoneyFlow> = emptyList(),
+    val rewrittenFlows: List<MoneyFlow> = emptyList(),
+) {
+    constructor(account: Account, baseline: Valuation?) : this(account, listOfNotNull(baseline))
+    val baseline: Valuation? get() = valuations.firstOrNull { it.at == account.baselineAt }
+}
+
+/**
+ * Rewrites a two-party flow when [deletedAccount] is physically removed so [survivingAccount]'s
+ * balance (`Ledger.flowDelta`) and investment cost (`Ledger.contribution`) remain identical.
+ * Returns null if the flow had zero net effect on [survivingAccount] and should be deleted.
+ */
+internal fun detachDeletedAccountFromFlow(
+    flow: MoneyFlow,
+    deletedAccount: Account,
+    survivingAccount: Account,
+    stamp: ChangeStamp,
+): MoneyFlow? {
+    val note = flow.note?.takeIf { it.isNotBlank() } ?: "原关联账户「${deletedAccount.name}」已删除"
+    return if (flow.fromAccountId == deletedAccount.id) {
+        // Surviving account is on the receiving (TO) side.
+        val nextKind = if (survivingAccount.isInvestment && flow.kind == FlowKind.BUY) FlowKind.BUY else FlowKind.EXTERNAL_IN
+        if (flow.feeOn == FeeOn.TO) {
+            flow.copy(
+                kind = nextKind,
+                fromAccountId = null,
+                category = null,
+                note = note,
+                changedAt = stamp.at,
+                changeId = stamp.id,
+            )
+        } else {
+            val net = flow.amount - flow.fee
+            if (net <= 0L) null
+            else flow.copy(
+                kind = nextKind,
+                fromAccountId = null,
+                amount = net,
+                fee = 0L,
+                feeOn = FeeOn.TO,
+                category = null,
+                note = note,
+                changedAt = stamp.at,
+                changeId = stamp.id,
+            )
+        }
+    } else {
+        // Surviving account is on the sending (FROM) side.
+        val nextKind = if (survivingAccount.isInvestment && (flow.kind == FlowKind.SELL || flow.kind == FlowKind.DIVIDEND)) {
+            flow.kind
+        } else {
+            FlowKind.EXTERNAL_OUT
+        }
+        if (flow.feeOn == FeeOn.FROM) {
+            flow.copy(
+                kind = nextKind,
+                toAccountId = null,
+                category = null,
+                note = note,
+                changedAt = stamp.at,
+                changeId = stamp.id,
+            )
+        } else {
+            flow.copy(
+                kind = nextKind,
+                toAccountId = null,
+                fee = 0L,
+                feeOn = FeeOn.FROM,
+                category = null,
+                note = note,
+                changedAt = stamp.at,
+                changeId = stamp.id,
+            )
+        }
+    }
+}

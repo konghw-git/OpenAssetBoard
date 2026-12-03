@@ -176,6 +176,7 @@ import com.assetboard.domain.Money
 import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.ErrorDialog
@@ -330,15 +331,18 @@ fun DiaryScreen(
     val aiBusy by vm.aiBusy.collectAsStateWithLifecycle()
     val aiPreview by vm.aiPreview.collectAsStateWithLifecycle()
     val aiStatus by vm.aiStatus.collectAsStateWithLifecycle()
+    var pendingAiSetup by remember { mutableStateOf<AiAction?>(null) }
     // The AI passes act on the selection when there is one, the whole body otherwise.
     val runAi: (AiAction) -> Unit = { kind ->
         val sel = editorState.value.selection
         when (kind) {
             AiAction.FORMAT -> vm.aiFormat(sel.start, sel.end)
             AiAction.POLISH -> vm.aiPolish(sel.start, sel.end)
+            AiAction.SUMMARIZE -> vm.aiSummarize(sel.start, sel.end)
             AiAction.GENERATE -> vm.aiGenerate()
         }
     }
+    LaunchedEffect(vm) { vm.needAiSetup.collect { pendingAiSetup = it } }
     // The same action creates or updates the day from its records and current editor text.
     val canGenerate = aiBusy == null && sessionStatus == DiarySession.Status.READY && !date.isAfter(today)
     val ambient = rememberAmbient()
@@ -498,6 +502,14 @@ fun DiaryScreen(
     }
     if (jump) {
         DatePickDialog(initial = date, onDismiss = { jump = false }, onPick = { jump = false; vm.open(it) })
+    }
+    pendingAiSetup?.let { pendingKind ->
+        AiConfigSheet(
+            onDismiss = { pendingAiSetup = null },
+            onSaved = {
+                if (container.settings.aiApiKey.value.isNotBlank()) runAi(pendingKind)
+            },
+        )
     }
     unsavedLeave?.let { target ->
         ConfirmDialog(

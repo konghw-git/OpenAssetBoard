@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.assetboard.BuildConfig
 import com.assetboard.data.sync.currentSyncServerUrl
+import com.assetboard.domain.AppClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,8 +21,15 @@ enum class DeckMode(val stored: String) { CAROUSEL("carousel"), LIST("list") }
 data class BackupFailure(val reason: String, val at: Long)
 
 /** Per-device preferences and bookkeeping; none of it is user data, so none is backed up. */
-class SettingsStore(context: Context) {
+class SettingsStore(context: Context, private val profileId: String = Profile.LOCAL_ID) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val aiKeySlot = if (profileId == Profile.LOCAL_ID) KEY_AI_API_KEY else "${KEY_AI_API_KEY}_$profileId"
+    private val aiBaseSlot = if (profileId == Profile.LOCAL_ID) KEY_AI_BASE_URL else "${KEY_AI_BASE_URL}_$profileId"
+    private val aiModelSlot = if (profileId == Profile.LOCAL_ID) KEY_AI_MODEL else "${KEY_AI_MODEL}_$profileId"
+    private val aiUpdatedSlot = if (profileId == Profile.LOCAL_ID) KEY_AI_UPDATED_AT else "${KEY_AI_UPDATED_AT}_$profileId"
+
+    /** Invoked after a local edit to AI credentials/model so a signed-in account can push it. */
+    var onAiConfigChanged: (() -> Unit)? = null
 
     private val _themeMode = MutableStateFlow(
         runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "") }.getOrDefault(ThemeMode.SYSTEM),
@@ -44,10 +52,18 @@ class SettingsStore(context: Context) {
     private val _backupTreeUri = MutableStateFlow(prefs.getString(KEY_BACKUP_URI, null))
     val backupTreeUri: StateFlow<String?> = _backupTreeUri.asStateFlow()
 
+    private val _fixedBackupDisplay = MutableStateFlow(
+        prefs.getString(KEY_FIXED_BACKUP_DISPLAY, null) ?: "内部存储/Documents/日盈",
+    )
+    val fixedBackupDisplay: StateFlow<String> = _fixedBackupDisplay.asStateFlow()
+
     private val _lastBackupAt = MutableStateFlow(prefs.getLong(KEY_LAST_BACKUP, 0L).takeIf { it > 0 })
     val lastBackupAt: StateFlow<Long?> = _lastBackupAt.asStateFlow()
 
     private fun bool(key: String, default: Boolean) = MutableStateFlow(prefs.getBoolean(key, default))
+
+    /** Automatic real-time backup into the fixed folder (or chosen SAF folder); on by default. */
+    val autoBackupEnabled = bool(KEY_AUTO_BACKUP, true)
 
     /** Master switch: when off the app makes no network request at all. */
     val networkEnabled = bool(KEY_NETWORK, true)
@@ -94,55 +110,126 @@ class SettingsStore(context: Context) {
     // ------------------------------------------------------------ AI assistant
 
     /**
-     * The AI editor helpers' endpoint: an OpenAI-compatible chat API (Bailian by default). The key
-     * lives only on this device — settings are not backed up, not synced, not in the repository —
-     * and on disk it is encrypted with the same Keystore cipher as the session tokens, never in
-     * the clear. A broken Keystore keeps it in memory only, like [SessionStore] does.
+     * The AI editor helpers' endpoint: an OpenAI-compatible chat API (Bailian by default). On disk
+     * the key is encrypted with the same Keystore cipher as the session tokens, never in the clear;
+     * when signed in, [com.assetboard.data.sync.AccountManager] also syncs it with `/v1/me/ai` so
+     * signing into the account on any device restores the bound API key automatically.
      */
     private val _aiApiKey = MutableStateFlow(loadAiApiKey())
     val aiApiKey: StateFlow<String> = _aiApiKey.asStateFlow()
 
+    private val _aiUpdatedAt = MutableStateFlow(prefs.getLong(aiUpdatedSlot, 0L))
+    val aiUpdatedAt: StateFlow<Long> = _aiUpdatedAt.asStateFlow()
+
     fun setAiApiKey(value: String) {
+        val trimmed = value.trim()
+        if (_aiApiKey.value == trimmed && (trimmed.isEmpty() || prefs.contains(aiKeySlot))) return
+        writeAiApiKeyToDisk(trimmed)
+        bumpAiUpdatedAt()
+        onAiConfigChanged?.invoke()
+    }
+
+    private fun writeAiApiKeyToDisk(value: String) {
         _aiApiKey.value = value
         if (value.isEmpty()) {
-            prefs.edit { remove(KEY_AI_API_KEY) }
+            prefs.edit { remove(aiKeySlot) }
             return
         }
         // A broken Keystore leaves the disk copy alone, like SessionStore does: deleting it
         // would lose a key an earlier run managed to store.
         encodeAiKey(value) { TokenCipher.encrypt(it) }?.let { stored ->
-            prefs.edit { putString(KEY_AI_API_KEY, stored) }
+            prefs.edit(commit = true) { putString(aiKeySlot, stored) }
         }
     }
 
     private fun loadAiApiKey(): String {
-        val stored = prefs.getString(KEY_AI_API_KEY, null)
+        val stored = prefs.getString(aiKeySlot, null)
         val plain = decodeAiKey(stored) { TokenCipher.decrypt(it) }
         // A value written before the Keystore migration: use it once and move it to the
         // encrypted form. If the Keystore is broken the legacy value stays as it was —
         // never written by this version, and deleting it would lose the key outright.
         if (stored != null && plain.isNotEmpty() && !stored.startsWith(ENC_PREFIX)) {
             encodeAiKey(plain) { TokenCipher.encrypt(it) }?.let { enc ->
-                prefs.edit { putString(KEY_AI_API_KEY, enc) }
+                prefs.edit { putString(aiKeySlot, enc) }
             }
         }
         return plain
     }
 
-    private val _aiBaseUrl = MutableStateFlow(prefs.getString(KEY_AI_BASE_URL, null) ?: DEFAULT_AI_BASE_URL)
+    private val _aiBaseUrl = MutableStateFlow(prefs.getString(aiBaseSlot, null) ?: DEFAULT_AI_BASE_URL)
     val aiBaseUrl: StateFlow<String> = _aiBaseUrl.asStateFlow()
 
     fun setAiBaseUrl(value: String) {
-        prefs.edit { putString(KEY_AI_BASE_URL, value) }
+        if (_aiBaseUrl.value == value) return
+        prefs.edit { putString(aiBaseSlot, value) }
         _aiBaseUrl.value = value
+        bumpAiUpdatedAt()
+        onAiConfigChanged?.invoke()
     }
 
-    private val _aiModel = MutableStateFlow(prefs.getString(KEY_AI_MODEL, null) ?: DEFAULT_AI_MODEL)
+    private val _aiModel = MutableStateFlow(loadAiModel())
     val aiModel: StateFlow<String> = _aiModel.asStateFlow()
 
+    private fun loadAiModel(): String {
+        val raw = prefs.getString(aiModelSlot, null)
+        if (raw == LEGACY_BROKEN_AI_MODEL) {
+            prefs.edit { putString(aiModelSlot, DEFAULT_AI_MODEL) }
+            return DEFAULT_AI_MODEL
+        }
+        return raw ?: DEFAULT_AI_MODEL
+    }
+
     fun setAiModel(value: String) {
-        prefs.edit { putString(KEY_AI_MODEL, value) }
+        if (_aiModel.value == value) return
+        prefs.edit { putString(aiModelSlot, value) }
         _aiModel.value = value
+        bumpAiUpdatedAt()
+        onAiConfigChanged?.invoke()
+    }
+
+    /** Saves all three AI fields in one atomic update and triggers one account sync. */
+    fun setAiConfig(apiKey: String, baseUrl: String, model: String) {
+        val cleanKey = apiKey.trim()
+        val cleanUrl = baseUrl.trim()
+        val cleanModel = model.trim()
+        writeAiApiKeyToDisk(cleanKey)
+        prefs.edit(commit = true) {
+            putString(aiBaseSlot, cleanUrl)
+            putString(aiModelSlot, cleanModel)
+        }
+        _aiBaseUrl.value = cleanUrl
+        _aiModel.value = cleanModel
+        bumpAiUpdatedAt()
+        onAiConfigChanged?.invoke()
+    }
+
+    /** Applies the account's server-bound AI settings without triggering a redundant upload. */
+    fun applyRemoteAiConfig(apiKey: String, baseUrl: String, model: String, updatedAt: Long) {
+        writeAiApiKeyToDisk(apiKey.trim())
+        val resolvedBase = baseUrl.trim().ifEmpty { DEFAULT_AI_BASE_URL }
+        val resolvedModel = model.trim().let {
+            if (it.isEmpty() || it == LEGACY_BROKEN_AI_MODEL) DEFAULT_AI_MODEL else it
+        }
+        prefs.edit(commit = true) {
+            putString(aiBaseSlot, resolvedBase)
+            putString(aiModelSlot, resolvedModel)
+            putLong(aiUpdatedSlot, updatedAt)
+        }
+        _aiBaseUrl.value = resolvedBase
+        _aiModel.value = resolvedModel
+        _aiUpdatedAt.value = updatedAt
+    }
+
+    fun markAiSynced(updatedAt: Long) {
+        if (updatedAt <= _aiUpdatedAt.value) return
+        prefs.edit { putLong(aiUpdatedSlot, updatedAt) }
+        _aiUpdatedAt.value = updatedAt
+    }
+
+    private fun bumpAiUpdatedAt() {
+        val next = maxOf(AppClock.millis(), _aiUpdatedAt.value + 1)
+        prefs.edit { putLong(aiUpdatedSlot, next) }
+        _aiUpdatedAt.value = next
     }
 
     fun setBool(flow: MutableStateFlow<Boolean>, value: Boolean) {
@@ -204,6 +291,21 @@ class SettingsStore(context: Context) {
         _backupTreeUri.value = uri
     }
 
+    fun setFixedBackupDisplay(displayPath: String) {
+        if (_fixedBackupDisplay.value == displayPath) return
+        prefs.edit { putString(KEY_FIXED_BACKUP_DISPLAY, displayPath) }
+        _fixedBackupDisplay.value = displayPath
+    }
+
+    fun fixedMediaUri(fileName: String): String? = prefs.getString("$KEY_FIXED_MEDIA_PREFIX$fileName", null)
+
+    fun setFixedMediaUri(fileName: String, uri: String?) {
+        prefs.edit {
+            if (uri == null) remove("$KEY_FIXED_MEDIA_PREFIX$fileName")
+            else putString("$KEY_FIXED_MEDIA_PREFIX$fileName", uri)
+        }
+    }
+
     /** A backup that worked; it also clears the last failure. */
     fun setLastBackupAt(at: Long) {
         prefs.edit {
@@ -238,11 +340,15 @@ class SettingsStore(context: Context) {
         /** Aliyun Bailian's OpenAI-compatible endpoint, and a DeepSeek model on it. */
         val SYNC_INTERVALS = setOf(0, 5, 15, 30, 60)
         const val DEFAULT_AI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        const val DEFAULT_AI_MODEL = "deepseek-v4.1-flash-1017"
+        const val DEFAULT_AI_MODEL = "qwen-plus"
+        private const val LEGACY_BROKEN_AI_MODEL = "deepseek-v4.1-flash-1017"
         private const val KEY_GLASS = "glass"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_UP_RED = "up_is_red"
         private const val KEY_BACKUP_URI = "backup_tree_uri"
+        private const val KEY_AUTO_BACKUP = "auto_backup_enabled"
+        private const val KEY_FIXED_BACKUP_DISPLAY = "fixed_backup_display"
+        private const val KEY_FIXED_MEDIA_PREFIX = "fixed_media_uri_"
         private const val KEY_LAST_BACKUP = "last_backup_at"
         private const val KEY_NETWORK = "network_enabled"
         private const val KEY_WEATHER = "weather_enabled"
@@ -261,6 +367,7 @@ class SettingsStore(context: Context) {
         private const val KEY_AI_API_KEY = "ai_api_key"
         private const val KEY_AI_BASE_URL = "ai_base_url"
         private const val KEY_AI_MODEL = "ai_model"
+        private const val KEY_AI_UPDATED_AT = "ai_updated_at"
     }
 }
 

@@ -14,9 +14,9 @@ object BackupHealth {
     private const val DAY_MS = 24 * 60 * 60 * 1000L
 
     fun problem(context: Context, tree: String?, lastAt: Long?, failure: BackupFailure?, now: Long): String? {
-        if (tree == null) return null
-        if (!granted(context, tree)) return "备份目录的授权已失效，请重新选择目录"
+        if (tree != null && !granted(context, tree)) return "备份目录的授权已失效，请重新选择目录"
         failure?.let { return "备份失败：" + it.reason }
+        if (tree == null && lastAt == null) return null
         val days = lastAt?.let { (now - it) / DAY_MS } ?: return null
         return if (days >= STALE_DAYS) "已经 $days 天没有备份成功" else null
     }

@@ -72,6 +72,7 @@ import com.assetboard.data.Account
 import com.assetboard.data.AccountDraft
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.AccountKind
+import com.assetboard.data.AccountRecordCounts
 import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
@@ -108,6 +109,7 @@ class AccountEditViewModel(
     var missing by mutableStateOf(false)
     var groups by mutableStateOf<List<AccountGroup>>(emptyList())
     var canDelete by mutableStateOf(false)
+    var counts by mutableStateOf(AccountRecordCounts(0, 0, 0))
     var balanceDisplay by mutableStateOf(0L)
     var baselineDisplay by mutableStateOf(0L)
 
@@ -150,6 +152,7 @@ class AccountEditViewModel(
                 balanceDisplay = l.toDisplay(a.id, l.currentBalance(a.id))
                 baselineDisplay = l.toDisplay(a.id, l.valuationsOf(a.id).firstOrNull { it.at == a.baselineAt }?.value ?: 0L)
                 canDelete = repo.canDelete(a.id)
+                counts = repo.recordCounts(a.id)
             } else if (accountId != null) {
                 missing = true
             } else if (groupId == null || groups.none { it.id == groupId }) {
@@ -212,7 +215,11 @@ class AccountEditViewModel(
 
     fun delete(onDone: () -> Unit) {
         val id = accountId ?: return
-        action(onDone) { repo.deleteAccount(id) }
+        val accountName = original?.name ?: name
+        action(onDone) {
+            if (repo.canDelete(id)) repo.deleteAccount(id) else repo.deleteAccountCascade(id)
+            container.announce("已删除账户「${accountName.take(12)}」")
+        }
     }
 
     fun updateBaseline(at: Long, valueInput: String, costInputText: String, onDone: () -> Unit) {
@@ -247,6 +254,7 @@ fun AccountEditScreen(
     val accountTint = extra.group(vm.group?.colorIndex ?: 0)
 
     var pickGroup by rememberSaveable { mutableStateOf(false) }
+    var iconOpen by rememberSaveable { mutableStateOf(isNew) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
     var pickLock by rememberSaveable { mutableStateOf(false) }
     var baselineDialog by rememberSaveable { mutableStateOf(false) }
@@ -296,27 +304,40 @@ fun AccountEditScreen(
                     createdAt = 0,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AccountAvatar(preview, accountTint, size = 56.dp)
-                    Spacer(Modifier.width(14.dp))
+                    Box(Modifier.clickable(interactionSource = null, indication = null) { iconOpen = !iconOpen }) {
+                        AccountAvatar(preview, accountTint, size = 48.dp)
+                    }
+                    Spacer(Modifier.width(12.dp))
                     OutlinedTextField(vm.name, { vm.name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.weight(1f), shape = FieldShape, colors = glassFieldColors())
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { iconOpen = !iconOpen }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("图标", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
                     Text(
-                        if (vm.icon == null) "自动" else "自定义",
+                        if (vm.icon == null) "自动匹配" else "自定义",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (vm.icon == null) cs.onSurfaceVariant else accountTint,
                     )
+                    Icon(
+                        if (iconOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp),
+                    )
                 }
-                Text(
-                    "默认按名称和机构自动匹配，选一个就固定用它。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
-                )
-                IconPicker(vm.icon, accountTint) { vm.icon = it }
-                Spacer(Modifier.height(14.dp))
+                AnimatedVisibility(iconOpen) {
+                    Column(Modifier.padding(top = 6.dp)) {
+                        IconPicker(vm.icon, accountTint) { vm.icon = it }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     vm.purpose, { vm.purpose = it },
                     label = { Text("用途") },
@@ -470,11 +491,15 @@ fun AccountEditScreen(
                     RowDivider()
                     ListRow(
                         title = "删除账户",
-                        subtitle = if (vm.canDelete) "只有期初记录，可以删除" else "已有记录，只能停用",
-                        onClick = if (vm.canDelete) ({ deleteDialog = true }) else null,
+                        subtitle = if (vm.canDelete) {
+                            "仅含期初记录，可直接删除"
+                        } else {
+                            "连同估值与收支一并移除，关联转账自动保留对方余额"
+                        },
+                        onClick = { deleteDialog = true },
                         chevron = false,
                         trailing = {
-                            Text("删除", color = if (vm.canDelete) cs.error else cs.outline, style = MaterialTheme.typography.labelLarge)
+                            Text("删除", color = cs.error, style = MaterialTheme.typography.labelLarge)
                         },
                     )
                 }
@@ -525,13 +550,39 @@ fun AccountEditScreen(
         )
     }
     if (deleteDialog) {
-        com.assetboard.ui.components.ConfirmDialog(
-            title = "删除账户？",
-            text = "账户和它的期初记录会被删除，无法恢复。",
-            confirmLabel = "删除",
-            destructive = true,
-            onConfirm = { deleteDialog = false; vm.delete(onDeleted) },
-            onDismiss = { deleteDialog = false },
+        val a = vm.original
+        val hasHistory = !vm.canDelete && vm.counts.hasHistory
+        AlertDialog(
+            onDismissRequest = { deleteDialog = false },
+            title = { Text(if (hasHistory) "彻底删除账户？" else "删除账户？") },
+            text = {
+                Text(
+                    if (hasHistory) {
+                        buildString {
+                            append("将彻底删除「${a?.name.orEmpty()}」及其 ${vm.counts.valuations} 条估值")
+                            if (vm.counts.flows > 0) append("、${vm.counts.flows} 笔关联流水")
+                            if (vm.counts.stocktakes > 0) append("、${vm.counts.stocktakes} 次盘点明细")
+                            append("。\n\n与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户的余额和成本不受影响。")
+                            if (a?.isDisabled == false) append("\n\n如果只想从首页隐藏并保留历史，可选择「仅停用」。")
+                        }
+                    } else {
+                        "账户「${a?.name.orEmpty()}」和它的期初记录会被删除。"
+                    },
+                )
+            },
+            confirmButton = {
+                Row {
+                    if (hasHistory && a?.isDisabled == false) {
+                        TextButton(onClick = { deleteDialog = false; vm.setDisabled(true, onBack) }) {
+                            Text("仅停用")
+                        }
+                    }
+                    TextButton(onClick = { deleteDialog = false; vm.delete(onDeleted) }) {
+                        Text(if (hasHistory) "彻底删除" else "删除", color = cs.error)
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("取消") } },
         )
     }
 }

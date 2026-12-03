@@ -20,12 +20,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -121,13 +116,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val SPIN_MS = 120_000
 private const val GAP_DEG = 2.4f
 
 /**
- * The five smart views as one ring of curved segments, close together and turning slowly, with
- * the new-todo button in the middle. Each label turns with its segment, its foot toward the
- * middle like the numbers on a dial, so it never leaves the band; a tap picks the segment under it.
+ * The five smart views as one ring of curved segments with Today anchored at 12 o'clock and
+ * the new-todo button in the middle. Each label aligns cleanly with its segment, its foot toward
+ * the middle like the numbers on a dial; a tap picks the segment under it.
  */
 @Composable
 internal fun ViewRing(
@@ -146,7 +140,7 @@ internal fun ViewRing(
     val outer = size / 2
     val band = outer * 0.46f
     val inner = outer - band
-    val spin by rememberInfiniteTransition(label = "ring").animateFloat(0f, 360f, infiniteRepeatable(tween(SPIN_MS, easing = LinearEasing)), label = "spin")
+    val spin = 0f
     val grow = remember { Animatable(0f) }
     LaunchedEffect(Unit) { grow.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 220f)) }
     val fills = viewOrder.map { v -> animateFloatAsState(if (selected == ViewKey.of(v)) 1f else 0f, tween(280), label = "fill").value }
@@ -351,11 +345,8 @@ internal fun HabitBattery(
     val level = habits.count { it.key in checked }
     val total = habits.count { it.key !in skipped || it.key in checked }
     val full = total > 0 && level == total
-    val charge by animateColorAsState(habitCharge(level, total), tween(400), label = "charge")
-    val flow = rememberInfiniteTransition(label = "battery")
-    val shimmer by flow.animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(2_200, easing = LinearEasing)), label = "shimmer")
-    val glow by flow.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1_100, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow")
-    val edge = if (full) charge.copy(alpha = glow) else cs.outlineVariant
+    val charge by animateColorAsState(habitCharge(level, total), tween(360), label = "charge")
+    val edge = if (full) charge.copy(alpha = 0.85f) else cs.outlineVariant
     val body = RoundedCornerShape(18.dp)
     Column(modifier) {
         // The count and the name sit above the cap's height, clear of the body and its shadow.
@@ -387,7 +378,7 @@ internal fun HabitBattery(
                 key(h.key) {
                     val on = h.key in checked
                     HabitCell(
-                        h, on, rest = !on && h.key in skipped, charge, shimmer, Modifier.weight(1f, fill = false).fillMaxWidth().height(MaxCell),
+                        h, on, rest = !on && h.key in skipped, charge, Modifier.weight(1f, fill = false).fillMaxWidth().height(MaxCell),
                     ) { onToggle(h) }
                 }
             }
@@ -424,13 +415,22 @@ private fun CustomizePill(text: String, color: Color, onClick: () -> Unit) {
  * it; held, its rubric floats beside it ([RubricPeek]) until the finger lifts or slides away.
  */
 @Composable
-private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, shimmer: Float, modifier: Modifier, onClick: () -> Unit) {
+private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, modifier: Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     var peek by remember { mutableStateOf(false) }
     val tap by rememberUpdatedState(onClick)
-    // The cell fills left to right when charged, and drains back when unchecked.
-    val level by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 520 else 260, easing = FastOutSlowInEasing), label = "cell")
+    // The cell fills left to right when charged, with a single light sweep on check-in.
+    val level by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 420 else 220, easing = FastOutSlowInEasing), label = "cell")
+    val shimmer = remember { Animatable(1.5f) }
+    var wasOn by remember { mutableStateOf(on) }
+    LaunchedEffect(on) {
+        if (on && !wasOn) {
+            shimmer.snapTo(-0.35f)
+            shimmer.animateTo(1.35f, tween(680, easing = FastOutSlowInEasing))
+        }
+        wasOn = on
+    }
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(12.dp)
     val empty = cs.surfaceContainerHighest.copy(alpha = 0.6f)
@@ -453,10 +453,9 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, shimm
                 if (level > 0f) {
                     val w = size.width * level
                     drawRect(Brush.horizontalGradient(listOf(charge.copy(alpha = 0.85f), charge), endX = w), size = Size(w, size.height))
-                    // A light band running across the charge, like a phone charging.
-                    if (level >= 1f) {
-                        val x = size.width * shimmer
-                        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent), startX = x - size.width * 0.18f, endX = x + size.width * 0.18f))
+                    if (shimmer.value > -0.3f && shimmer.value < 1.3f) {
+                        val x = size.width * shimmer.value
+                        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.26f), Color.Transparent), startX = x - size.width * 0.20f, endX = x + size.width * 0.20f))
                     }
                 }
             }

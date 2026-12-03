@@ -409,48 +409,49 @@ fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (M
     val week = remember(l, today) { Bills.dailySpending(l.flows, today) }
     val recent = remember(l) { Bills.bills(l.flows).sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt }).take(3) }
     val accent = cs.tertiary
-    SectionCard(modifier, contentPadding = PaddingValues(16.dp), onClick = onOpen) {
+    SectionCard(modifier, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), onClick = onOpen) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, tint = accent, modifier = Modifier.size(16.dp))
+            Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, tint = accent, modifier = Modifier.size(15.dp))
             }
             Spacer(Modifier.width(8.dp))
             Text("记账", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
             Row(
-                Modifier.clip(RoundedCornerShape(50)).background(cs.primary.copy(alpha = 0.10f)).clickable(onClick = onRecord).padding(start = 8.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                Modifier.clip(RoundedCornerShape(50)).background(cs.primary.copy(alpha = 0.10f)).clickable(onClick = onRecord).padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(2.dp))
-                Text("记一笔", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                Text("记一笔", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.SemiBold)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
-                Text("本月支出", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("本月支出", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 val spent = animatedCents(m.expense, countUp = true)
-                Text(amount(Money.format(spent)), style = MaterialTheme.typography.headlineSmall.merge(NumberStyle), fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(amount(Money.format(spent)), style = MaterialTheme.typography.titleLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(
-                    "收入 ${amount(Money.format(m.income))} · 今天 ${amount(Money.format(week.last()))}",
-                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1,
+                    if (recent.isEmpty() && m.isEmpty) "收入 ${amount(Money.format(m.income))} · 下拉快记"
+                    else "收入 ${amount(Money.format(m.income))} · 今天 ${amount(Money.format(week.last()))}",
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1,
                 )
             }
-            WeekBars(week, accent, Modifier.width(112.dp).height(44.dp))
+            WeekBars(week, accent, Modifier.width(104.dp).height(36.dp))
         }
         AnimatedVisibility(recent.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column(Modifier.padding(top = 10.dp)) {
+            Column(Modifier.padding(top = 8.dp)) {
                 recent.forEach { f ->
                     val c = Bills.category(f)
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onEdit(f) }.padding(vertical = 5.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onEdit(f) }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CategoryDot(c, 26.dp)
-                        Spacer(Modifier.width(10.dp))
+                        CategoryDot(c, 24.dp)
+                        Spacer(Modifier.width(8.dp))
                         Text(f.note?.takeIf { it.isNotBlank() } ?: c.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(Dates.short(f.at), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             billAmount(f), style = MaterialTheme.typography.bodyMedium.merge(NumberStyle), fontWeight = FontWeight.Medium,
                             color = if (f.kind == FlowKind.INCOME) AppTheme.extra.signed(1) else cs.onSurface,
@@ -458,9 +459,6 @@ fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (M
                     }
                 }
             }
-        }
-        if (recent.isEmpty()) {
-            Text("下拉页面就能记一笔", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

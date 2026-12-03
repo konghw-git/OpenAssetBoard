@@ -183,3 +183,51 @@ func TestBackupToProducesAReadableCopy(t *testing.T) {
 		t.Fatal("BackupTo overwrote an existing file")
 	}
 }
+
+func TestMigrateFromV1ToV2AndIdempotentRefresh(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+	// Build a true schema v1 database without attempt_id or user_ai_configs.
+	s, err := Open(dbPath, Options{History: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	u, err := s.CreateUser(ctx, "alice", "hash", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE user_ai_configs; CREATE TABLE refresh_v1 (
+		token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, family_id TEXT NOT NULL,
+		expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER, replaced_by BLOB
+	); DROP TABLE refresh_tokens; ALTER TABLE refresh_v1 RENAME TO refresh_tokens; PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	migrated, err := Open(dbPath, Options{History: 3})
+	if err != nil {
+		t.Fatalf("open v1 db for migration: %v", err)
+	}
+	defer migrated.Close()
+
+	if err := migrated.CreateRefreshToken(ctx, u.ID, "fam", []byte("r1"), now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	// First refresh drops on network after server commits r1 -> r2 under attempt "att-1".
+	if _, err := migrated.RotateRefresh(ctx, []byte("r1"), []byte("r2"), now.Add(time.Hour), now, "att-1"); err != nil {
+		t.Fatalf("first rotate: %v", err)
+	}
+	// Retrying r1 with the SAME attempt "att-1" while r2 is unused advances cleanly to r3.
+	if _, err := migrated.RotateRefresh(ctx, []byte("r1"), []byte("r3"), now.Add(time.Hour), now.Add(5*time.Minute), "att-1"); err != nil {
+		t.Fatalf("idempotent retry rotate: %v", err)
+	}
+	// An attacker replaying r1 with a DIFFERENT attempt revokes the family.
+	if _, err := migrated.RotateRefresh(ctx, []byte("r1"), []byte("r4"), now.Add(time.Hour), now.Add(6*time.Minute), "attacker"); !errors.Is(err, ErrTokenReused) {
+		t.Fatalf("attacker replay = %v, want ErrTokenReused", err)
+	}
+	// Now r3 is also revoked because its family was revoked.
+	if _, err := migrated.RotateRefresh(ctx, []byte("r3"), []byte("r5"), now.Add(time.Hour), now.Add(7*time.Minute), "att-2"); !errors.Is(err, ErrTokenReused) {
+		t.Fatalf("family after theft = %v, want ErrTokenReused", err)
+	}
+}

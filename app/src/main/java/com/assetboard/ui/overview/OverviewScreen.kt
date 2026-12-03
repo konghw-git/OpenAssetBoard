@@ -101,11 +101,8 @@ import com.assetboard.ui.components.tilt
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.theme.OnAurora
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -293,7 +290,11 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
     val state: StateFlow<OverviewState?> = container.repository.ledger
         .map { it?.let { l -> buildOverview(l) } }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            container.repository.ledger.value?.let { buildOverview(it) },
+        )
 
     val health: StateFlow<HealthState?> = combine(container.health.profile, container.health.measurements, ::HealthState)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -327,6 +328,18 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
         }
     }
 
+    fun enableAccount(r: AccountRowUi) = action {
+        val repo = container.repository
+        repo.setDisabled(r.account.id, false)
+        _events.tryEmit(UndoEvent("已恢复启用「${r.account.name.take(12)}」") { repo.setDisabled(r.account.id, true) })
+    }
+
+    fun deleteAccountPermanently(r: AccountRowUi) = action {
+        val repo = container.repository
+        val gone = repo.deleteAccountCascade(r.account.id)
+        _events.tryEmit(UndoEvent("已彻底删除「${r.account.name.take(12)}」") { repo.restoreAccount(gone) })
+    }
+
     /** The inline edit after a right swipe: a valuation now, if the amount changed. */
     fun setBalance(r: AccountRowUi, input: String, noun: String, onDone: () -> Unit) = action(onDone) {
         val value = Money.parse(input) ?: throw LedgerException("金额格式不对")
@@ -356,6 +369,7 @@ fun OverviewScreen(
     onHealth: (record: Boolean) -> Unit = {},
     onFood: (record: Boolean) -> Unit = {},
     onBills: () -> Unit = {},
+    onGroups: () -> Unit = {},
 ) {
     val container = LocalContainer.current
     val vm: OverviewViewModel = viewModel { OverviewViewModel(container) }
@@ -431,16 +445,16 @@ fun OverviewScreen(
                 !s.hasGroups -> Welcome(Modifier.padding(padding), onStart = vm::seedGroups)
                 else -> BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
                     if (maxWidth >= 600.dp) {
-                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.weight(1.1f), icon = Icons.AutoMirrored.Outlined.ReceiptLong) {
-                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState), state = listState, contentPadding = PaddingValues(start = 16.dp, top = pullTop, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState), state = listState, contentPadding = PaddingValues(start = 16.dp, top = pullTop, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     item { Box(Modifier.appear(0)) { hero(s) } }
-                                    accountSections(s, onOpenAccount, onAddAccount, rows, first = 1)
+                                    accountSections(s, onOpenAccount, onAddAccount, onGroups, vm::enableAccount, vm::deleteAccountPermanently, rows, first = 1)
                                 }
                             }
                             Column(
-                                Modifier.weight(0.9f).verticalScrollWithIndicator(rememberScrollState()).padding(end = 16.dp, bottom = 32.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                Modifier.weight(0.9f).verticalScrollWithIndicator(rememberScrollState()).padding(end = 16.dp, bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 TrendCard(s, onTrend)
                                 RecentStocktakes(s, onEditStocktake)
@@ -453,15 +467,13 @@ fun OverviewScreen(
                             LazyColumn(
                                 Modifier.fillMaxSize().imePadding().scrollIndicator(listState),
                                 state = listState,
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pullTop, bottom = 32.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pullTop, bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 item { Box(Modifier.appear(0)) { hero(s) } }
-                                // Today's food and weight right under the figure, before the accounts.
                                 item(key = "tiles") { Box(Modifier.appear(1)) { Tiles(food, health, onFood, onHealth) } }
-                                // This month's 记账, which the pull above records into.
                                 ledger?.let { l -> item(key = "bills") { Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } } }
-                                accountSections(s, onOpenAccount, onAddAccount, rows, first = 3)
+                                accountSections(s, onOpenAccount, onAddAccount, onGroups, vm::enableAccount, vm::deleteAccountPermanently, rows, first = 3)
                             }
                         }
                     }
@@ -475,20 +487,28 @@ fun OverviewScreen(
 private const val PULL_HINT = "下拉记一笔"
 private const val PULL_ARMED = "松手记一笔"
 
-private fun LazyListScope.accountSections(s: OverviewState, onOpenAccount: (String) -> Unit, onAddAccount: (String?) -> Unit, rows: RowActions, first: Int) {
-    item(key = "accounts") { Box(Modifier.appear(first)) { AccountsCard(s, onOpenAccount, onAddAccount, rows) } }
-    if (s.disabled.isNotEmpty()) item(key = "disabled") { DisabledCard(s.disabled, onOpenAccount) }
+private fun LazyListScope.accountSections(
+    s: OverviewState,
+    onOpenAccount: (String) -> Unit,
+    onAddAccount: (String?) -> Unit,
+    onGroups: () -> Unit,
+    onEnableDisabled: (AccountRowUi) -> Unit,
+    onDeleteDisabled: (AccountRowUi) -> Unit,
+    rows: RowActions,
+    first: Int,
+) {
+    item(key = "accounts") { Box(Modifier.appear(first)) { AccountsCard(s, onOpenAccount, onAddAccount, onGroups, rows) } }
+    if (s.disabled.isNotEmpty()) item(key = "disabled") { DisabledCard(s.disabled, onOpenAccount, onEnableDisabled, onDeleteDisabled) }
 }
 
 /**
- * One primary figure, its supporting totals and two actionable details, on warm glass whose
- * colour drifts slowly under it; each group's share of the assets sits beside the figure as a
- * compact legend, so the page needs no separate allocation card.
+ * One primary figure, its supporting totals and two actionable details, on warm glass;
+ * each group's share of the assets sits beside the figure as a compact legend.
  */
 @Composable
 private fun Hero(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal: () -> Unit, onCash: () -> Unit) {
     val aurora = AppTheme.extra.aurora
-    Box(Modifier.fillMaxWidth().tilt().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(20.dp)) {
+    Box(Modifier.fillMaxWidth().tilt().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(horizontal = 18.dp, vertical = 14.dp)) {
         OnAurora { HeroContent(s, goal, onStocktake, onGoal, onCash) }
     }
 }
@@ -510,12 +530,17 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
                     Text("净资产", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
                     IconButton(
                         onClick = {
-                                settings.setBool(settings.hideAmounts, !hidden)
-                                container.appScope.launch { com.assetboard.widget.NetWorthWidget.refresh(context) }
-                        }, modifier = Modifier.size(48.dp),
+                            settings.setBool(settings.hideAmounts, !hidden)
+                            container.appScope.launch { com.assetboard.widget.NetWorthWidget.refresh(context) }
+                        },
+                        modifier = Modifier.size(32.dp),
                     ) {
-                        Icon(if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            if (hidden) "显示金额" else "隐藏金额", tint = extra.onHeroMuted, modifier = Modifier.size(18.dp))
+                        Icon(
+                            if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            if (hidden) "显示金额" else "隐藏金额",
+                            tint = extra.onHeroMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
                 Text(
@@ -526,7 +551,7 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
             }
             if (s.hasAccounts) StocktakeButton(onStocktake)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             // Beside the figure when there is room; on a narrow phone, or with a figure too long
             // to share the line, the shares go under it rather than clipping the amount. The
@@ -580,69 +605,58 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
                     }
                 }
                 if (!beside && s.allocation.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     AllocationStrip(s.allocation)
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(12.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val debtLabel = "总负债" + if (s.totals.assets > 0) " · " + amount(Money.percent(-s.totals.liabilities, s.totals.assets)) else ""
             if (maxWidth / LocalDensity.current.fontScale < 280.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeroStat("总资产", s.totals.assets, Modifier.fillMaxWidth())
                     HeroStat(debtLabel, -s.totals.liabilities, Modifier.fillMaxWidth())
                 }
             } else {
                 Row(verticalAlignment = Alignment.Bottom) {
                     HeroStat("总资产", s.totals.assets, Modifier.weight(1f))
-                    Box(Modifier.padding(horizontal = 16.dp).width(1.dp).height(32.dp).background(extra.onHero.copy(alpha = 0.14f)))
+                    Box(Modifier.padding(horizontal = 14.dp).width(1.dp).height(28.dp).background(extra.onHero.copy(alpha = 0.14f)))
                     HeroStat(debtLabel, -s.totals.liabilities, Modifier.weight(1f))
                 }
             }
         }
         if (s.hasAccounts) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             HeroGauges(s, goal, onCash, onGoal)
         }
     }
 }
 
-/** A flame pill on the warm card, the one way into a stocktake, with a gloss that breathes. */
+/** A crisp flame pill on the warm card, the one way into a stocktake. */
 @Composable
 private fun StocktakeButton(onClick: () -> Unit) {
     val aurora = AppTheme.extra.aurora
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
-    val glow = rememberInfiniteTransition(label = "stocktake")
-        .animateFloat(0.35f, 0.75f, infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow")
     val flame = aurora.flame.last()
     Row(
         Modifier
             .pressScale(source, 0.92f)
-            .drawBehind {
-                // A soft halo in the flame's colour that swells and settles.
-                val r = size.height * 0.9f
-                drawRoundRect(
-                    Brush.radialGradient(listOf(flame.copy(alpha = 0.32f * glow.value), Color.Transparent), center = center, radius = size.width * 0.75f),
-                    topLeft = Offset(-r * 0.4f, -r * 0.3f), size = Size(size.width + r * 0.8f, size.height + r * 0.6f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r),
-                )
-            }
-            .shadow(8.dp, shape, ambientColor = flame, spotColor = flame)
+            .shadow(6.dp, shape, ambientColor = flame, spotColor = flame)
             .clip(shape)
             .background(Brush.linearGradient(aurora.flame))
             .drawWithContent {
                 drawContent()
-                drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.Transparent), endY = size.height * 0.55f))
+                drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.26f), Color.Transparent), endY = size.height * 0.55f))
             }
             .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(46.dp)
-            .padding(start = 12.dp, end = 16.dp),
+            .height(40.dp)
+            .padding(start = 11.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Checklist, null, tint = aurora.onFlame, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
+        Icon(Icons.Rounded.Checklist, null, tint = aurora.onFlame, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(5.dp))
         Text("盘点", color = aurora.onFlame, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -741,7 +755,7 @@ private fun GaugeTile(
             .border(1.dp, Brush.verticalGradient(listOf(extra.aurora.paneRim, extra.aurora.paneRim.copy(alpha = 0.1f))), RoundedCornerShape(18.dp))
             .then(if (onClick != null) Modifier.clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) {}
-            .padding(12.dp),
+            .padding(horizontal = 11.dp, vertical = 9.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = iconTint, modifier = Modifier.size(13.dp))
@@ -750,14 +764,14 @@ private fun GaugeTile(
         }
         Text(
             value, color = valueColor, style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp),
         )
-        Spacer(Modifier.weight(1f).heightIn(min = 7.dp))
+        Spacer(Modifier.weight(1f).heightIn(min = 5.dp))
         if (showBar) Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(extra.aurora.flame.first().copy(alpha = 0.18f)), content = bar)
-        else Spacer(Modifier.height(4.dp))
+        else Spacer(Modifier.height(3.dp))
         Text(
             caption, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
@@ -892,17 +906,29 @@ private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave:
  * opens or folds them all at once.
  */
 @Composable
-private fun AccountsCard(s: OverviewState, onOpenAccount: (String) -> Unit, onAddAccount: (String?) -> Unit, rows: RowActions) {
+private fun AccountsCard(
+    s: OverviewState,
+    onOpenAccount: (String) -> Unit,
+    onAddAccount: (String?) -> Unit,
+    onGroups: () -> Unit,
+    rows: RowActions,
+) {
     val cs = MaterialTheme.colorScheme
     var open by rememberSaveable { mutableStateOf(listOf<String>()) }
     val all = s.groups.map { it.group.id }
     val allOpen = all.isNotEmpty() && open.containsAll(all)
     // A heading over the groups, then each group a glass card of its own.
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("账户", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.width(8.dp))
             Text("${s.groups.sumOf { it.rows.size }} 个", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text(
+                "分组",
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onGroups).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
             Text(
                 if (allOpen) "全部收起" else "全部展开",
                 style = MaterialTheme.typography.labelLarge, color = cs.primary,
@@ -1200,31 +1226,62 @@ fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 20.
 }
 
 @Composable
-private fun DisabledCard(rows: List<AccountRowUi>, onOpenAccount: (String) -> Unit) {
+private fun DisabledCard(
+    rows: List<AccountRowUi>,
+    onOpenAccount: (String) -> Unit,
+    onEnable: (AccountRowUi) -> Unit,
+    onDelete: (AccountRowUi) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
     var open by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<AccountRowUi?>(null) }
     SectionCard {
         ListRow(
             title = "已停用（${rows.size}）",
-            subtitle = "不计入净资产",
+            subtitle = "不计入净资产 · 可重新启用或彻底删除",
             onClick = { open = !open },
             chevron = false,
-            trailing = { Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            trailing = { Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = cs.onSurfaceVariant) },
         )
-        AnimatedVisibility(open, enter = expandVertically(Motion.soft()) + fadeIn(tween(220, delayMillis = 60)), exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120))) {
+        AnimatedVisibility(open, enter = expandVertically(Motion.soft()) + fadeIn(tween(200, delayMillis = 40)), exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120))) {
             Column {
                 rows.forEach { r ->
-                    RowDivider(startIndent = 64.dp)
-                    AccountRow(r, onClick = { onOpenAccount(r.account.id) })
+                    RowDivider(startIndent = 60.dp)
+                    Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            AccountRow(r, onClick = { onOpenAccount(r.account.id) }, horizontalPadding = 16.dp)
+                        }
+                        TextButton(onClick = { onEnable(r) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text("启用", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = { confirmDelete = r }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text("删除", style = MaterialTheme.typography.labelMedium, color = cs.error)
+                        }
+                    }
                 }
             }
         }
+    }
+    confirmDelete?.let { target ->
+        ConfirmDialog(
+            title = "彻底删除「${target.account.name}」？",
+            text = "该账户及其估值、单边流水会一并删除；与其它存活账户之间的转账会保留对方账户的进出记录，支持撤销。",
+            confirmLabel = "彻底删除",
+            destructive = true,
+            onConfirm = {
+                val chosen = target
+                confirmDelete = null
+                onDelete(chosen)
+            },
+            onDismiss = { confirmDelete = null },
+        )
     }
 }
 
 /** Today's food and the latest weigh-in, side by side and the same height. */
 @Composable
 private fun Tiles(food: FoodState?, health: HealthState?, onFood: (record: Boolean) -> Unit, onHealth: (record: Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val tile = Modifier.weight(1f).fillMaxHeight()
         // Each held open while it loads, so neither tile jumps from full width to half.
         if (food != null) FoodTile(food, onFood, tile) else Spacer(tile)
@@ -1257,17 +1314,17 @@ private fun Tile(
                     drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), c, r), r, c)
                 }
                 .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-                .padding(16.dp),
+                .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
-            Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = accent, modifier = Modifier.size(16.dp))
+            Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(15.dp))
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f))
                 action?.invoke()
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             content()
         }
     }
@@ -1316,8 +1373,8 @@ private fun FoodTile(f: FoodState, onFood: (record: Boolean) -> Unit, modifier: 
         },
     ) {
         if (f.entries.isEmpty()) {
-            Text("还没有记录", style = MaterialTheme.typography.titleMedium)
-            Text("估个大概的热量就能记", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            Text("记录今日热量", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.
@@ -1393,8 +1450,8 @@ private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modi
         },
     ) {
         if (latest == null) {
-            Text("还没有记录", style = MaterialTheme.typography.titleMedium)
-            Text("每天称一次，没称的日子空着就好", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            Text("记录今日体重", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text("追踪体重与 BMI 趋势", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.

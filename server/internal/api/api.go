@@ -67,10 +67,10 @@ func New(cfg Config) (*Server, error) {
 		cfg.Hasher = auth.NewHasher()
 	}
 	if cfg.AccessTTL <= 0 {
-		cfg.AccessTTL = 15 * time.Minute
+		cfg.AccessTTL = time.Hour
 	}
 	if cfg.RefreshTTL <= 0 {
-		cfg.RefreshTTL = 30 * 24 * time.Hour
+		cfg.RefreshTTL = 3650 * 24 * time.Hour
 	}
 	if cfg.MaxBlobBytes <= 0 {
 		cfg.MaxBlobBytes = 32 << 20
@@ -125,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/logout", s.logout)
 	mux.Handle("POST /v1/auth/password", s.requireAuth(s.changePassword))
 	mux.Handle("GET /v1/me", s.requireAuth(s.me))
+	mux.Handle("GET /v1/me/ai", s.requireAuth(s.getAI))
+	mux.Handle("PUT /v1/me/ai", s.requireAuth(s.putAI))
 	mux.Handle("GET /v1/sync/meta", s.requireAuth(s.syncMeta))
 	mux.Handle("GET /v1/sync", s.requireAuth(s.getSync))
 	mux.Handle("PUT /v1/sync", s.requireAuth(s.putSync))
@@ -353,7 +355,12 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	rt, err := s.store.RotateRefresh(r.Context(), auth.HashToken(req.RefreshToken), newHash, now.Add(s.refreshTTL), now)
+	attemptID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(attemptID) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Idempotency-Key is too long")
+		return
+	}
+	rt, err := s.store.RotateRefresh(r.Context(), auth.HashToken(req.RefreshToken), newHash, now.Add(s.refreshTTL), now, attemptID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrTokenReused) {
 			unauthorized(w)
@@ -469,6 +476,64 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, _ *http.Request, user store.User) {
 	writeJSON(w, http.StatusOK, userDTO{ID: user.ID, Username: user.Username})
+}
+
+type aiConfigDTO struct {
+	APIKey    string `json:"apiKey"`
+	BaseURL   string `json:"baseUrl"`
+	Model     string `json:"model"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+func (s *Server) getAI(w http.ResponseWriter, r *http.Request, user store.User) {
+	cfg, err := s.store.GetAIConfig(r.Context(), user.ID)
+	if err != nil {
+		s.log.Error("read ai config", "user", user.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, aiConfigDTO{
+		APIKey:    cfg.APIKey,
+		BaseURL:   cfg.BaseURL,
+		Model:     cfg.Model,
+		UpdatedAt: cfg.UpdatedAt,
+	})
+}
+
+func (s *Server) putAI(w http.ResponseWriter, r *http.Request, user store.User) {
+	var req aiConfigDTO
+	if !decodeJSON(w, r, &req, 64<<10) {
+		return
+	}
+	req.APIKey = strings.TrimSpace(req.APIKey)
+	req.BaseURL = strings.TrimSpace(req.BaseURL)
+	req.Model = strings.TrimSpace(req.Model)
+	if len(req.APIKey) > 512 || len(req.BaseURL) > 512 || len(req.Model) > 256 {
+		writeError(w, http.StatusBadRequest, "bad_request", "AI configuration field is too long")
+		return
+	}
+	nowMs := s.now().UnixMilli()
+	// Clamp far-future client clocks so a skewed clock cannot lock out future edits.
+	if req.UpdatedAt <= 0 || req.UpdatedAt > nowMs+24*3600_000 {
+		req.UpdatedAt = nowMs
+	}
+	saved, err := s.store.PutAIConfig(r.Context(), user.ID, store.AIConfig{
+		APIKey:    req.APIKey,
+		BaseURL:   req.BaseURL,
+		Model:     req.Model,
+		UpdatedAt: req.UpdatedAt,
+	})
+	if err != nil {
+		s.log.Error("write ai config", "user", user.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, aiConfigDTO{
+		APIKey:    saved.APIKey,
+		BaseURL:   saved.BaseURL,
+		Model:     saved.Model,
+		UpdatedAt: saved.UpdatedAt,
+	})
 }
 
 func (s *Server) issueTokens(ctx context.Context, userID string, now time.Time) (string, string, error) {

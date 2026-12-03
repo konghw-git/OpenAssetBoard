@@ -544,6 +544,47 @@ export function completeTodo(d,id,now=Date.now()) {
   if(!ended&&t.deadline)t.deadline=addDays(t.deadline,Math.round((day(next)-day(t.planDate))/86400000));
   if(!ended)t.planDate=next;t.repeatEndedAt=ended?now:null;t.occurrenceCount++;t.revision++;t.stateSeq++;t.snoozeAt=null;
 }
+export function deleteAccountCascade(d, id) {
+  const a = d.accounts.find(x => x.id === id);
+  ensure(a, '记录不存在');
+  const keptFlows = [];
+  for (const f of d.flows) {
+    if (f.fromAccountId !== id && f.toAccountId !== id) {
+      keptFlows.push(f);
+      continue;
+    }
+    const otherId = f.fromAccountId === id ? f.toAccountId : f.fromAccountId;
+    const other = otherId && otherId !== id ? d.accounts.find(x => x.id === otherId) : null;
+    if (!other) continue;
+    const note = f.note && f.note.trim() ? f.note : `原关联账户「${a.name}」已删除`;
+    if (f.fromAccountId === id) {
+      const nextKind = other.kind === 'INVESTMENT' && f.kind === 'BUY' ? 'BUY' : 'EXTERNAL_IN';
+      if (f.feeOn === 'TO') {
+        keptFlows.push({ ...f, kind: nextKind, fromAccountId: null, category: null, note });
+      } else if (f.amount - f.fee > 0) {
+        keptFlows.push({ ...f, kind: nextKind, fromAccountId: null, amount: f.amount - f.fee, fee: 0, feeOn: 'TO', category: null, note });
+      }
+    } else {
+      const nextKind = other.kind === 'INVESTMENT' && (f.kind === 'SELL' || f.kind === 'DIVIDEND') ? f.kind : 'EXTERNAL_OUT';
+      if (f.feeOn === 'FROM') {
+        keptFlows.push({ ...f, kind: nextKind, toAccountId: null, category: null, note });
+      } else {
+        keptFlows.push({ ...f, kind: nextKind, toAccountId: null, fee: 0, feeOn: 'FROM', category: null, note });
+      }
+    }
+  }
+  d.flows = keptFlows;
+  const affectedSnapshots = new Set(d.snapshotItems.filter(i => i.accountId === id).map(i => i.snapshotId));
+  d.snapshotItems = d.snapshotItems.filter(i => i.accountId !== id);
+  d.valuations = d.valuations.filter(v => v.accountId !== id);
+  for (const sid of affectedSnapshots) {
+    if (!d.snapshotItems.some(i => i.snapshotId === sid)) {
+      d.valuations = d.valuations.filter(v => v.snapshotId !== sid);
+      d.snapshots = d.snapshots.filter(s => s.id !== sid);
+    }
+  }
+  d.accounts = d.accounts.filter(x => x.id !== id);
+}
 export function remove(d,table,id) {
   const r=d[table].find(r=>r.id===id);ensure(r,'记录不存在');
   if(table==='accounts'){const has=d.flows.some(f=>f.fromAccountId===id||f.toAccountId===id)||d.valuations.filter(v=>v.accountId===id).length>1||d.snapshotItems.some(i=>i.accountId===id);if(has)r.isDisabled=true;else {d.accounts=d.accounts.filter(a=>a.id!==id);d.valuations=d.valuations.filter(v=>v.accountId!==id);}return;}

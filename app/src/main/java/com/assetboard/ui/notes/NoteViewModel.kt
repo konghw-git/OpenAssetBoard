@@ -7,6 +7,7 @@ import com.assetboard.data.Note
 import com.assetboard.data.NoteSession
 import com.assetboard.data.NoteSource
 import com.assetboard.data.NoteTopic
+import com.assetboard.data.ai.AiException
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.AiEdit
 import com.assetboard.domain.DocKind
@@ -118,6 +119,7 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
     /** The AI pass running right now, if any: its buttons stay busy meanwhile. */
     val aiBusy = MutableStateFlow<AiAction?>(null)
     val aiPreview = MutableStateFlow("")
+    val needAiSetup = MutableSharedFlow<AiAction>(extraBufferCapacity = 1)
     private var aiJob: kotlinx.coroutines.Job? = null
 
     fun cancelAi() { aiJob?.cancel() }
@@ -139,14 +141,27 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
         aiBusy.value = kind
         aiJob = launchBound {
             try {
-                val out = AiEdit.editText({ system, user ->
-                    aiPreview.value = ""
-                    container.ai.stream(system, user) { partial ->
-                        if (_session.value === session && session.text.value == text) {
-                            aiPreview.value = AiEdit.stripFrame(AiEdit.unwrap(partial))
-                        } else aiPreview.value = ""
-                    }
-                }, kind, DocKind.NOTE, text, range)
+                val out = if (kind == AiAction.SUMMARIZE) {
+                    val targetText = text.substring(range)
+                    val summary = AiEdit.unwrap(
+                        container.ai.stream(AiEdit.SUMMARIZE_SYSTEM_NOTE, AiEdit.editUser(targetText)) { partial ->
+                            if (_session.value === session && session.text.value == text) {
+                                aiPreview.value = AiEdit.stripFrame(AiEdit.unwrap(partial))
+                            } else aiPreview.value = ""
+                        },
+                    ).let(AiEdit::stripFrame).trim()
+                    if (!AiEdit.valid(AiAction.SUMMARIZE, targetText, summary) || summary.isBlank()) targetText
+                    else spliceSummary(targetText, summary)
+                } else {
+                    AiEdit.editText({ system, user ->
+                        aiPreview.value = ""
+                        container.ai.stream(system, user) { partial ->
+                            if (_session.value === session && session.text.value == text) {
+                                aiPreview.value = AiEdit.stripFrame(AiEdit.unwrap(partial))
+                            } else aiPreview.value = ""
+                        }
+                    }, kind, DocKind.NOTE, text, range)
+                }
                 if (_session.value !== session || session.text.value != text) {
                     messages.tryEmit("文本已改动，AI 的结果没有应用")
                 } else if (out == text.substring(range)) {
@@ -154,6 +169,7 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
                 } else {
                     apply(AiEdit.replace(text, range.first, range.last + 1, out))
                     messages.tryEmit(when {
+                        kind == AiAction.SUMMARIZE -> "已提炼要点与待办，可在工具栏撤销"
                         kind == AiAction.POLISH -> "已润色，可在工具栏撤销"
                         range.first == 0 && range.last == text.lastIndex -> "已排版，大纲已同步更新"
                         else -> "已排版选中内容"
@@ -161,13 +177,36 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: AiException) {
+                if (e.missingKey) needAiSetup.tryEmit(kind)
+                else messages.tryEmit("${aiActionLabel(kind)}失败：${e.message ?: "未知错误"}")
             } catch (e: Exception) {
-                messages.tryEmit("${if (kind == AiAction.POLISH) "润色" else "AI 排版"}失败：${e.message ?: "未知错误"}")
+                messages.tryEmit("${aiActionLabel(kind)}失败：${e.message ?: "未知错误"}")
             } finally {
                 aiPreview.value = ""
                 aiBusy.value = null
             }
         }
+    }
+
+    private fun aiActionLabel(kind: AiAction): String = when (kind) {
+        AiAction.POLISH -> "润色"
+        AiAction.SUMMARIZE -> "AI 提炼"
+        AiAction.FORMAT -> "AI 排版"
+        AiAction.GENERATE -> "AI 生成"
+    }
+
+    private fun spliceSummary(targetText: String, summary: String): String {
+        val trimmed = targetText.trimStart('\r', '\n')
+        if (trimmed.startsWith("# ")) {
+            val nl = trimmed.indexOf('\n')
+            if (nl > 0) {
+                val title = trimmed.substring(0, nl).trimEnd()
+                val rest = trimmed.substring(nl + 1).trimStart('\r', '\n')
+                return "$title\n\n$summary\n\n$rest"
+            }
+        }
+        return "$summary\n\n$targetText"
     }
 
     /** Going to the background or putting the keyboard away. */

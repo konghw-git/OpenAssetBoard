@@ -229,11 +229,11 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
         },
         bottomBar = {
             if (ui.loaded && ui.rows.isNotEmpty()) {
-                Surface(color = MaterialTheme.colorScheme.background) {
+                Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) {
                     Button(
                         onClick = { vm.save(onBack) },
                         enabled = ui.valid,
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 10.dp).height(52.dp),
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
                     ) {
                         Text(
                             when {
@@ -270,8 +270,8 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
                 .padding(padding)
                 .verticalScrollWithIndicator(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SummaryCard(ui, onPickDate = { pickDate = true })
             ui.rows.groupBy { it.group?.id }.forEach { (_, rows) ->
@@ -316,7 +316,7 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
 private fun SummaryCard(ui: StocktakeUi, onPickDate: () -> Unit) {
     val extra = AppTheme.extra
     val diff = ui.netAfter - ui.netBefore
-    SectionCard(contentPadding = PaddingValues(20.dp)) {
+    SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("盘点时间", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             AssistChip(
@@ -325,7 +325,7 @@ private fun SummaryCard(ui: StocktakeUi, onPickDate: () -> Unit) {
                 leadingIcon = { Icon(Icons.Default.CalendarMonth, null, Modifier.padding(start = 2.dp)) },
             )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         Text("净资产", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (ui.valid) {
             MoneyText(ui.netAfter, style = MaterialTheme.typography.headlineMedium)
@@ -359,7 +359,7 @@ private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit) 
     val extra = AppTheme.extra
     val group = rows.first().group
     SectionCard {
-        Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Dot(extra.group(group?.colorIndex ?: 0), 8.dp)
             Spacer(Modifier.width(8.dp))
             Text(group?.name ?: "", style = MaterialTheme.typography.titleSmall)
@@ -369,7 +369,7 @@ private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit) 
             }
         }
         rows.forEachIndexed { i, r ->
-            if (i > 0) HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            if (i > 0) HorizontalDivider(Modifier.padding(start = 62.dp), color = MaterialTheme.colorScheme.outlineVariant)
             StockRowItem(r, onInput)
         }
     }
@@ -387,12 +387,12 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (r.changed) cs.primaryContainer.copy(alpha = 0.35f) else cs.surfaceContainer)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .background(if (r.changed) cs.primary.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included)
-            Spacer(Modifier.width(14.dp))
+            AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 34.dp)
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sub = if (r.changed) "原 " + amount(Money.format(r.original)) else r.account.purpose.orEmpty()
@@ -424,9 +424,9 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
                         .semantics { contentDescription = "${r.account.name}金额" }
                         .onFocusChanged { focused = it.isFocused }
                         .clip(MaterialTheme.shapes.small)
-                        .background(cs.surfaceContainerHigh)
-                        .border(1.dp, if (invalid) cs.error else if (r.changed) cs.primary else cs.surfaceContainerHigh, MaterialTheme.shapes.small)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .background(if (focused || r.changed) cs.primary.copy(alpha = 0.08f) else cs.onSurface.copy(alpha = 0.06f))
+                        .border(1.dp, if (invalid) cs.error else if (r.changed || focused) cs.primary else cs.outlineVariant.copy(alpha = 0.6f), MaterialTheme.shapes.small)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 )
                 if (r.changed) {
                     val d = r.stored(r.parsed!!) - r.stored(r.original)

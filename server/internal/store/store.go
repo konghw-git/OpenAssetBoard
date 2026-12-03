@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 var (
 	ErrNotFound          = errors.New("not found")
@@ -47,6 +47,13 @@ type RefreshToken struct {
 	UserID    string
 	FamilyID  string
 	ExpiresAt time.Time
+}
+
+type AIConfig struct {
+	APIKey    string
+	BaseURL   string
+	Model     string
+	UpdatedAt int64
 }
 
 type BlobMeta struct {
@@ -86,7 +93,8 @@ var schema = []string{
 		expires_at INTEGER NOT NULL,
 		created_at INTEGER NOT NULL,
 		revoked_at INTEGER,
-		replaced_by BLOB
+		replaced_by BLOB,
+		attempt_id TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS refresh_tokens_family ON refresh_tokens(family_id)`,
 	`CREATE INDEX IF NOT EXISTS refresh_tokens_user ON refresh_tokens(user_id)`,
@@ -112,6 +120,16 @@ var schema = []string{
 		data BLOB NOT NULL,
 		created_at INTEGER NOT NULL,
 		PRIMARY KEY (user_id, revision)
+	)`,
+}
+
+var schemaV2 = []string{
+	`CREATE TABLE IF NOT EXISTS user_ai_configs (
+		user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+		api_key TEXT NOT NULL DEFAULT '',
+		base_url TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL DEFAULT 0
 	)`,
 }
 
@@ -155,9 +173,23 @@ func (s *Store) migrate(ctx context.Context) error {
 	if v == schemaVersion {
 		return nil
 	}
-	for _, stmt := range schema {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("migrate: %w", err)
+	if v < 1 {
+		for _, stmt := range schema {
+			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate v1: %w", err)
+			}
+		}
+	}
+	if v < 2 {
+		if v >= 1 {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE refresh_tokens ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("migrate v2 refresh_tokens: %w", err)
+			}
+		}
+		for _, stmt := range schemaV2 {
+			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate v2: %w", err)
+			}
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
@@ -288,8 +320,14 @@ func (s *Store) CreateRefreshToken(ctx context.Context, userID, familyID string,
 }
 
 // RotateRefresh consumes oldHash and issues newHash in the same family. Presenting a token
-// that was already rotated revokes the whole family: that pattern means the token leaked.
-func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expiresAt, now time.Time) (RefreshToken, error) {
+// that was already rotated revokes the whole family unless the caller proves it is retrying
+// the exact same network-dropped refresh attempt (matching non-empty attemptID while the
+// replacement token has never been used).
+func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expiresAt, now time.Time, attemptID ...string) (RefreshToken, error) {
+	attempt := ""
+	if len(attemptID) > 0 {
+		attempt = strings.TrimSpace(attemptID[0])
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return RefreshToken{}, err
@@ -299,31 +337,66 @@ func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expi
 	var rt RefreshToken
 	var exp int64
 	var revoked sql.NullInt64
+	var replacedBy []byte
+	var prevAttempt string
 	err = tx.QueryRowContext(ctx,
-		`SELECT user_id, family_id, expires_at, revoked_at FROM refresh_tokens WHERE token_hash = ?`, oldHash).
-		Scan(&rt.UserID, &rt.FamilyID, &exp, &revoked)
+		`SELECT user_id, family_id, expires_at, revoked_at, replaced_by, attempt_id FROM refresh_tokens WHERE token_hash = ?`, oldHash).
+		Scan(&rt.UserID, &rt.FamilyID, &exp, &revoked, &replacedBy, &prevAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefreshToken{}, ErrNotFound
 	}
 	if err != nil {
 		return RefreshToken{}, err
 	}
+	consumeHash := oldHash
 	if revoked.Valid {
-		if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
-			return RefreshToken{}, err
+		// Walk any chain of retries belonging to this same attemptID: if the client timed out
+		// twice on a flaky link, every unconsumed step carries the same attemptID.
+		recovered := false
+		if attempt != "" && prevAttempt == attempt && len(replacedBy) > 0 {
+			cur := replacedBy
+			for steps := 0; steps < 5 && len(cur) > 0; steps++ {
+				var cExp int64
+				var cRev sql.NullInt64
+				var cNext []byte
+				var cAttempt string
+				cErr := tx.QueryRowContext(ctx,
+					`SELECT expires_at, revoked_at, replaced_by, attempt_id FROM refresh_tokens WHERE token_hash = ?`, cur).
+					Scan(&cExp, &cRev, &cNext, &cAttempt)
+				if cErr != nil {
+					break
+				}
+				if !cRev.Valid {
+					if cExp > now.Unix() {
+						consumeHash = cur
+						exp = cExp
+						recovered = true
+					}
+					break
+				}
+				if cAttempt != attempt {
+					break
+				}
+				cur = cNext
+			}
 		}
-		if err := tx.Commit(); err != nil {
-			return RefreshToken{}, err
+		if !recovered {
+			if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
+				return RefreshToken{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return RefreshToken{}, err
+			}
+			return RefreshToken{}, ErrTokenReused
 		}
-		return RefreshToken{}, ErrTokenReused
 	}
 	if exp <= now.Unix() {
 		return RefreshToken{}, ErrNotFound
 	}
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ? WHERE token_hash = ? AND revoked_at IS NULL`,
-		now.Unix(), newHash, oldHash)
+		`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ?, attempt_id = ? WHERE token_hash = ? AND revoked_at IS NULL`,
+		now.Unix(), newHash, attempt, consumeHash)
 	if err != nil {
 		return RefreshToken{}, err
 	}
@@ -565,6 +638,60 @@ func (s *Store) ListRevisions(ctx context.Context, userID string, limit int) ([]
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------- user AI config
+
+func (s *Store) GetAIConfig(ctx context.Context, userID string) (AIConfig, error) {
+	var cfg AIConfig
+	err := s.db.QueryRowContext(ctx, `
+		SELECT api_key, base_url, model, updated_at
+		FROM user_ai_configs WHERE user_id = ?`, userID).
+		Scan(&cfg.APIKey, &cfg.BaseURL, &cfg.Model, &cfg.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AIConfig{}, nil
+	}
+	if err != nil {
+		return AIConfig{}, err
+	}
+	return cfg, nil
+}
+
+// PutAIConfig stores the user's AI settings with last-writer-wins semantics so an older
+// unconfigured device never wipes a newer key bound to the account.
+func (s *Store) PutAIConfig(ctx context.Context, userID string, cfg AIConfig) (AIConfig, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AIConfig{}, err
+	}
+	defer tx.Rollback()
+
+	var current AIConfig
+	err = tx.QueryRowContext(ctx, `
+		SELECT api_key, base_url, model, updated_at
+		FROM user_ai_configs WHERE user_id = ?`, userID).
+		Scan(&current.APIKey, &current.BaseURL, &current.Model, &current.UpdatedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AIConfig{}, err
+	}
+	if err == nil && current.UpdatedAt > cfg.UpdatedAt {
+		return current, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO user_ai_configs(user_id, api_key, base_url, model, updated_at)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			api_key = excluded.api_key,
+			base_url = excluded.base_url,
+			model = excluded.model,
+			updated_at = excluded.updated_at`,
+		userID, cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.UpdatedAt); err != nil {
+		return AIConfig{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AIConfig{}, err
+	}
+	return cfg, nil
 }
 
 // ---------------------------------------------------------------- helpers

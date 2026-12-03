@@ -65,6 +65,15 @@ interface LedgerDao {
     @Query("SELECT * FROM valuations WHERE snapshot_id = :snapshotId")
     suspend fun valuationsOfSnapshot(snapshotId: String): List<Valuation>
 
+    @Query("SELECT * FROM valuations WHERE account_id = :accountId")
+    suspend fun valuationsOfAccount(accountId: String): List<Valuation>
+
+    @Query("SELECT * FROM flows WHERE from_account_id = :accountId OR to_account_id = :accountId")
+    suspend fun flowsOfAccount(accountId: String): List<MoneyFlow>
+
+    @Query("SELECT * FROM snapshot_items WHERE account_id = :accountId")
+    suspend fun snapshotItemsOfAccount(accountId: String): List<SnapshotItem>
+
     @Query("SELECT * FROM flows WHERE id = :id")
     suspend fun flow(id: String): MoneyFlow?
 
@@ -128,6 +137,7 @@ interface LedgerDao {
     @Delete suspend fun deleteValuation(valuation: Valuation)
     @Delete suspend fun deleteFlow(flow: MoneyFlow)
     @Delete suspend fun deleteSnapshot(snapshot: Snapshot)
+    @Delete suspend fun deleteSnapshotItem(item: SnapshotItem)
 
     // ------------------------------------------------------------ merge tombstones
 

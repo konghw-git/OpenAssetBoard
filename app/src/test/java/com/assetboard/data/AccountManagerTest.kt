@@ -60,6 +60,10 @@ class AccountManagerTest {
         var changePasswordError: Exception? = null
         var changePasswordSession = ServerSession("new-access", "new-refresh", 900, RemoteUser("a", "alice"))
         val passwordChanges = mutableListOf<Triple<String, String, String>>()
+        val refreshAttempts = mutableListOf<String?>()
+        var refreshError: Exception? = null
+        var remoteAi: com.assetboard.data.sync.RemoteAiConfig? = com.assetboard.data.sync.RemoteAiConfig()
+        var rejectAccessTokens = mutableSetOf<String>()
 
         override suspend fun probe(serverUrl: String): Long {
             probeCount++
@@ -76,7 +80,28 @@ class AccountManagerTest {
         }
 
         override suspend fun refresh(serverUrl: String, refreshToken: String) =
-            ServerSession("access2", "refresh2", 900, user)
+            refresh(serverUrl, refreshToken, null)
+
+        override suspend fun refresh(serverUrl: String, refreshToken: String, attemptId: String?): ServerSession {
+            refreshAttempts += attemptId
+            refreshError?.let { throw it }
+            return ServerSession("access2", "refresh2", 900, user)
+        }
+
+        override suspend fun getAiConfig(serverUrl: String, access: String): com.assetboard.data.sync.RemoteAiConfig? {
+            if (access in rejectAccessTokens) throw ApiException("unauthorized", status = 401, code = "unauthorized")
+            return remoteAi
+        }
+
+        override suspend fun putAiConfig(
+            serverUrl: String,
+            access: String,
+            config: com.assetboard.data.sync.RemoteAiConfig,
+        ): com.assetboard.data.sync.RemoteAiConfig? {
+            if (access in rejectAccessTokens) throw ApiException("unauthorized", status = 401, code = "unauthorized")
+            remoteAi = config
+            return config
+        }
 
         override suspend fun logout(serverUrl: String, refreshToken: String) {
             logouts++
@@ -98,6 +123,7 @@ class AccountManagerTest {
 
         override suspend fun meta(serverUrl: String, access: String): RemoteMeta {
             metaGate?.await()
+            if (access in rejectAccessTokens) throw ApiException("unauthorized", status = 401, code = "unauthorized")
             metaError?.let { throw it }
             return meta
         }
@@ -155,6 +181,7 @@ class AccountManagerTest {
     fun clear() {
         context.getSharedPreferences("profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("sessions", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         for (id in listOf(Profile.LOCAL_ID, "p-a", "p-b")) SessionStore(context, id).clear()
         for (name in listOf("asset-board.db", Profile.LOCAL_DB, "asset-board-p-a.db", "asset-board-p-b.db")) {
             for (suffix in listOf("", "-wal", "-shm")) File(context.getDatabasePath(name).path + suffix).delete()
@@ -515,7 +542,7 @@ class AccountManagerTest {
             val first = launch { container.account.syncNow() }
             withTimeout(5_000) { while (!container.account.state.value.busy) delay(10) }
             container.account.noteLocalChange()
-            delay(10_500)
+            delay(3_000)
             fake.metaGate = null
             val before = fake.uploads.size
             gate.complete(Unit)
@@ -544,6 +571,84 @@ class AccountManagerTest {
 
             fake.metaGate!!.complete(Unit)
             first.join()
+        } finally {
+            container.close()
+        }
+    }
+
+    @Test
+    fun anExpiredAccessTokenRefreshesAutomaticallyAndStaysSignedIn() = runBlocking {
+        val store = ProfileStore(context)
+        val profile = store.save(accountProfile())
+        store.setActive(profile.id)
+        val fake = FakeGateway()
+        val container = AppContainer(context, profile, profile.dbFile, store, {}, fake)
+        try {
+            container.account.login("https://example.com", "alice", "password")
+            // Server rejects the cached access-1 token (e.g. clock skew or server restart), while refresh-1 is valid.
+            fake.rejectAccessTokens.add("access-1")
+
+            assertEquals(SyncOutcome.DONE, container.account.syncNow())
+            assertTrue("expired access token must refresh instead of signing out", container.account.state.value.signedIn)
+            assertEquals("refresh2", SessionStore(context, profile.id).load())
+            assertEquals(1, fake.refreshAttempts.size)
+        } finally {
+            container.close()
+        }
+    }
+
+    @Test
+    fun aDroppedRefreshResponseRetriesWithTheSameIdempotencyKey() = runBlocking {
+        val store = ProfileStore(context)
+        val profile = store.save(accountProfile())
+        store.setActive(profile.id)
+        SessionStore(context, profile.id).save("refresh-initial")
+        val fake = FakeGateway().apply {
+            refreshError = ApiException("连接服务器超时", code = "network")
+        }
+        val container = AppContainer(context, profile, profile.dbFile, store, {}, fake)
+        try {
+            assertEquals(SyncOutcome.RETRY, container.account.syncNow())
+            assertTrue("network drop during refresh must keep the user signed in", container.account.state.value.signedIn)
+
+            // Next attempt after network recovery sends the exact same Idempotency-Key.
+            fake.refreshError = null
+            assertEquals(SyncOutcome.DONE, container.account.syncNow())
+            assertEquals(2, fake.refreshAttempts.size)
+            assertNotNull(fake.refreshAttempts[0])
+            assertEquals(fake.refreshAttempts[0], fake.refreshAttempts[1])
+            assertTrue(container.account.state.value.signedIn)
+        } finally {
+            container.close()
+        }
+    }
+
+    @Test
+    fun accountBoundAiConfigSyncsDownOnLoginAndUpOnEdit() = runBlocking {
+        val store = ProfileStore(context)
+        val local = store.active()
+        val fake = FakeGateway().apply {
+            remoteAi = com.assetboard.data.sync.RemoteAiConfig(
+                apiKey = "sk-account-bound",
+                baseUrl = "https://api.deepseek.com/v1",
+                model = "deepseek-chat",
+                updatedAt = 5_000L,
+            )
+        }
+        val container = AppContainer(context, local, local.dbFile, store, {}, fake)
+        try {
+            container.account.login("https://example.com", "alice", "password")
+            assertEquals("sk-account-bound", container.settings.aiApiKey.value)
+            assertEquals("https://api.deepseek.com/v1", container.settings.aiBaseUrl.value)
+            assertEquals("deepseek-chat", container.settings.aiModel.value)
+
+            // Updating AI config locally pushes the new bound config back to the account.
+            container.settings.setAiConfig("sk-updated", "https://api.openai.com/v1", "gpt-4o-mini")
+            withTimeout(5_000) {
+                while (fake.remoteAi?.apiKey != "sk-updated") delay(20)
+            }
+            assertEquals("https://api.openai.com/v1", fake.remoteAi?.baseUrl)
+            assertEquals("gpt-4o-mini", fake.remoteAi?.model)
         } finally {
             container.close()
         }

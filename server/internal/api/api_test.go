@@ -707,7 +707,7 @@ func TestNoPublicRegistration(t *testing.T) {
 
 func TestAuthIsRequired(t *testing.T) {
 	e := newTestEnv(t, nil)
-	for _, path := range []string{"/v1/me", "/v1/sync", "/v1/sync/meta", "/v1/sync/revisions"} {
+	for _, path := range []string{"/v1/me", "/v1/me/ai", "/v1/sync", "/v1/sync/meta", "/v1/sync/revisions"} {
 		if r := e.do(http.MethodGet, path, nil, nil); r.status != http.StatusUnauthorized {
 			t.Fatalf("%s without token = %d", path, r.status)
 		}
@@ -724,5 +724,82 @@ func TestRefreshAndLogoutRequireARequestShape(t *testing.T) {
 	}
 	if r := e.do(http.MethodPost, "/v1/auth/refresh", []byte(`not json`), nil); r.status != http.StatusBadRequest {
 		t.Fatalf("bad refresh json = %d", r.status)
+	}
+}
+
+func TestIdempotentRefreshRecoversDroppedResponse(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.createUser("alice", "password123")
+	_, refresh1 := e.login("alice", "password123")
+
+	body, _ := json.Marshal(refreshRequest{RefreshToken: refresh1})
+	headers := map[string]string{"Content-Type": "application/json", "Idempotency-Key": "attempt-xyz"}
+	r1 := e.do(http.MethodPost, "/v1/auth/refresh", body, headers)
+	if r1.status != http.StatusOK {
+		t.Fatalf("first refresh = %d body %s", r1.status, r1.body)
+	}
+	// Simulate network drop: client never saw r1, retries with the exact same Idempotency-Key.
+	e.clock.Advance(3 * time.Minute)
+	r2 := e.do(http.MethodPost, "/v1/auth/refresh", body, headers)
+	if r2.status != http.StatusOK {
+		t.Fatalf("idempotent retry = %d body %s", r2.status, r2.body)
+	}
+	var tr tokenResponse
+	decodeBody(t, r2, &tr)
+	// Subsequent normal refresh using the newly received token succeeds.
+	if r3 := e.refreshWith(tr.RefreshToken); r3.status != http.StatusOK {
+		t.Fatalf("follow-up refresh = %d body %s", r3.status, r3.body)
+	}
+}
+
+func TestAccountBoundAIConfigLWWAndIsolation(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.createUser("alice", "password123")
+	e.createUser("bob", "password123")
+	aliceAccess, _ := e.login("alice", "password123")
+	bobAccess, _ := e.login("bob", "password123")
+
+	// Empty initially.
+	r := e.get(aliceAccess, "/v1/me/ai", nil)
+	if r.status != http.StatusOK {
+		t.Fatalf("initial get ai = %d body %s", r.status, r.body)
+	}
+	var cfg aiConfigDTO
+	decodeBody(t, r, &cfg)
+	if cfg.APIKey != "" || cfg.UpdatedAt != 0 {
+		t.Fatalf("initial ai = %+v", cfg)
+	}
+
+	// Alice binds her API key.
+	putBody, _ := json.Marshal(aiConfigDTO{
+		APIKey:    "sk-alice-123",
+		BaseURL:   "https://api.deepseek.com/v1",
+		Model:     "deepseek-chat",
+		UpdatedAt: 2000,
+	})
+	putResp := e.do(http.MethodPut, "/v1/me/ai", putBody, map[string]string{
+		"Authorization": "Bearer " + aliceAccess,
+		"Content-Type":  "application/json",
+	})
+	if putResp.status != http.StatusOK {
+		t.Fatalf("put ai = %d body %s", putResp.status, putResp.body)
+	}
+
+	// An older device sending an outdated timestamp does not overwrite Alice's newer key.
+	staleBody, _ := json.Marshal(aiConfigDTO{APIKey: "", UpdatedAt: 1000})
+	staleResp := e.do(http.MethodPut, "/v1/me/ai", staleBody, map[string]string{
+		"Authorization": "Bearer " + aliceAccess,
+		"Content-Type":  "application/json",
+	})
+	decodeBody(t, staleResp, &cfg)
+	if cfg.APIKey != "sk-alice-123" || cfg.UpdatedAt != 2000 {
+		t.Fatalf("stale put overwrote ai = %+v", cfg)
+	}
+
+	// Bob cannot see Alice's key.
+	bobResp := e.get(bobAccess, "/v1/me/ai", nil)
+	decodeBody(t, bobResp, &cfg)
+	if cfg.APIKey != "" {
+		t.Fatalf("bob saw alice's key: %+v", cfg)
 	}
 }

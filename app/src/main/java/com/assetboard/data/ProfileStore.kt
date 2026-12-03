@@ -86,6 +86,26 @@ class ProfileStore(private val context: Context) {
         return profile
     }
 
+    /**
+     * Deletes an inactive secondary profile and its SQLite + session files. The active profile and
+     * the device's initial local profile cannot be deleted while active.
+     */
+    @Synchronized
+    fun deleteInactive(id: String): Boolean {
+        if (id == Profile.LOCAL_ID) return false
+        val list = load().toMutableList()
+        if (prefs.getString(KEY_ACTIVE, null) == id) return false
+        val target = list.firstOrNull { it.id == id } ?: return false
+        list.removeAll { it.id == id }
+        persist(list)
+        SessionStore(context, id).clear()
+        val db = context.getDatabasePath(target.dbFile)
+        for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+            File(db.path + suffix).delete()
+        }
+        return true
+    }
+
     /** Every container gets an epoch no other database on this device has used. */
     @Synchronized
     fun nextProfileEpoch(): Long {

@@ -235,9 +235,9 @@ private const val BAR_FLICK = 700f
  * The floating tab bar: its height, the gap under it, and how far the pages run on beneath its
  * top edge, so what scrolls past shows frosted through it.
  */
-private val BarHeight = 64.dp
-private val BarMargin = 12.dp
-private val BarOverlap = 26.dp
+private val BarHeight = 56.dp
+private val BarMargin = 10.dp
+private val BarOverlap = 22.dp
 
 /**
  * What a tab page keeps clear at its foot for the floating bar: the pages run on under it by
@@ -387,6 +387,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                 onHealth = { record -> nav.navigate(Routes.health(record)) },
                                 onFood = { record -> nav.navigate(Routes.food(record)) },
                                 onBills = { nav.navigate(Routes.BILLS) },
+                                onGroups = { nav.navigate(Routes.GROUPS) },
                             )
                             Tab.TODO -> TodoHomeScreen(
                                 onSettings = settings,
@@ -557,9 +558,9 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
         modifier
             .fillMaxWidth()
             .height(BarHeight)
-            .frosted(backdrop, shape, glass, blur = 26.dp, elevation = 18.dp)
+            .frosted(backdrop, shape, glass, blur = 24.dp, elevation = 14.dp)
             .clip(shape)
-            .padding(6.dp),
+            .padding(4.dp),
     ) {
         val w = maxWidth / Tab.entries.size
         Box(
@@ -596,10 +597,10 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
                         scaleX = s; scaleY = s
                         translationY = -1.5.dp.toPx() * near
                     }) {
-                        Icon(tab.icon, null, tint = color, modifier = Modifier.size(24.dp).graphicsLayer { alpha = 1f - near })
-                        Icon(tab.selectedIcon, null, tint = color, modifier = Modifier.size(24.dp).graphicsLayer { alpha = near })
+                        Icon(tab.icon, null, tint = color, modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - near })
+                        Icon(tab.selectedIcon, null, tint = color, modifier = Modifier.size(22.dp).graphicsLayer { alpha = near })
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(tab.label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
                 }
             }

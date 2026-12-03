@@ -105,3 +105,32 @@ test('new to-do sort orders fit Android Int fields even at the limit', () => {
     assert.equal(d.todos[1].sortOrder, expected);
   }
 });
+
+test('cascade account deletion preserves counterpart balances, investment cost and sync validity', async () => {
+  const d = ledger();
+  d.flows.push(
+    D.row('flows', { kind: 'BUY', category: null, fromAccountId: 'cash', toAccountId: 'fund', amount: 10000, fee: 150, feeOn: 'TO', at: 2 }),
+    D.row('flows', { kind: 'EXPENSE', category: 'food', fromAccountId: 'cash', toAccountId: null, amount: 500, fee: 0, feeOn: 'FROM', at: 3 }),
+    D.row('flows', { kind: 'SELL', category: null, fromAccountId: 'fund', toAccountId: 'cash', amount: 3000, fee: 50, feeOn: 'FROM', at: 4 }),
+  );
+  D.stocktake(d, { cash: 92500, fund: 7500 }, 10);
+  D.stampChanges(D.empty(), d, 20, 'init');
+
+  const fundBefore = D.balance(d, 'fund', 50);
+  const investedBefore = D.invested(d, d.accounts.find(a => a.id === 'fund'), 50);
+
+  const beforeDelete = structuredClone(d);
+  D.deleteAccountCascade(d, 'cash');
+  D.stampChanges(beforeDelete, d, 30, 'del-cash');
+  D.validate(d);
+
+  assert.deepEqual(d.accounts.map(a => a.id), ['fund']);
+  assert.equal(D.balance(d, 'fund', 50), fundBefore);
+  assert.equal(D.invested(d, d.accounts[0], 50), investedBefore);
+  assert.equal(d.snapshots.length, 1);
+
+  const { data: merged } = await merge(d, beforeDelete);
+  D.validate(merged);
+  assert.deepEqual(merged.accounts.map(a => a.id), ['fund']);
+  assert.equal(D.balance(merged, 'fund', 50), fundBefore);
+});

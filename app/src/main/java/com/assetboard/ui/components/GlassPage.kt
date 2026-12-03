@@ -91,29 +91,25 @@ fun GlassSheet(
 }
 
 /** The rounded corners of text fields on glass. */
-val FieldShape = RoundedCornerShape(16.dp)
+val FieldShape = RoundedCornerShape(14.dp)
 
 /**
- * Text fields as frosted wells: a translucent body over the colour, a hairline edge that turns to
- * the theme colour when focused. Outside glass, a plain card fill.
+ * Text fields on glass: transparent container inside glass cards/sheets so floating Material3
+ * labels cut cleanly into the border without leaving a two-tone rectangular box behind the label.
  */
 @Composable
 fun glassFieldColors(): TextFieldColors {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
-    val body = when {
-        LocalAmbient.current == null -> cs.surfaceContainer
-        dark -> Color.White.copy(alpha = 0.06f)
-        else -> Color.White.copy(alpha = 0.55f)
-    }
-    val edge = cs.onSurface.copy(alpha = if (dark) 0.16f else 0.12f)
+    val body = if (LocalAmbient.current == null) cs.surfaceContainer else Color.Transparent
+    val edge = cs.onSurface.copy(alpha = if (dark) 0.20f else 0.16f)
     return OutlinedTextFieldDefaults.colors(
         focusedContainerColor = body,
         unfocusedContainerColor = body,
         disabledContainerColor = body,
         errorContainerColor = body,
         unfocusedBorderColor = edge,
-        disabledBorderColor = edge,
+        disabledBorderColor = edge.copy(alpha = edge.alpha * 0.75f),
         focusedBorderColor = cs.primary,
     )
 }

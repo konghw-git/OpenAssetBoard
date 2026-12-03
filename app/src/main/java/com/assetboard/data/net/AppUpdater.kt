@@ -367,7 +367,7 @@ class AppUpdater(
             return
         }
         scope.launch {
-            if (!skipBackup && settings.backupTreeUri.value != null) {
+            if (!skipBackup && (settings.backupTreeUri.value != null || settings.autoBackupEnabled.value)) {
                 val failed = runCatching { backup() }.exceptionOrNull()
                 if (failed is CancellationException) throw failed
                 if (failed != null) {

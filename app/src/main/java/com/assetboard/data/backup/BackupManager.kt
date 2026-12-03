@@ -61,8 +61,12 @@ import com.assetboard.domain.calendar.WorkdayCalendar
 import com.assetboard.domain.ensure
 import com.assetboard.domain.todo.TodoInvariants
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.coroutines.sync.Mutex
@@ -301,6 +305,32 @@ class BackupManager(
      * interleaving their side files could leave no complete copy.
      */
     private val backupLock = Mutex()
+    @Volatile private var dirtyForAutoBackup = false
+    private var autoBackupJob: Job? = null
+
+    /** Schedules a debounced automatic backup into the fixed (or chosen) folder after a committed edit. */
+    fun noteLocalChange(scope: CoroutineScope) {
+        if (!settings.autoBackupEnabled.value) return
+        dirtyForAutoBackup = true
+        autoBackupJob?.cancel()
+        autoBackupJob = scope.launch {
+            delay(AUTO_BACKUP_DELAY_MS)
+            if (!dirtyForAutoBackup || gate.frozen.value || !db.isOpen) return@launch
+            dirtyForAutoBackup = false
+            runCatching { backupNow(BackupKind.AUTO) }
+        }
+    }
+
+    /** Writes any pending auto-backup immediately when the app leaves the foreground. */
+    fun flushAutoBackup(scope: CoroutineScope) {
+        if (!dirtyForAutoBackup || !settings.autoBackupEnabled.value) return
+        autoBackupJob?.cancel()
+        dirtyForAutoBackup = false
+        scope.launch {
+            if (gate.frozen.value || !db.isOpen) return@launch
+            runCatching { backupNow(BackupKind.AUTO) }
+        }
+    }
 
     /**
      * Returns the written file's display name. A failed automatic or manual backup leaves its
@@ -328,19 +358,30 @@ class BackupManager(
     /** The first install keeps the names it has always used; every other profile gets its own. */
     private val legacyNames: Boolean get() = profileId == Profile.LOCAL_ID
 
+    fun activeBackupFileName(): String = fileName(BackupKind.MANUAL)
+
     private fun fileName(kind: BackupKind): String =
         if (legacyNames) kind.fileName else "asset-board-$profileId-${kind.fileName.removePrefix("asset-board-")}"
 
     private suspend fun writeBackup(kind: BackupKind): String {
-        val tree = settings.backupTreeUri.value ?: throw LedgerException("请先选择备份目录")
+        val target = fileName(kind)
+        val tree = settings.backupTreeUri.value
+        if (tree == null) {
+            val snapshot = current()
+            if (kind == BackupKind.AUTO && isEmpty(snapshot)) return target
+            val text = json.encodeToString(BackupFile.serializer(), snapshot)
+            val name = FixedBackupStorage.write(context, settings, target, text)
+            if (kind != BackupKind.PRE_RESTORE) settings.setLastBackupAt(clock())
+            return name
+        }
         val dir = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(tree)) }.getOrNull()
             ?.takeIf { it.canWrite() } ?: throw LedgerException("备份目录不可写，请重新选择")
-        val target = fileName(kind)
         val name = replaceInFolder(dir, target, exportJson())
         if (legacyNames) {
             val legacy = if (kind == BackupKind.PRE_RESTORE) legacyPreRestore else legacyBackup
             dir.listFiles().filter { f -> f.name?.let(legacy::matches) == true }.forEach { runCatching { it.delete() } }
         }
+        FixedBackupStorage.cleanupNumberedDuplicates(dir, target)
         // Leftovers of runs that failed before this one; after it, the new file is complete.
         staleParts(dir, target).forEach { runCatching { it.delete() } }
         if (kind != BackupKind.PRE_RESTORE) settings.setLastBackupAt(clock())
@@ -1273,6 +1314,7 @@ class BackupManager(
 
     companion object {
         const val FORMAT_VERSION = 17
+        const val AUTO_BACKUP_DELAY_MS = 3_000L
 
         /** The four tables whose display/system fields move a separate state stamp. */
         private val STATE_TABLES = setOf("diaryEntries", "notes", "todos", "countdowns")
@@ -1324,7 +1366,9 @@ class BackupManager(
 class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as AssetBoardApp).container
-        if (container.settings.backupTreeUri.value == null) return Result.success()
+        if (!container.settings.autoBackupEnabled.value && container.settings.backupTreeUri.value == null) {
+            return Result.success()
+        }
         return try {
             container.backup.backupNow(BackupKind.AUTO)
             Result.success()

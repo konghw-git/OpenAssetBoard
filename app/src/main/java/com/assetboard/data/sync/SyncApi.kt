@@ -38,6 +38,14 @@ data class RemoteMeta(
 data class RemoteSnapshot(val text: String, val revision: Long, val contentHash: String)
 
 @Serializable
+data class RemoteAiConfig(
+    val apiKey: String = "",
+    val baseUrl: String = "",
+    val model: String = "",
+    val updatedAt: Long = 0,
+)
+
+@Serializable
 private data class RevisionsBody(val revisions: List<RemoteMeta> = emptyList())
 
 @Serializable
@@ -78,8 +86,12 @@ interface SyncGateway {
     suspend fun probe(serverUrl: String): Long
     suspend fun login(serverUrl: String, username: String, password: String): ServerSession
     suspend fun refresh(serverUrl: String, refreshToken: String): ServerSession
+    suspend fun refresh(serverUrl: String, refreshToken: String, attemptId: String?): ServerSession =
+        refresh(serverUrl, refreshToken)
     suspend fun logout(serverUrl: String, refreshToken: String)
     suspend fun changePassword(serverUrl: String, access: String, oldPassword: String, newPassword: String): ServerSession
+    suspend fun getAiConfig(serverUrl: String, access: String): RemoteAiConfig? = null
+    suspend fun putAiConfig(serverUrl: String, access: String, config: RemoteAiConfig): RemoteAiConfig? = null
     suspend fun meta(serverUrl: String, access: String): RemoteMeta
     suspend fun download(serverUrl: String, access: String): RemoteSnapshot?
 
@@ -134,10 +146,15 @@ class SyncApi(private val networkAllowed: () -> Boolean = { true }) : SyncGatewa
         decode(raw) { json.decodeFromString(ServerSession.serializer(), raw.body) }
     }
 
-    override suspend fun refresh(serverUrl: String, refreshToken: String): ServerSession = withContext(Dispatchers.IO) {
+    override suspend fun refresh(serverUrl: String, refreshToken: String): ServerSession =
+        refresh(serverUrl, refreshToken, null)
+
+    override suspend fun refresh(serverUrl: String, refreshToken: String, attemptId: String?): ServerSession = withContext(Dispatchers.IO) {
+        val extra = if (!attemptId.isNullOrBlank()) mapOf("Idempotency-Key" to attemptId) else emptyMap()
         val raw = request(
             serverUrl, "POST", "/v1/auth/refresh",
             json.encodeToString(RefreshBody.serializer(), RefreshBody(refreshToken)), null,
+            extra = extra,
             connectTimeout = 6_000, readTimeout = 12_000,
         )
         if (raw.status != 200) fail(raw)
@@ -168,6 +185,24 @@ class SyncApi(private val networkAllowed: () -> Boolean = { true }) : SyncGatewa
         if (raw.status == 404) throw ApiException("服务器版本过旧，还不支持在 App 内修改密码", 404)
         if (raw.status != 200) fail(raw)
         decode(raw) { json.decodeFromString(ServerSession.serializer(), raw.body) }
+    }
+
+    override suspend fun getAiConfig(serverUrl: String, access: String): RemoteAiConfig? = withContext(Dispatchers.IO) {
+        val raw = request(serverUrl, "GET", "/v1/me/ai", null, access, connectTimeout = 6_000, readTimeout = 10_000)
+        if (raw.status == 404) return@withContext null
+        if (raw.status != 200) fail(raw)
+        decode(raw) { json.decodeFromString(RemoteAiConfig.serializer(), raw.body) }
+    }
+
+    override suspend fun putAiConfig(serverUrl: String, access: String, config: RemoteAiConfig): RemoteAiConfig? = withContext(Dispatchers.IO) {
+        val raw = request(
+            serverUrl, "PUT", "/v1/me/ai",
+            json.encodeToString(RemoteAiConfig.serializer(), config), access,
+            connectTimeout = 6_000, readTimeout = 10_000,
+        )
+        if (raw.status == 404) return@withContext null
+        if (raw.status != 200) fail(raw)
+        decode(raw) { json.decodeFromString(RemoteAiConfig.serializer(), raw.body) }
     }
 
     override suspend fun meta(serverUrl: String, access: String): RemoteMeta = withContext(Dispatchers.IO) {

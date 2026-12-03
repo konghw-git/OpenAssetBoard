@@ -82,8 +82,8 @@ Serve environment:
   ASSETBOARD_ADDR           listen address (default :8090)
   ASSETBOARD_DATA_DIR       data directory (default ./data)
   ASSETBOARD_DB             database path (default <data-dir>/assetboard.db)
-  ASSETBOARD_ACCESS_TTL     access token lifetime (default 15m)
-  ASSETBOARD_REFRESH_TTL    refresh token lifetime (default 720h)
+  ASSETBOARD_ACCESS_TTL     access token lifetime (default 1h)
+  ASSETBOARD_REFRESH_TTL    refresh token lifetime (default 87600h / 10y)
   ASSETBOARD_MAX_BLOB_BYTES maximum snapshot size (default 33554432)
   ASSETBOARD_HISTORY        snapshots kept per user (default 10)
   ASSETBOARD_TRUST_PROXY    trust X-Forwarded-For (default false; true behind Caddy)
@@ -121,8 +121,8 @@ func serve(args []string) error {
 
 	server, err := api.New(api.Config{
 		Store:        st,
-		AccessTTL:    envDuration("ASSETBOARD_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL:   envDuration("ASSETBOARD_REFRESH_TTL", 30*24*time.Hour),
+		AccessTTL:    envDuration("ASSETBOARD_ACCESS_TTL", time.Hour),
+		RefreshTTL:   envDuration("ASSETBOARD_REFRESH_TTL", 3650*24*time.Hour),
 		MaxBlobBytes: envInt64("ASSETBOARD_MAX_BLOB_BYTES", 32<<20),
 		TrustProxy:   *trustProxy,
 		Logger:       logger,

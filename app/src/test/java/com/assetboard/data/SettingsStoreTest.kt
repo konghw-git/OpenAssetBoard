@@ -80,4 +80,12 @@ class SettingsStoreTest {
         assertNull(encodeAiKey("sk") { null })
         assertEquals("", decodeAiKey("enc:gibberish") { null })
     }
+
+    @Test
+    fun legacyNonexistentDefaultModelMigratesToWorkingDefault() {
+        prefs.edit().putString("ai_model", "deepseek-v4.1-flash-1017").commit()
+        val store = SettingsStore(context)
+        assertEquals(SettingsStore.DEFAULT_AI_MODEL, store.aiModel.value)
+        assertEquals("qwen-plus", store.aiModel.value)
+    }
 }

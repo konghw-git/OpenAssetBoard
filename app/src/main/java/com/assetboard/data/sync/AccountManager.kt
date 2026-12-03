@@ -1,6 +1,8 @@
 package com.assetboard.data.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -85,15 +87,18 @@ class AccountManager(
 ) {
     @Volatile private var foreground = false
     @Volatile private var tickerStarted = false
+    @Volatile private var dirtyLocal = false
     private var debounceJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val session = SessionStore(context, profile.id)
     private val mutex = Mutex()
     private val checkMutex = Mutex()
     /** Every attempt gets a number; a cancelled or superseded one may not touch the state. */
     private val loginGeneration = AtomicLong(0)
     @Volatile private var loginJob: Job? = null
-    private var access: String? = null
-    private var accessUntil = 0L
+    private var access: String? = session.cachedAccess()?.first
+    private var accessUntil: Long = session.cachedAccess()?.second ?: 0L
+    private var aiSyncJob: Job? = null
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<AccountState> = _state.asStateFlow()
@@ -233,9 +238,17 @@ class AccountManager(
             loginJob = null
             val target = bind(result.user.id, result.user.username, server)
             profiles.save(target)
-            SessionStore(context, target.id).save(result.refreshToken)
+            val until = AppClock.millis() + result.expiresIn * 1000
+            SessionStore(context, target.id).save(result.refreshToken, result.accessToken, until)
+            // Carry a pre-login local API key into the newly created profile so the first sync binds it.
+            if (target.id != profile.id && settings.aiApiKey.value.isNotBlank()) {
+                val targetSettings = SettingsStore(context, target.id)
+                if (targetSettings.aiApiKey.value.isBlank() && targetSettings.aiUpdatedAt.value == 0L) {
+                    targetSettings.setAiConfig(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value)
+                }
+            }
             access = result.accessToken
-            accessUntil = AppClock.millis() + result.expiresIn * 1000
+            accessUntil = until
 
             if (target.id != profile.id) {
                 _state.update {
@@ -291,13 +304,13 @@ class AccountManager(
             if (!settings.networkEnabled.value) return "已关闭联网，无法修改密码"
             _state.update { it.copy(busy = true, error = null, message = null) }
             try {
-                ensureAccess(p)
-                val result = api.changePassword(
-                    p.serverUrl ?: settings.syncServerUrl.value, access!!, oldPassword, newPassword,
-                )
+                val result = withAccess(p) { srv, token ->
+                    api.changePassword(srv, token, oldPassword, newPassword)
+                }
+                val until = AppClock.millis() + result.expiresIn * 1000
                 access = result.accessToken
-                accessUntil = AppClock.millis() + result.expiresIn * 1000
-                session.save(result.refreshToken)
+                accessUntil = until
+                session.save(result.refreshToken, result.accessToken, until)
                 _state.update {
                     it.copy(
                         busy = false, signedIn = true, username = result.user.username,
@@ -394,9 +407,10 @@ class AccountManager(
                 return SyncOutcome.SKIPPED
             }
             _state.update { it.copy(busy = true, error = null, message = null) }
-            ensureAccess(p)
-            val server = p.serverUrl ?: settings.syncServerUrl.value
-            val remote = api.meta(server, access!!)
+            val remote = withAccess(p) { srv, token ->
+                runCatching { syncAiConfig(srv, token) }
+                api.meta(srv, token)
+            }
             val local = backup.exportForSync()
             val pendingReplace = backup.pendingReplace()
             val decision = SyncDecision.decide(remote, p, local.contentHash, local.isEmpty)
@@ -429,9 +443,10 @@ class AccountManager(
 
     /** Uploads the local snapshot; a 409 means someone won the race, so merge and retry. */
     private suspend fun upload(p: Profile, remote: RemoteMeta, local: BackupManager.SyncSnapshot) {
-        val server = p.serverUrl ?: settings.syncServerUrl.value
         try {
-            val revision = api.upload(server, access!!, remote.revision, local.json, local.contentHash)
+            val revision = withAccess(p) { srv, token ->
+                api.upload(srv, token, remote.revision, local.json, local.contentHash)
+            }
             markSynced(p, revision, local.contentHash, "已同步到云端（版本 $revision）")
         } catch (e: ApiException) {
             if (e.status != 409) throw e
@@ -441,7 +456,7 @@ class AccountManager(
 
     /** The download-only case: the local side has no unsynced changes, so the remote body is applied. */
     private suspend fun download(p: Profile) {
-        val snapshot = api.download(p.serverUrl ?: settings.syncServerUrl.value, access!!)
+        val snapshot = withAccess(p) { srv, token -> api.download(srv, token) }
             ?: throw ApiException("云端还没有快照")
         // A replace would re-stamp every row; a merge with the local copy is the same data here
         // and keeps the remote versions intact for the next real merge.
@@ -461,10 +476,9 @@ class AccountManager(
      * so a permanently racing client cannot spin forever.
      */
     private suspend fun mergeWithRemote(p: Profile) {
-        val server = p.serverUrl ?: settings.syncServerUrl.value
         var lastConflict: ApiException? = null
         repeat(3) {
-            val remote = api.download(server, access!!)
+            val remote = withAccess(p) { srv, token -> api.download(srv, token) }
             val result = remote?.let { mergeWriter.write(it.text) }
             val snapshot = result?.snapshot ?: backup.exportForSync()
             val adjustments = result?.adjustments ?: 0
@@ -473,7 +487,9 @@ class AccountManager(
                 return
             }
             try {
-                val revision = api.upload(server, access!!, remote?.revision ?: 0L, snapshot.json, snapshot.contentHash)
+                val revision = withAccess(p) { srv, token ->
+                    api.upload(srv, token, remote?.revision ?: 0L, snapshot.json, snapshot.contentHash)
+                }
                 markSynced(p, revision, snapshot.contentHash, mergeMessage(adjustments, uploaded = true))
                 return
             } catch (e: ApiException) {
@@ -499,8 +515,7 @@ class AccountManager(
         // are single-use; overlapping these operations would revoke this device's session.
         _state.update { it.copy(historyBusy = true, error = null) }
         try {
-            ensureAccess(p)
-            val list = api.revisions(p.serverUrl ?: settings.syncServerUrl.value, access!!)
+            val list = withAccess(p) { srv, token -> api.revisions(srv, token) }
             _state.update { it.copy(historyBusy = false, revisions = list) }
         } catch (e: CancellationException) {
             throw e
@@ -529,8 +544,7 @@ class AccountManager(
                 expire()
                 return
             }
-            ensureAccess(p)
-            val snapshot = api.revision(p.serverUrl ?: settings.syncServerUrl.value, access!!, revision)
+            val snapshot = withAccess(p) { srv, token -> api.revision(srv, token, revision) }
                 ?: throw ApiException("这个历史版本已经无法找回")
             backup.restoreFromJson(snapshot.text)
             restored = true
@@ -551,42 +565,73 @@ class AccountManager(
     fun onAppStart() {
         scheduleBackground()
         startForegroundTicker()
+        registerNetworkCallback()
         val p = currentProfile()
         if (p.accountId == null || !session.has()) return
         scope.launch {
-            delay(6_000)
+            delay(800)
             runCatching { syncNow() }
         }
     }
 
-    /** Back in the foreground: sync if the last attempt is more than half a minute old. */
+    /** Back in the foreground: sync if the last attempt is more than ten seconds old. */
     fun onForeground() {
         foreground = true
         startForegroundTicker()
+        registerNetworkCallback()
         val p = currentProfile()
         if (p.accountId == null || !session.has()) return
         scope.launch {
             val last = p.lastSyncAt ?: 0L
-            if (AppClock.millis() - last > FOREGROUND_SYNC_MIN_GAP_MS) runCatching { syncNow() }
+            if (dirtyLocal || AppClock.millis() - last > FOREGROUND_SYNC_MIN_GAP_MS) runCatching { syncNow() }
         }
     }
 
+    /** Leaving the foreground: flush any queued local change immediately before OS Doze freezes the process. */
     fun onBackground() {
         foreground = false
+        if (dirtyLocal && isSignedIn()) {
+            debounceJob?.cancel()
+            dirtyLocal = false
+            scope.launch { runCatching { performSync(fromUser = false, waitForRunning = true) } }
+        }
     }
 
     /**
-     * An edit just committed: upload it after ten quiet seconds, so a burst of typing or a batch
-     * of toggles is one snapshot instead of twenty.
+     * An edit just committed: upload it after 2.5 quiet seconds, so a burst of typing or a batch
+     * of toggles is one snapshot instead of twenty while feeling nearly instantaneous.
      */
     fun noteLocalChange() {
         if (!isSignedIn()) return
+        dirtyLocal = true
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(LOCAL_CHANGE_DELAY_MS)
+            dirtyLocal = false
             // The timer may be cancelled by the next edit; an already-started sync must not be.
             scope.launch { runCatching { performSync(fromUser = false, waitForRunning = true) } }
         }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if ((!foreground && !dirtyLocal) || !isSignedIn() || !settings.networkEnabled.value) return
+                    scope.launch { runCatching { syncNow() } }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    fun close() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
     }
 
     /** Applies the chosen interval to WorkManager (15 minutes is its floor; 5 is foreground only). */
@@ -624,19 +669,89 @@ class AccountManager(
         }
     }
 
-    private suspend fun ensureAccess(p: Profile) {
+    /** Syncs the user's bound AI credentials/model immediately after a settings edit. */
+    fun noteAiConfigChanged() {
+        if (!isSignedIn() || !settings.networkEnabled.value) return
+        aiSyncJob?.cancel()
+        aiSyncJob = scope.launch {
+            delay(400)
+            mutex.withLock {
+                val p = currentProfile()
+                if (p.accountId == null || !session.has()) return@withLock
+                runCatching {
+                    withAccess(p) { srv, token -> syncAiConfig(srv, token) }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncAiConfig(server: String, token: String) {
+        val remote = api.getAiConfig(server, token) ?: return
+        val localAt = settings.aiUpdatedAt.value
+        val localKey = settings.aiApiKey.value
+        when {
+            remote.updatedAt > localAt -> {
+                settings.applyRemoteAiConfig(remote.apiKey, remote.baseUrl, remote.model, remote.updatedAt)
+            }
+            localAt > remote.updatedAt || (remote.updatedAt == 0L && localKey.isNotBlank()) -> {
+                val stamp = maxOf(localAt, AppClock.millis())
+                val saved = api.putAiConfig(
+                    server,
+                    token,
+                    RemoteAiConfig(
+                        apiKey = localKey,
+                        baseUrl = settings.aiBaseUrl.value,
+                        model = settings.aiModel.value,
+                        updatedAt = stamp,
+                    ),
+                ) ?: return
+                if (saved.updatedAt > stamp && saved.apiKey != localKey) {
+                    settings.applyRemoteAiConfig(saved.apiKey, saved.baseUrl, saved.model, saved.updatedAt)
+                } else {
+                    settings.markAiSynced(saved.updatedAt)
+                }
+            }
+        }
+    }
+
+    /**
+     * Executes an authenticated call, automatically rotating the access token once if the server
+     * rejected an expired/clock-skewed bearer token with 401. Only a rejected refresh token ends
+     * the user's session.
+     */
+    private suspend fun <T> withAccess(p: Profile, call: suspend (server: String, token: String) -> T): T {
+        val server = p.serverUrl ?: settings.syncServerUrl.value
+        ensureAccess(p, force = false)
+        return try {
+            call(server, access!!)
+        } catch (e: ApiException) {
+            if (e.status != 401 || e.code == "invalid_old_password") throw e
+            ensureAccess(p, force = true)
+            call(server, access!!)
+        }
+    }
+
+    private suspend fun ensureAccess(p: Profile, force: Boolean = false) {
         val now = AppClock.millis()
         // Keep a two-minute margin: a snapshot transfer can outlive a token that looked fresh
         // when the sync started, and the server would answer 401 halfway through.
-        if (access != null && now + 120_000 < accessUntil) return
+        if (!force && access != null && now + 120_000 < accessUntil) return
+        if (force) {
+            access = null
+            accessUntil = 0L
+            session.clearCachedAccess()
+        }
         val refresh = session.load() ?: throw ApiException("登录已过期，请重新登录", 401)
-        val result = api.refresh(p.serverUrl ?: settings.syncServerUrl.value, refresh)
+        val attemptId = session.refreshAttemptId()
+        val result = api.refresh(p.serverUrl ?: settings.syncServerUrl.value, refresh, attemptId)
+        val until = now + result.expiresIn * 1000
         access = result.accessToken
-        accessUntil = now + result.expiresIn * 1000
-        session.save(result.refreshToken)
+        accessUntil = until
+        session.save(result.refreshToken, result.accessToken, until)
     }
 
     private fun markSynced(p: Profile, revision: Long, hash: String, message: String) {
+        dirtyLocal = false
         // Read the profile again: a logout can have cleared accountId while the sync was in
         // flight, and this must not sign it back in.
         val latest = profiles.byId(p.id) ?: p
@@ -686,9 +801,9 @@ class AccountManager(
         /** A failed probe is not reused for long: the user may have just changed networks. */
         const val CHECK_FAILURE_CACHE_MS = 3_000L
         /** An edit waits this long for the next one before it is uploaded. */
-        const val LOCAL_CHANGE_DELAY_MS = 10_000L
+        const val LOCAL_CHANGE_DELAY_MS = 2_500L
         /** Coming back to the foreground does not sync more often than this. */
-        const val FOREGROUND_SYNC_MIN_GAP_MS = 30_000L
+        const val FOREGROUND_SYNC_MIN_GAP_MS = 10_000L
         /** How often the foreground ticker looks at the configured interval. */
         const val FOREGROUND_TICK_MS = 30_000L
         const val BACKGROUND_SYNC = "periodic-sync"

@@ -61,9 +61,9 @@ object Motion {
     /** For things leaving: a quick, quiet exit. */
     val Accelerate: Easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-    const val SHORT = 180
-    const val MEDIUM = 320
-    const val LONG = 480
+    const val SHORT = 150
+    const val MEDIUM = 240
+    const val LONG = 340
 
     /** A spring with no overshoot, for sizes and positions that must land exactly. */
     fun <T> soft(): SpringSpec<T> = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
@@ -82,10 +82,10 @@ fun Modifier.appear(index: Int, enabled: Boolean = true): Modifier = composed {
     if (!enabled) return@composed this
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        delay((index.coerceIn(0, 8) * 40).toLong())
-        progress.animateTo(1f, tween(Motion.LONG, easing = Motion.Decelerate))
+        delay((index.coerceIn(0, 6) * 26).toLong())
+        progress.animateTo(1f, tween(Motion.MEDIUM, easing = Motion.Decelerate))
     }
-    val lift = 16.dp
+    val lift = 10.dp
     graphicsLayer {
         val p = progress.value
         alpha = p

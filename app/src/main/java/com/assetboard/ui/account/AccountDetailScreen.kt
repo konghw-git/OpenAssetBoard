@@ -33,13 +33,19 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -47,8 +53,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -236,17 +244,22 @@ fun AccountDetailScreen(
     onNewFlow: (String) -> Unit,
     onOpenFlow: (String) -> Unit,
     onOpenStocktake: (String) -> Unit,
+    onDeleted: () -> Unit = onBack,
 ) {
-    val ledger by LocalContainer.current.repository.ledger.collectAsStateWithLifecycle()
+    val container = LocalContainer.current
+    val ledger by container.repository.ledger.collectAsStateWithLifecycle()
     val hide = LocalHideAmounts.current
     val detail = remember(ledger, accountId, hide) { ledger?.let { buildDetail(it, accountId, hide) } }
     val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
     val billVm = billViewModel("account")
     val snackbar = remember { SnackbarHostState() }
     UndoMessages(billVm.events, snackbar, billVm::undo)
     // 记一笔 on this account, or a bill of its timeline being edited.
     var recording by rememberSaveable { mutableStateOf(false) }
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     if (recording) BillSheet(null, billVm, onDismiss = { recording = false }, presetAccount = accountId)
     billEditing?.let { id ->
         val f = ledger?.flows?.firstOrNull { it.id == id }
@@ -258,7 +271,31 @@ fun AccountDetailScreen(
             TopAppBar(
                 title = { Text(detail?.account?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { IconButton(onClick = onEdit) { Icon(Icons.Default.Tune, "账户设置") } },
+                actions = {
+                    IconButton(onClick = onEdit) { Icon(Icons.Default.Tune, "账户设置") }
+                    if (detail != null) {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(if (detail.account.isDisabled) "重新启用" else "停用账户") },
+                                    onClick = {
+                                        menuOpen = false
+                                        val nextDisabled = !detail.account.isDisabled
+                                        scope.launch(container.gate.bound()) {
+                                            runCatching { container.repository.setDisabled(accountId, nextDisabled) }
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除账户", color = cs.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                                    onClick = { menuOpen = false; confirmDelete = true },
+                                )
+                            }
+                        }
+                    }
+                },
                 colors = glassBarColors(),
             )
         },
@@ -315,6 +352,33 @@ fun AccountDetailScreen(
                 )
             }
         }
+    }
+
+    if (confirmDelete && detail != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("彻底删除「${detail.account.name}」？") },
+            text = {
+                Text(
+                    "将删除该账户及其所有估值与单边收支记录；与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户余额不受影响。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        val name = detail.account.name
+                        scope.launch(container.gate.bound()) {
+                            runCatching { container.repository.deleteAccountCascade(accountId) }.onSuccess {
+                                container.announce("已删除账户「${name.take(12)}」")
+                                onDeleted()
+                            }
+                        }
+                    },
+                ) { Text("彻底删除", color = cs.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
     }
 }
 

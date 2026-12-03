@@ -18,8 +18,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -88,6 +90,11 @@ fun AccountScreen(onBack: () -> Unit) {
     var pickedRevision by remember { mutableStateOf<RemoteMeta?>(null) }
     val interval by container.settings.syncIntervalMinutes.collectAsStateWithLifecycle()
     val screenScope = rememberCoroutineScope()
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.assetboard.AssetBoardApp
+    var otherProfiles by remember(state) {
+        mutableStateOf(container.profiles.profiles().filter { it.id != container.profile.id })
+    }
+    var deletingProfile by remember { mutableStateOf<com.assetboard.data.Profile?>(null) }
 
     // Leaving the page abandons a sign-in that is still waiting, so coming back always shows
     // the form rather than a stale "登录中…".
@@ -266,7 +273,51 @@ fun AccountScreen(onBack: () -> Unit) {
                     Note("上次登录：${state.username}")
                 }
             }
+            if (otherProfiles.isNotEmpty() && app != null) {
+                SectionCard {
+                    SectionHeader("本机其他档案")
+                    otherProfiles.forEachIndexed { i, p ->
+                        if (i > 0) RowDivider(startIndent = 64.dp)
+                        val title = p.username ?: if (p.id == com.assetboard.data.Profile.LOCAL_ID) "本机初始数据" else p.id
+                        ListRow(
+                            title = title,
+                            subtitle = p.serverUrl ?: "仅保存在本机",
+                            leading = { IconTile(Icons.Outlined.SwapHoriz, cs.secondary) },
+                            onClick = { container.appScope.launch { app.switchProfile(p) } },
+                            chevron = false,
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { container.appScope.launch { app.switchProfile(p) } }) {
+                                        Text("切换")
+                                    }
+                                    if (p.id != com.assetboard.data.Profile.LOCAL_ID) {
+                                        IconButton(onClick = { deletingProfile = p }) {
+                                            Icon(Icons.Outlined.Delete, "移除本机档案", tint = cs.error)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    deletingProfile?.let { p ->
+        ConfirmDialog(
+            title = "删除本机档案「${p.username ?: p.id}」？",
+            text = "只清理这台手机上该账号的本地数据库缓存，不影响云端服务器上的数据。",
+            confirmLabel = "删除本地缓存",
+            destructive = true,
+            onConfirm = {
+                deletingProfile = null
+                if (container.profiles.deleteInactive(p.id)) {
+                    otherProfiles = container.profiles.profiles().filter { it.id != container.profile.id }
+                }
+            },
+            onDismiss = { deletingProfile = null },
+        )
     }
 
     if (changePasswordOpen && state.signedIn) {
