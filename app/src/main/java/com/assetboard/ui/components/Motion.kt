@@ -140,22 +140,17 @@ fun Modifier.shine(delayMs: Int = 350, durationMs: Int = 1200, alpha: Float = 0.
 }
 
 /**
- * Show the real amount immediately. Only subsequent updates interpolate, with a short duration.
- * With [countUp] the first showing rolls up from zero instead, over a longer, decelerating run:
- * the page's one figure arriving.
+ * Show the actual amount on entry and interpolate subsequent balance changes.
  */
 @Composable
-fun animatedCents(target: Long, durationMs: Int = 420, countUp: Boolean = false): Long {
-    var shown by remember { mutableLongStateOf(if (countUp) 0L else target) }
-    var first by remember { mutableStateOf(countUp) }
+fun animatedCents(target: Long, durationMs: Int = 420): Long {
+    var shown by remember { mutableLongStateOf(target) }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(target) {
         val from = shown
         if (from == target) return@LaunchedEffect
-        val opening = first
-        first = false
         progress.snapTo(0f)
-        progress.animateTo(1f, if (opening) tween(1_000, delayMillis = 120, easing = Motion.Decelerate) else tween(durationMs, easing = Motion.Emphasized)) {
+        progress.animateTo(1f, tween(durationMs, easing = Motion.Emphasized)) {
             shown = (from.toDouble() * (1.0 - value) + target.toDouble() * value).toLong()
         }
         shown = target

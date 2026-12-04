@@ -116,7 +116,23 @@ class AccountEditViewModel(
     var name by mutableStateOf("")
     var purpose by mutableStateOf("")
     var groupId by mutableStateOf(initialGroupId)
+    private var pickedType = false
     var kind by mutableStateOf(AccountKind.NORMAL)
+        private set
+
+    fun chooseType(value: AccountKind) {
+        pickedType = true
+        kind = value
+    }
+
+    fun chooseGroup(group: AccountGroup) {
+        groupId = group.id
+        if (accountId == null && !pickedType) {
+            kind = if (group.id == "default-investment" || (!group.isLiability && group.name == "投资账户")) {
+                AccountKind.INVESTMENT
+            } else AccountKind.NORMAL
+        }
+    }
     var institution by mutableStateOf("")
     var cardTail by mutableStateOf("")
     var code by mutableStateOf("")
@@ -158,6 +174,7 @@ class AccountEditViewModel(
             } else if (groupId == null || groups.none { it.id == groupId }) {
                 groupId = groups.firstOrNull()?.id
             }
+            if (accountId == null) group?.let(::chooseGroup)
             loaded = true
         }
     }
@@ -291,6 +308,10 @@ fun AccountEditScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SectionCard(contentPadding = PaddingValues(20.dp)) {
+                if (isNew) {
+                    SelectField(label = "账户分组", value = vm.group?.name ?: "请选择", onClick = { pickGroup = true })
+                    Spacer(Modifier.height(12.dp))
+                }
                 // The tile next to the name is the account as the list will show it; picking an
                 // icon redraws it at once, so the picker needs no preview of its own.
                 val preview = Account(
@@ -350,11 +371,13 @@ fun AccountEditScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                SelectField(
-                    label = "分组",
-                    value = vm.group?.let { it.name + if (it.isLiability) "（负债）" else "" } ?: "请选择",
-                    onClick = { pickGroup = true },
-                )
+                if (!isNew) {
+                    SelectField(
+                        label = "分组",
+                        value = vm.group?.let { it.name + if (it.isLiability) "（负债）" else "" } ?: "请选择",
+                        onClick = { pickGroup = true },
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Text("类型", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
@@ -362,7 +385,7 @@ fun AccountEditScreen(
                     listOf(AccountKind.NORMAL to "普通", AccountKind.INVESTMENT to "投资").forEachIndexed { i, (k, label) ->
                         SegmentedButton(
                             selected = vm.kind == k,
-                            onClick = { vm.kind = k },
+                            onClick = { vm.chooseType(k) },
                             shape = SegmentedButtonDefaults.itemShape(i, 2),
                         ) { Text(label) }
                     }
@@ -503,9 +526,18 @@ fun AccountEditScreen(
             title = "选择分组",
             items = vm.selectableGroups(),
             label = { it.name },
-            subtitle = { if (it.isLiability) "负债" else null },
+            subtitle = { group ->
+                when {
+                    !isNew -> if (group.isLiability) "负债" else null
+                    group.isLiability -> "信用卡、借款 · 填写欠款"
+                    group.id == "default-investment" -> "基金、股票 · 填写市值与成本"
+                    group.id == "default-savings" -> "银行卡、存折 · 填写余额"
+                    group.id == "default-virtual" -> "支付钱包 · 填写余额"
+                    else -> null
+                }
+            },
             leading = { Dot(extra.group(it.colorIndex)) },
-            onPick = { vm.groupId = it.id; pickGroup = false },
+            onPick = { vm.chooseGroup(it); pickGroup = false },
             onDismiss = { pickGroup = false },
         )
     }

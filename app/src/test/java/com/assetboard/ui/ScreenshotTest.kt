@@ -183,6 +183,7 @@ class ScreenshotTest {
         show(c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
         // The ring's centre label went with the separate card; the legend is named on the hero.
         compose.onNodeWithText("配置", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("资产明细").performClick()
         compose.onNodeWithText("资产配置").assertExists()
         // The largest group is named with its share without scrolling, and nothing else is needed
         // to read the rest: their percentages follow it at the top of the page.
@@ -608,6 +609,15 @@ class ScreenshotTest {
         org.junit.Assert.assertNull(e.name)
     }
 
+    @Test fun pastedDecimalInFoodKeepsItsValue() {
+        val c = withHealth(demoContainer())
+        show(c, sheet = true) { FoodScreen(noop, startRecording = true) }
+        compose.onNode(hasSetTextAction() and hasText("热量 kcal")).performTextInput("40,5")
+        compose.onNode(hasText("保存 · 41 kcal") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) { runBlocking { c.food.onDate(AppClock.today()) }.isNotEmpty() }
+        org.junit.Assert.assertEquals(40_500L, runBlocking { c.food.onDate(AppClock.today()) }.single().energyCal)
+    }
+
     /** 水煮蛋 × 2: one portion's kcal and a tap on +; the nutrients open and fold again. */
     @Test fun foodServings() {
         val c = withHealth(demoContainer())
@@ -645,6 +655,7 @@ class ScreenshotTest {
     @Test fun overviewCashAndHealth() {
         val c = withFood(withHealth(demoContainer()))
         shot("01a-overview-health", c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
+        compose.onNodeWithText("资产明细").performClick()
         compose.onNodeWithText("可用现金").performClick()
         compose.mainClock.advanceTimeBy(2_000)
         compose.onNodeWithText("现金账户 · ", substring = true).assertExists()

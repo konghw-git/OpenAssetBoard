@@ -15,6 +15,7 @@ import com.assetboard.ui.stocktake.StocktakeViewModel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +34,13 @@ class StocktakeRestartTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(compose)
     private lateinit var c: AppContainer
+
+    @Before fun fixLedgerInstant() {
+        // The test and activity threads must see the same as-of date across process restarts.
+        // A host clock correction can otherwise move the form before the account's baseline.
+        val clock = AppClock.clock
+        AppClock.clock = Clock.fixed(clock.instant(), clock.zone)
+    }
 
     private fun open() {
         c = AppContainer(ApplicationProvider.getApplicationContext(), dbName = "stocktake-restart.db")
@@ -86,12 +94,7 @@ class StocktakeRestartTest {
     }
 
     @Test fun openingFormReadsTheCommittedBalanceBeforeItsFlowRefreshes() {
-        // Account history is an as-of query. Hold the same instant on the test thread and
-        // the activity thread so a clock adjustment cannot move "now" before the valuation.
-        val clock = AppClock.clock
-        val instant = clock.instant()
-        AppClock.clock = Clock.fixed(instant, clock.zone)
-        val now = instant.toEpochMilli()
+        val now = AppClock.millis()
         val (id, old) = startDraft()
         compose.runOnIdle { old.discardDraft() }
         // A second Room connection lets us hold the first connection's observer at the old

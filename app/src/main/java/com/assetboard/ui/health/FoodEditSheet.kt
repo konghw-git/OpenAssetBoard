@@ -368,12 +368,13 @@ private fun NumberField(
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = { t -> onChange(t.filter { it.isDigit() || (!integer && it == '.') }.take(9)) },
+        onValueChange = onChange,
         // The unit goes in the label, which shows while the field is empty; a suffix would not.
         label = { Text(if (unitInLabel) "$label $unit" else label, maxLines = 1) },
         suffix = if (unitInLabel) null else { { Text(unit) } },
         singleLine = true,
         isError = error,
+        supportingText = if (error) ({ Text(if (integer) "请输入有效的整数" else "请检查数值与小数位数") }) else null,
         textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
         keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal, imeAction = if (last) ImeAction.Done else ImeAction.Next),
         modifier = modifier,

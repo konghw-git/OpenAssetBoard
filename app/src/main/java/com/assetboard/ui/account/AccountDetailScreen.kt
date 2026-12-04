@@ -247,6 +247,7 @@ fun AccountDetailScreen(
     onOpenFlow: (String) -> Unit,
     onOpenStocktake: (String) -> Unit,
     onDeleted: () -> Unit = onBack,
+    period: LongRange? = null,
 ) {
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
@@ -310,13 +311,19 @@ fun AccountDetailScreen(
             }
             return@GlassScaffold
         }
-        var flowFilter by rememberSaveable(accountId) { mutableStateOf<Boolean?>(null) }
-        val showFilters = remember(d.timeline) {
-            d.timeline.any { it.type == EntryType.FLOW } && d.timeline.any { it.type != EntryType.FLOW }
+        var flowFilter by rememberSaveable(accountId, period) { mutableStateOf<Boolean?>(null) }
+        var allDates by rememberSaveable(accountId, period) { mutableStateOf(false) }
+        val interval = period.takeUnless { allDates }
+        val timeline = remember(d.timeline, interval) {
+            // The opening snapshot already includes all records at its instant.
+            if (interval == null) d.timeline else d.timeline.filter { it.at > interval.first && it.at <= interval.last }
+        }
+        val showFilters = remember(timeline) {
+            timeline.any { it.type == EntryType.FLOW } && timeline.any { it.type != EntryType.FLOW }
         }
         val selectedFilter = flowFilter.takeIf { showFilters }
-        val records = remember(d.timeline, selectedFilter) {
-            if (selectedFilter == null) d.timeline else d.timeline.filter { (it.type == EntryType.FLOW) == selectedFilter }
+        val records = remember(timeline, selectedFilter) {
+            if (selectedFilter == null) timeline else timeline.filter { (it.type == EntryType.FLOW) == selectedFilter }
         }
         val barState = rememberLazyListState()
         LazyColumn(
@@ -324,20 +331,34 @@ fun AccountDetailScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item { HeaderCard(d) }
-            item {
-                ActionsCard(actionsFor(d)) { a ->
-                    when {
-                        a.bill -> recording = true
-                        a.flowKind == null -> onNewValuation()
-                        else -> onNewFlow(a.flowKind.name)
+            if (interval == null) {
+                item { HeaderCard(d) }
+                item {
+                    ActionsCard(actionsFor(d)) { a ->
+                        when {
+                            a.bill -> recording = true
+                            a.flowKind == null -> onNewValuation()
+                            else -> onNewFlow(a.flowKind.name)
+                        }
                     }
                 }
+                item { ChartCard(d) }
             }
-            item { ChartCard(d) }
             item(key = "records-heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader("记录（${records.size}）")
+                    if (period == null) {
+                        SectionHeader("记录（${records.size}）")
+                    } else {
+                        SectionHeader(if (allDates) "记录（${records.size}）" else "期间记录（${records.size}）") {
+                            TextButton(onClick = { allDates = !allDates; flowFilter = null }) {
+                                Text(if (allDates) "返回所选期间" else "查看全部记录")
+                            }
+                        }
+                        if (!allDates) Text(
+                            "${Dates.dateTime(period.first)} 盘点后，至 ${Dates.dateTime(period.last)}",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                        )
+                    }
                     if (showFilters) SegmentedControl(
                         listOf(null, true, false), selectedFilter,
                         label = {
@@ -366,7 +387,8 @@ fun AccountDetailScreen(
             }
             item {
                 Text(
-                    "盘点产生的记录可以在这里改金额；改日期或删除请到那次盘点里操作。",
+                    if (interval != null && records.isEmpty()) "这个账户在此期间没有流水或余额记录。"
+                    else "盘点产生的记录可以在这里改金额；改日期或删除请到那次盘点里操作。",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 8.dp),

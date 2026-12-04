@@ -166,6 +166,18 @@ object Health {
     /** "92.1" -> 92100; up to two decimals, anything else is null. */
     fun parseKg(input: String): Long? = parseScaled(input, 3, maxDecimals = 2)
 
+    /** Measurements keep whole grams when switching between kg and mainland Chinese jin. */
+    fun parseMeasuredWeight(input: String, inJin: Boolean): Long? {
+        val thousandths = parseScaled(input, 3, maxDecimals = 3) ?: return null
+        if (!inJin) return thousandths
+        return if (thousandths % 2L == 0L) thousandths / 2 else null
+    }
+
+    fun measuredWeightInput(grams: Long, inJin: Boolean): String {
+        val kg = java.math.BigDecimal.valueOf(grams, 3)
+        return (if (inJin) kg.multiply(java.math.BigDecimal.valueOf(2)) else kg).stripTrailingZeros().toPlainString()
+    }
+
     /** "25.8" (percent) -> 2580; up to two decimals. */
     fun parsePercent(input: String): Int? = parseScaled(input, 2, maxDecimals = 2)?.let { if (it > Int.MAX_VALUE) null else it.toInt() }
 
@@ -180,7 +192,7 @@ object Health {
     /** [input] times 10^[shift] as a whole number; null unless it is a non-negative number of at most [maxDecimals] decimals. */
     internal fun parseScaled(input: String, shift: Int, maxDecimals: Int): Long? {
         val t = input.trim().replace("，", ".").replace(",", ".")
-        if (t.isEmpty()) return null
+        if (t.isEmpty() || t.length > 24 || t.any { it !in '0'..'9' && it != '.' }) return null
         return try {
             val bd = java.math.BigDecimal(t)
             if (bd.signum() < 0 || bd.stripTrailingZeros().scale() > maxDecimals) return null

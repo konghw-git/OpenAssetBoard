@@ -58,6 +58,36 @@ class NetWorthTrendTest {
         assertNull(NetWorthTrend.period(emptyList(), 92, now))
     }
 
+    @Test fun receiptForABackfilledPointComparesOnlyWithItsChronologicalPredecessor() {
+        val cash = AccountGroup("cash", "现金")
+        val debt = AccountGroup("debt", "负债", isLiability = true)
+        val wallet = Account("wallet", cash.id, "钱包", baselineAt = 0, createdAt = 0)
+        val card = wallet.copy(id = "card", groupId = debt.id)
+        val first = Snapshot("first", 100)
+        val latest = Snapshot("latest", 300)
+        val backfilled = Snapshot("backfill", 200)
+        val values = listOf(
+            Valuation("a", wallet.id, 100, 2000, createdAt = 0),
+            Valuation("b", card.id, 100, -800, createdAt = 0),
+            Valuation("c", wallet.id, 200, 1100, createdAt = 0),
+            Valuation("d", card.id, 200, -600, createdAt = 0),
+            Valuation("e", wallet.id, 300, 9000, createdAt = 0),
+        )
+        val items = values.map {
+            val snapshot = listOf(first, latest, backfilled).first { s -> s.at == it.at }
+            SnapshotItem(snapshot.id, it.accountId, it.id, included = it.id != "a")
+        }
+        val ledger = LedgerData(listOf(cash, debt), listOf(wallet, card), values, emptyList(), listOf(first, latest, backfilled), items)
+        assertNull(NetWorthTrend.stocktakeReceipt(ledger, "missing"))
+        assertNull(NetWorthTrend.stocktakeReceipt(ledger, first.id)!!.change)
+        val change = NetWorthTrend.stocktakeReceipt(ledger, backfilled.id)!!.change!!
+        assertEquals(first.id, change.baseline.snapshot.id)
+        assertEquals(500L, change.current)
+        assertEquals(1300L, change.effect)
+        assertEquals(listOf(1100L, 200L), change.accounts.map { it.effect })
+        assertNull(change.accounts.first().start)
+    }
+
     @Test fun liveChangesReconcileWithOverviewAfterValuationsAndScopeChanges() {
         val cash = AccountGroup("cash", "现金")
         val debt = AccountGroup("debt", "负债", isLiability = true)

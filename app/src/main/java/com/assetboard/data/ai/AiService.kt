@@ -18,6 +18,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/** An in-memory request configuration. In particular, a probe can use an unsaved form draft. */
+class AiEndpoint(val apiKey: String, val baseUrl: String, val model: String)
+
+private const val PROBE_PROMPT = "只回复两个字：正常"
+private const val PROBE_MESSAGE = "正常"
+
 /** The chat endpoint behind the AI editor helpers; [AiService] talks to Bailian, tests to a fake. */
 interface AiGateway {
     /** The assistant's reply to one system+user exchange. Throws with a user-readable message. */
@@ -43,7 +49,8 @@ interface AiGateway {
         chat(system, history).also { onText(it) }
 
     /** A tiny exchange to prove the key, URL and model work; returns the model's greeting. */
-    suspend fun testConnection(onText: suspend (String) -> Unit = {}): String = stream("只回复两个字：正常", "正常", onText)
+    suspend fun testConnection(endpoint: AiEndpoint, onText: suspend (String) -> Unit = {}): String =
+        stream(PROBE_PROMPT, PROBE_MESSAGE, onText)
 }
 
 /** One message of an agent conversation; [role] is "user" or "assistant". */
@@ -96,15 +103,22 @@ class AiService(private val settings: SettingsStore) : AiGateway {
 
     override suspend fun streamChat(
         system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit,
+    ): String = request(AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value), system, history, onText)
+
+    override suspend fun testConnection(endpoint: AiEndpoint, onText: suspend (String) -> Unit): String =
+        request(endpoint, PROBE_PROMPT, listOf(ChatTurn("user", PROBE_MESSAGE)), onText)
+
+    private suspend fun request(
+        endpoint: AiEndpoint, system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
-        val key = settings.aiApiKey.value.trim()
+        val key = endpoint.apiKey.trim()
         if (key.isEmpty()) throw AiException("未配置 API Key，请先填写", missingKey = true)
         if (!settings.networkEnabled.value) throw AiException("已关闭联网，请到设置里开启")
-        val base = normalizeBaseUrl(settings.aiBaseUrl.value)
+        val base = normalizeBaseUrl(endpoint.baseUrl)
         val body = json.encodeToString(
             ChatRequest.serializer(),
             ChatRequest(
-                settings.aiModel.value.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
+                endpoint.model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
                 listOf(ChatMessage("system", system)) + history.map { ChatMessage(it.role, it.content) },
                 stream = true,
             ),

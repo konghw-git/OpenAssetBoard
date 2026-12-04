@@ -333,6 +333,21 @@ fun AssetBoardTheme(themeMode: ThemeMode, upIsRed: Boolean, content: @Composable
 object AppTheme {
     val extra: ExtraColors
         @Composable @ReadOnlyComposable get() = LocalExtraColors.current
+    val spacing = AppSpacing
+    val elevation = AppElevation
+}
+
+object AppSpacing {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 20.dp
+}
+
+object AppElevation {
+    val card = 0.dp
+    val floating = 14.dp
 }
 
 /**

@@ -37,8 +37,9 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
     private var cachedDoc: NoteMarkdown.Doc? = null
 
     /** The current text parsed once, shared by the styling, the toolbar and the outline. */
-    fun document(): NoteMarkdown.Doc {
-        val text = value.text
+    fun document(): NoteMarkdown.Doc = documentFor(value.text)
+
+    private fun documentFor(text: String): NoteMarkdown.Doc {
         cachedDoc?.takeIf { it.text == text }?.let { return it }
         return NoteMarkdown.parse(text).also { cachedDoc = it }
     }
@@ -71,7 +72,7 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
                 )?.let { v = TextFieldValue(it.text, TextRange(it.start, it.end)) }
         }
         if (v.composition == null && v.selection.collapsed) {
-            val snapped = NoteMarkdownEdit.snapCursor(v.text, v.selection.start)
+            val snapped = NoteMarkdownEdit.snapCursor(documentFor(v.text), v.selection.start)
             if (snapped != v.selection.start) v = v.copy(selection = TextRange(snapped))
         }
         val changed = v.text != value.text

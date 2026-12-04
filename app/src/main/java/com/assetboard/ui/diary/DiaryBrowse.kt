@@ -30,10 +30,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -41,14 +37,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,31 +51,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.assetboard.data.DiaryEntry
 import com.assetboard.domain.Mood
 import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.EntrySearch
 import com.assetboard.ui.components.AmbientPage
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.highlight
 import com.assetboard.ui.components.snippet
 import com.assetboard.ui.theme.AppTheme
-import kotlinx.coroutines.delay
 import com.assetboard.data.Weeks
 import androidx.compose.foundation.shape.CircleShape
 import java.time.LocalDate
 import java.time.YearMonth
-import com.assetboard.ui.components.scrollIndicator
-import androidx.compose.foundation.lazy.rememberLazyListState
 
 /**
  * Month grid: days with text are filled in, today is ringed, 休 / 班 mark official days off and
@@ -312,49 +300,15 @@ private fun DayCell(
 /** Full-text search over all live entries, newest first, with the hits highlighted. */
 @Composable
 fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
-    val container = LocalContainer.current
-    var q by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<DiaryEntry>?>(null) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(q) {
-        delay(250)
-        results = if (q.isBlank()) null else container.diary.search(q)
-    }
+    val diary = LocalContainer.current.diary
     val cs = MaterialTheme.colorScheme
-    AmbientPage {
-    Scaffold(
-        containerColor = Color.Transparent,
-        topBar = {
-            TopAppBar(
-                title = {
-                    OutlinedTextField(
-                        q, { q = it }, singleLine = true, placeholder = { Text("搜索日记") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {}),
-                        modifier = Modifier.fillMaxWidth().padding(end = 12.dp).focusRequester(focus),
-                    )
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
-        },
-    ) { padding ->
-        val r = results
-        val barState = rememberLazyListState()
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding).scrollIndicator(barState), state = barState,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (r != null && r.isEmpty()) item { Text("没有找到「$q」", color = cs.onSurfaceVariant, modifier = Modifier.padding(8.dp)) }
-            items(r.orEmpty(), key = { it.id }) { e ->
-                SectionCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), onClick = { onPick(LocalDate.parse(e.date)) }) {
-                    Text(e.date, style = MaterialTheme.typography.labelLarge, color = cs.primary)
-                    Text(highlight(snippet(e.body, q), q, cs.primary), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                }
-            }
+    EntrySearch(
+        title = "搜索日记", prompt = "搜索日记正文", countLabel = { "$it 篇日记" },
+        search = diary::search, rowKey = { it.id }, onBack = onBack,
+    ) { entry, term ->
+        SectionCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), onClick = { onPick(LocalDate.parse(entry.date)) }) {
+            Text(entry.date, style = MaterialTheme.typography.labelLarge, color = cs.primary)
+            Text(highlight(snippet(entry.body, term), term, cs.primary), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
-    }
     }
 }

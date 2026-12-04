@@ -21,12 +21,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.assetboard.ui.theme.AppTheme
 
 /**
  * A page pushed over the tabs, on the same colour fields as they are, so its cards, chips and
@@ -60,8 +61,7 @@ fun GlassScaffold(
 fun glassBarColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
 
 /**
- * A bottom sheet on colour fields of its own, so the cards and fields in it are glass like the
- * page under it. The sheet is a window of its own, which the page's colour cannot reach.
+ * A modal form sits on a solid Material surface. The underlying page recedes behind the scrim.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,18 +71,19 @@ fun GlassSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val a = rememberAmbient()
+    val space = AppTheme.spacing
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = cs.background,
+        containerColor = cs.surfaceContainer,
+        contentColor = cs.onSurface,
         tonalElevation = 0.dp,
         dragHandle = null,
     ) {
-        CompositionLocalProvider(LocalAmbient provides a) {
-            Column(Modifier.fillMaxWidth().ambient(a)) {
-                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(cs.onSurface.copy(alpha = 0.18f)))
+        CompositionLocalProvider(LocalAmbient provides null) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().padding(top = space.md, bottom = space.lg), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 36.dp, height = space.xs).clip(RoundedCornerShape(50)).background(cs.outline))
                 }
                 content()
             }
@@ -91,7 +92,8 @@ fun GlassSheet(
 }
 
 /** The rounded corners of text fields on glass. */
-val FieldShape = RoundedCornerShape(14.dp)
+val FieldShape
+    @Composable @ReadOnlyComposable get() = MaterialTheme.shapes.small
 
 /**
  * Text fields on glass: transparent container inside glass cards/sheets so floating Material3
@@ -100,16 +102,14 @@ val FieldShape = RoundedCornerShape(14.dp)
 @Composable
 fun glassFieldColors(): TextFieldColors {
     val cs = MaterialTheme.colorScheme
-    val dark = cs.background.luminance() < 0.5f
     val body = if (LocalAmbient.current == null) cs.surfaceContainer else Color.Transparent
-    val edge = cs.onSurface.copy(alpha = if (dark) 0.20f else 0.16f)
     return OutlinedTextFieldDefaults.colors(
         focusedContainerColor = body,
         unfocusedContainerColor = body,
         disabledContainerColor = body,
         errorContainerColor = body,
-        unfocusedBorderColor = edge,
-        disabledBorderColor = edge.copy(alpha = edge.alpha * 0.75f),
+        unfocusedBorderColor = cs.outline,
+        disabledBorderColor = cs.outlineVariant,
         focusedBorderColor = cs.primary,
     )
 }

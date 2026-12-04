@@ -66,6 +66,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -117,6 +119,10 @@ import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
+import com.assetboard.ui.components.DatePickDialog
+import com.assetboard.ui.components.SelectField
+import com.assetboard.ui.components.RecoveryDraftPreview
+import com.assetboard.ui.components.DiscardRecoveryDraft
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.GlassSheet
@@ -263,6 +269,7 @@ fun WeekScreen(
                 start, stats,
                 onPrev = { vm.go(start.minusWeeks(1)) },
                 onNext = if (start < thisWeek) ({ vm.go(start.plusWeeks(1)) }) else null,
+                onCurrent = { vm.go(thisWeek) },
                 onOpenAccount = onOpenAccount,
             )
             if (!editing) {
@@ -286,9 +293,9 @@ fun WeekScreen(
                 Surface(color = cs.tertiaryContainer, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(start = 18.dp, end = 8.dp, top = 12.dp)) {
                         Text("有一段没能保存进复盘的文字（${d.reason}）", style = MaterialTheme.typography.titleSmall, color = cs.onTertiaryContainer)
-                        Text(d.text, style = MaterialTheme.typography.bodySmall, color = cs.onTertiaryContainer, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp, end = 10.dp))
+                        RecoveryDraftPreview(d.id, d.text, cs.onTertiaryContainer)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { vm.discardDraft(d) }) { Text("丢弃") }
+                            DiscardRecoveryDraft(d.id) { vm.discardDraft(d) }
                             TextButton(onClick = { vm.appendDraft(d) }) { Text("追加到正文") }
                         }
                     }
@@ -336,11 +343,15 @@ fun WeekScreen(
                     }
                 }
                 session?.let { s -> ReviewEditor(s, focus, onInput = vm::onInput, onFocus = { editing = it }) }
+                if (!editing && status == WeekSession.Status.READY) {
+                    TextButton(onClick = vm::planNextTodo) { Text("安排下周待办") }
+                }
             }
         }
     }
     }
 
+    NextTodoDialog(vm)
     extracting?.let { (origin, body) ->
         val notes by vm.allNotes.collectAsStateWithLifecycle()
         ExtractSheet(
@@ -390,6 +401,43 @@ fun WeekScreen(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NextTodoDialog(vm: WeekViewModel) {
+    val date by vm.nextTodoDate.collectAsStateWithLifecycle()
+    val day = date ?: return
+    val title by vm.nextTodoTitle.collectAsStateWithLifecycle()
+    val saving by vm.creatingTodo.collectAsStateWithLifecycle()
+    var pickingDate by rememberSaveable { mutableStateOf(false) }
+    if (pickingDate) {
+        DatePickDialog(
+            initial = LocalDate.parse(day), maxDate = null,
+            onPick = { vm.setTodoDate(it); pickingDate = false }, onDismiss = { pickingDate = false },
+        )
+    } else {
+        AlertDialog(
+            onDismissRequest = vm::dismissNextTodo,
+            modifier = Modifier.width(328.dp),
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            title = { Text("安排下周待办") },
+            text = {
+                Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        title, vm::setTodoTitle, label = { Text("待办标题") },
+                        singleLine = true, enabled = !saving, modifier = Modifier.fillMaxWidth(),
+                    )
+                    SelectField("计划日期", day, { pickingDate = true }, enabled = !saving)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::createNextTodo, enabled = title.isNotBlank() && !saving) {
+                    Text(if (saving) "正在创建…" else "创建待办")
+                }
+            },
+            dismissButton = { TextButton(onClick = vm::dismissNextTodo, enabled = !saving) { Text("取消") } },
+        )
+    }
+}
+
 @Composable
 private fun WeekSourcesSheet(
     endpoint: String, model: String, hidden: Boolean, hasDraft: Boolean, previous: Set<WeekAiSource>,
@@ -450,7 +498,7 @@ private fun DoneButton(onClick: () -> Unit) {
 
 /** The week's title, the arrows to its neighbours, and its numbers. */
 @Composable
-private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, onNext: (() -> Unit)?, onOpenAccount: (String) -> Unit) {
+private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, onNext: (() -> Unit)?, onCurrent: () -> Unit, onOpenAccount: (String) -> Unit) {
     val extra = AppTheme.extra
     var showAccounts by rememberSaveable(start) { mutableStateOf(false) }
     Column(
@@ -475,6 +523,11 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
             }
             IconButton(onClick = { onNext?.invoke() }, enabled = onNext != null) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一周", tint = if (onNext != null) extra.onHero else extra.onHero.copy(alpha = 0.3f))
+            }
+        }
+        if (onNext != null) {
+            TextButton(onClick = onCurrent, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("回到本周", color = extra.onHero)
             }
         }
         Spacer(Modifier.height(12.dp))

@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -46,7 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -59,19 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.Aurora
-import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.composed
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.luminance
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
  * The top of each tab: a large title, one line of context under it, and round
@@ -164,143 +150,48 @@ fun SettingsAction(onClick: () -> Unit) {
     HeaderAction(Icons.Outlined.Settings, if (problem != null) "设置（备份需要处理）" else "设置", onClick, badge = problem != null)
 }
 
-/**
- * The tab's main action, centered above the navigation bar: a glossy pill in the hero gradient
- * with the icon set in a light disc.
- */
+/** A single prominent action on a page, with Material's ripple and a full touch target. */
 @Composable
 fun PrimaryActionButton(icon: ImageVector, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val extra = AppTheme.extra
-    val source = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(50)
-    Row(
-        modifier
-            .pressScale(source, 0.93f)
-            .shadow(12.dp, shape, ambientColor = extra.heroStart, spotColor = extra.heroStart)
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(extra.heroEnd, extra.heroMid, extra.heroStart)))
-            .drawWithContent {
-                drawContent()
-                // A soft gloss over the top half.
-                drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), endY = size.height * 0.6f))
-            }
-            .shine(delayMs = 700)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(52.dp)
-            .padding(start = 6.dp, end = 22.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val interaction = remember { MutableInteractionSource() }
+    androidx.compose.material3.Button(
+        onClick = onClick,
+        modifier = modifier.pressScale(interaction, 0.98f),
+        interactionSource = interaction,
+        shape = MaterialTheme.shapes.medium,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = AppTheme.spacing.lg, vertical = AppTheme.spacing.sm),
     ) {
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).background(extra.onHero),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = extra.heroStart, modifier = Modifier.size(23.dp))
-        }
-        Spacer(Modifier.width(10.dp))
-        Text(text, color = extra.onHero, style = MaterialTheme.typography.titleMedium)
+        Icon(icon, null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(AppTheme.spacing.sm))
+        Text(text, style = MaterialTheme.typography.labelLarge)
     }
 }
 
-/**
- * The hero card's surface, shared by every tab's showpiece: a deep three-stop gradient, a cool
- * light entering at the top right, a brass glow in the lower left, fine contour rings kept out
- * of the reading column, a lit top edge like the glass cards', and one pass of light as the page
- * settles.
- */
-fun Modifier.heroSurface(shape: Shape, extra: ExtraColors, elevation: Dp = 14.dp): Modifier = this
-    .shadow(elevation, shape, ambientColor = extra.heroStart, spotColor = extra.heroStart)
-    .clip(shape)
-    .drawBehind {
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.linearGradient(listOf(extra.heroStart, extra.heroMid, extra.heroEnd), Offset.Zero, Offset(w, h)))
-        val light = Offset(w * 0.95f, -h * 0.15f)
-        drawCircle(Brush.radialGradient(listOf(extra.heroGlow.copy(alpha = 0.55f), Color.Transparent), light, w * 0.65f), w * 0.65f, light)
-        val warm = Offset(w * 0.02f, h * 1.1f)
-        drawCircle(Brush.radialGradient(listOf(extra.onHeroAccent.copy(alpha = 0.22f), Color.Transparent), warm, w * 0.55f), w * 0.55f, warm)
-        repeat(4) { i ->
-            drawCircle(extra.onHero.copy(alpha = 0.05f), w * (0.34f + i * 0.11f), Offset(w * 1.12f, h * 0.2f), style = Stroke(1.dp.toPx()))
+/** A quiet tonal background for a page summary. Reserve the warm wash for net worth. */
+fun Modifier.heroSurface(shape: Shape, extra: ExtraColors, elevation: Dp = 4.dp): Modifier =
+    shadow(elevation, shape, ambientColor = extra.heroStart, spotColor = extra.heroStart)
+        .clip(shape)
+        .drawWithCache {
+            val fill = Brush.linearGradient(listOf(extra.heroStart, extra.heroMid), Offset.Zero, Offset(size.width, size.height))
+            onDrawBehind { drawRect(fill) }
         }
-        drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.07f), Color.Transparent), Offset(w * 0.25f, 0f), Offset(w * 0.75f, h)))
-        val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-        drawPath(path, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.38f), Color.Transparent), endY = 30.dp.toPx()), style = Stroke(2.dp.toPx()))
-    }
-    .shine()
 
-/** Where each warm field settles, as fractions of the card. */
-private val FieldHomes = listOf(Offset(0.12f, 0.18f), Offset(0.92f, 0.22f), Offset(0.30f, 0.98f), Offset(0.88f, 0.86f))
-
-/**
- * The net worth card's surface: warm clear glass over the page, lit from inside by four soft
- * fields of amber, coral, persimmon and rose that glide into place on entrance and rest cleanly
- * with zero idle GPU wakeups; a frosted sheen over the top, a lit rim with a subtle corner arc,
- * and one pass of light as the page settles.
- */
-fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 16.dp): Modifier = composed {
-    val settle = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        settle.animateTo(1f, tween(900, easing = Motion.Decelerate))
-    }
-    val dark = a.ink.luminance() > 0.5f
+/** A static wash keeps the figures legible as soon as the page appears. */
+fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 8.dp): Modifier =
     drawWithCache {
-        val w = size.width
-        val h = size.height
         val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
-        val inset = 2.dp.toPx()
-        val inner = Path().apply {
-            addOutline(shape.createOutline(Size((w - inset * 2).coerceAtLeast(1f), (h - inset * 2).coerceAtLeast(1f)), layoutDirection, this@drawWithCache))
-            translate(Offset(inset, inset))
-        }
-        val washBrush = Brush.linearGradient(a.wash, Offset.Zero, Offset(w, h))
-        val frostBrush = Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.07f else 0.30f), Color.Transparent), endY = h * 0.5f)
-        val rimBrush = Brush.linearGradient(listOf(a.rim, a.rim.copy(alpha = a.rim.alpha * 0.25f), a.rim.copy(alpha = a.rim.alpha * 0.6f)), Offset.Zero, Offset(w, h))
-        val rimStroke = Stroke(1.3.dp.toPx())
-        val glow = a.flame.first()
-        val sparkBrush = Brush.sweepGradient(
-            0f to Color.Transparent, 0.36f to Color.Transparent, 0.47f to glow.copy(alpha = 0.50f),
-            0.5f to Color.White.copy(alpha = 0.90f), 0.53f to glow.copy(alpha = 0.50f), 0.64f to Color.Transparent, 1f to Color.Transparent,
-            center = Offset(w / 2f, h / 2f),
-        )
-        val sparkRadius = hypot(w, h) / 2f
+        val wash = Brush.linearGradient(a.wash, Offset.Zero, Offset(size.width, size.height))
+        val light = Offset(size.width * 0.95f, size.height * 0.15f)
+        val radius = size.width.coerceAtLeast(1f) * 0.8f
+        val accent = Brush.radialGradient(listOf(a.flame.first().copy(alpha = a.fieldAlpha), Color.Transparent), light, radius)
+        val rim = Stroke(1.dp.toPx())
         onDrawBehind {
             softShadow(path, a.shadow, elevation)
-            val t = settle.value
-            val turn = (1f - t) * 0.55f * PI.toFloat()
-            clipPath(path) {
-                drawRect(washBrush)
-                a.fields.forEachIndexed { i, c ->
-                    val home = FieldHomes[i % FieldHomes.size]
-                    val phase = turn + i * 1.4f
-                    val center = Offset(
-                        w * home.x + cos(phase) * w * 0.06f * (1f - t * 0.5f),
-                        h * home.y + sin(phase) * h * 0.10f * (1f - t * 0.5f),
-                    )
-                    val r = w * (0.56f + 0.06f * t)
-                    drawCircle(
-                        Brush.radialGradient(
-                            0f to c.copy(alpha = a.fieldAlpha),
-                            0.5f to c.copy(alpha = a.fieldAlpha * 0.5f),
-                            1f to Color.Transparent,
-                            center = center,
-                            radius = r,
-                        ),
-                        r,
-                        center,
-                    )
-                }
-                drawRect(frostBrush)
-            }
-            drawPath(path, rimBrush, style = rimStroke)
-            clipPath(path) {
-                clipPath(inner, ClipOp.Difference) {
-                    rotate(-35f + 55f * t) {
-                        drawCircle(sparkBrush, radius = sparkRadius, center = center)
-                    }
-                }
-            }
+            drawPath(path, wash)
+            drawPath(path, accent)
+            drawPath(path, a.rim, style = rim)
         }
-    }.shine(alpha = 0.20f)
-}
+    }
 
 /** A tinted rounded square holding a row's icon, so each settings row has its own color. */
 @Composable

@@ -179,6 +179,8 @@ import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
+import com.assetboard.ui.components.RecoveryDraftPreview
+import com.assetboard.ui.components.DiscardRecoveryDraft
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.SectionCard
@@ -441,9 +443,9 @@ fun DiaryScreen(
                     Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.large, glass, cs.tertiary.copy(alpha = 0.12f))) {
                         Column(Modifier.padding(start = 18.dp, end = 8.dp, top = 12.dp)) {
                             Text("有一段没能保存进正文的文字（${d.reason}）", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                            Text(d.text, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp, end = 10.dp))
+                            RecoveryDraftPreview(d.id, d.text, cs.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { vm.discardDraft(d) }) { Text("丢弃") }
+                                DiscardRecoveryDraft(d.id) { vm.discardDraft(d) }
                                 TextButton(onClick = { vm.appendDraft(d) }) { Text("追加到正文") }
                             }
                         }

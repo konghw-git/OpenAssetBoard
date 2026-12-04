@@ -1,7 +1,10 @@
 package com.assetboard.data
 
 import android.app.Application
+import android.content.ContentResolver
+import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import androidx.test.core.app.ApplicationProvider
@@ -26,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -46,6 +50,25 @@ class FixedBackupTest {
     fun tearDown() {
         FixedBackupStorage.testOverrideDir = null
         fixedDir.deleteRecursively()
+    }
+
+    @Test
+    fun privateFallbackKeepsTheCopyAndReportsThatUninstallWillRemoveIt() {
+        FixedBackupStorage.testOverrideDir = null
+        val blocked = File(fixedDir, "blocked").apply { writeText("no public directory") }
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED)
+        ShadowEnvironment.setExternalStoragePublicDirectory(blocked.toPath())
+        val appFiles = File(fixedDir, "app-sandbox")
+        val restricted = object : ContextWrapper(context) {
+            override fun getContentResolver(): ContentResolver = throw SecurityException("media unavailable")
+            override fun getExternalFilesDir(type: String?): File = appFiles
+        }
+        val settings = SettingsStore(context)
+        val name = "fallback.json"
+        val error = runCatching { FixedBackupStorage.write(restricted, settings, name, "copy") }.exceptionOrNull()
+        assertTrue("The app-only fallback must report its uninstall risk, got $error", error?.message?.contains("卸载") == true)
+        assertEquals("copy", appFiles.walkTopDown().single { it.name == name }.readText())
+        assertTrue(FixedBackupStorage.displayLocation(settings).contains("应用专属"))
     }
 
     @Test

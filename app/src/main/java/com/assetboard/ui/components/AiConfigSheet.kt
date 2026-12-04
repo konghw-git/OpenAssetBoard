@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +49,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.SettingsStore
+import com.assetboard.data.ai.AiEndpoint
+import com.assetboard.data.ai.AiGateway
 import com.assetboard.ui.LocalContainer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,21 +92,11 @@ fun AiConfigSheet(
     val account by container.account.state.collectAsStateWithLifecycle()
     val networkOn by settings.networkEnabled.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
 
     var apiKey by rememberSaveable { mutableStateOf(settings.aiApiKey.value) }
     var baseUrl by rememberSaveable { mutableStateOf(settings.aiBaseUrl.value.ifBlank { SettingsStore.DEFAULT_AI_BASE_URL }) }
     var model by rememberSaveable { mutableStateOf(settings.aiModel.value.ifBlank { SettingsStore.DEFAULT_AI_MODEL }) }
     var showKey by rememberSaveable { mutableStateOf(false) }
-    var probe by remember { mutableStateOf(ProbeState()) }
-
-    fun persistDraft() {
-        settings.setAiConfig(
-            apiKey = apiKey,
-            baseUrl = baseUrl.trim().ifEmpty { SettingsStore.DEFAULT_AI_BASE_URL },
-            model = model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
-        )
-    }
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(
@@ -154,7 +148,6 @@ fun AiConfigSheet(
                         onClick = {
                             baseUrl = preset.baseUrl
                             model = preset.model
-                            probe = ProbeState()
                         },
                         label = { Text(preset.label, style = MaterialTheme.typography.labelMedium) },
                     )
@@ -163,7 +156,7 @@ fun AiConfigSheet(
 
             OutlinedTextField(
                 value = apiKey,
-                onValueChange = { apiKey = it; probe = ProbeState() },
+                onValueChange = { apiKey = it },
                 label = { Text("API Key") },
                 placeholder = { Text("sk-…") },
                 singleLine = true,
@@ -171,7 +164,7 @@ fun AiConfigSheet(
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (apiKey.isNotEmpty()) {
-                            IconButton(onClick = { apiKey = ""; probe = ProbeState() }) {
+                            IconButton(onClick = { apiKey = "" }) {
                                 Icon(Icons.Default.Close, "清空")
                             }
                         }
@@ -190,7 +183,7 @@ fun AiConfigSheet(
 
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it; probe = ProbeState() },
+                onValueChange = { baseUrl = it },
                 label = { Text("接口地址（OpenAI 兼容）") },
                 placeholder = { Text(SettingsStore.DEFAULT_AI_BASE_URL) },
                 singleLine = true,
@@ -201,7 +194,7 @@ fun AiConfigSheet(
 
             OutlinedTextField(
                 value = model,
-                onValueChange = { model = it; probe = ProbeState() },
+                onValueChange = { model = it },
                 label = { Text("模型名称") },
                 placeholder = { Text(SettingsStore.DEFAULT_AI_MODEL) },
                 singleLine = true,
@@ -210,49 +203,9 @@ fun AiConfigSheet(
                 colors = glassFieldColors(),
             )
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    when {
-                        probe.running -> Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Text(probe.detail ?: "正在测试连接…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                        }
-                        probe.ok == true -> Text(probe.detail ?: "连接正常", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                        probe.ok == false -> Text(probe.detail ?: "无法连接", style = MaterialTheme.typography.bodySmall, color = cs.error)
-                        else -> Text(
-                            if (networkOn) "支持阿里云百炼、DeepSeek、硅基流动等兼容接口" else "已关闭联网，开启后可测试与使用 AI",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (!probe.running) {
-                    TextButton(
-                        onClick = {
-                            persistDraft()
-                            scope.launch {
-                                probe = ProbeState(running = true)
-                                probe = runCatching {
-                                    container.ai.testConnection { partial ->
-                                        withContext(Dispatchers.Main) {
-                                            probe = ProbeState(running = true, detail = "已响应 · ${partial.trim().take(12)}")
-                                        }
-                                    }
-                                }.fold(
-                                    { reply -> ProbeState(ok = true, detail = "连接正常 · 回复「${reply.trim().take(16)}」") },
-                                    { e -> ProbeState(ok = false, detail = e.message ?: "连接失败") },
-                                )
-                            }
-                        },
-                        enabled = networkOn && apiKey.isNotBlank(),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text(if (probe.ok == null) "测试连接" else "重新测试")
-                    }
-                }
+            // Each draft owns its request and result. Editing a field disposes both.
+            key(apiKey, baseUrl, model, networkOn) {
+                ConnectionProbe(container.ai, AiEndpoint(apiKey, baseUrl, model), networkOn)
             }
 
             Spacer(Modifier.height(2.dp))
@@ -262,7 +215,10 @@ fun AiConfigSheet(
                 }
                 Button(
                     onClick = {
-                        persistDraft()
+                        settings.setAiConfig(
+                            apiKey, baseUrl.trim().ifEmpty { SettingsStore.DEFAULT_AI_BASE_URL },
+                            model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
+                        )
                         onSaved()
                         onDismiss()
                     },
@@ -271,6 +227,57 @@ fun AiConfigSheet(
                 ) {
                     Text("保存配置")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionProbe(ai: AiGateway, endpoint: AiEndpoint, networkOn: Boolean) {
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    var probe by remember { mutableStateOf(ProbeState()) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            when {
+                probe.running -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Text(probe.detail ?: "正在测试连接…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                probe.ok == true -> Text(probe.detail ?: "连接正常", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                probe.ok == false -> Text(probe.detail ?: "无法连接", style = MaterialTheme.typography.bodySmall, color = cs.error)
+                else -> Text(
+                    if (networkOn) "支持阿里云百炼、DeepSeek、硅基流动等兼容接口" else "已关闭联网，开启后可测试与使用 AI",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                )
+            }
+        }
+        if (!probe.running) {
+            TextButton(
+                onClick = {
+                    probe = ProbeState(running = true)
+                    scope.launch {
+                        probe = try {
+                            val reply = ai.testConnection(endpoint) { partial ->
+                                withContext(Dispatchers.Main) {
+                                    probe = ProbeState(running = true, detail = "已响应 · ${partial.trim().take(12)}")
+                                }
+                            }
+                            ProbeState(ok = true, detail = "连接正常 · 回复「${reply.trim().take(16)}」")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ProbeState(ok = false, detail = e.message ?: "连接失败")
+                        }
+                    }
+                },
+                enabled = networkOn && endpoint.apiKey.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(if (probe.ok == null) "测试连接" else "重新测试")
             }
         }
     }

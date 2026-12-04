@@ -45,9 +45,12 @@ object NoteMarkdownEdit {
     }
 
     /** A cursor inside a checklist's hidden marker belongs after it, where the words start. */
-    fun snapCursor(text: String, offset: Int): Int {
-        val at = offset.coerceIn(0, text.length)
-        val line = NoteMarkdown.parse(text).lineAt(at)
+    fun snapCursor(text: String, offset: Int): Int = snapCursor(NoteMarkdown.parse(text), offset)
+
+    fun snapCursor(doc: NoteMarkdown.Doc, offset: Int): Int {
+        val at = offset.coerceIn(0, doc.text.length)
+        if (doc.tasks.isEmpty()) return at
+        val line = doc.lineAt(at)
         return if (line.kind == Kind.CHECKLIST && at in line.markerStart until line.markerEnd) line.markerEnd else at
     }
 

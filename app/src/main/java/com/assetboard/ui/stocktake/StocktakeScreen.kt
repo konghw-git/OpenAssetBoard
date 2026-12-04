@@ -230,17 +230,19 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
         persist(loadNew(l, at, dateDrafts).copy(resumed = s.resumed))
     }
 
-    fun save(onDone: () -> Unit) {
+    fun save(onDone: (String) -> Unit) {
         val s = _ui.value
         if (!s.valid || s.saving) return
         val entries = s.rows.map { StocktakeEntry(it.account.id, requireNotNull(it.parsed)) }
         _ui.value = s.copy(saving = true)
-        action(onSuccess = {
+        action(onFailure = { _ui.update { it.copy(saving = false) } }) {
+            val savedId = if (snapshotId == null) repo.createSnapshot(s.at, entries) else {
+                repo.updateSnapshot(snapshotId, s.at, entries)
+                snapshotId
+            }
             clearDraft()
             _ui.update { it.copy(hasDraft = false, resumed = false, saving = false) }
-            onDone()
-        }, onFailure = { _ui.update { it.copy(saving = false) } }) {
-            if (snapshotId == null) repo.createSnapshot(s.at, entries) else repo.updateSnapshot(snapshotId, s.at, entries)
+            onDone(savedId)
         }
     }
 
@@ -263,7 +265,7 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
 }
 
 @Composable
-fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
+fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -> Unit = { onBack() }) {
     val container = LocalContainer.current
     val vm: StocktakeViewModel = viewModel(key = "stocktake-$snapshotId") { StocktakeViewModel(container, snapshotId) }
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -288,7 +290,7 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit) {
             if (ui.loaded && ui.rows.isNotEmpty()) {
                 Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) {
                     Button(
-                        onClick = { vm.save(onBack) },
+                        onClick = { vm.save(onSaved) },
                         enabled = ui.valid && !ui.saving,
                         modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
                     ) {

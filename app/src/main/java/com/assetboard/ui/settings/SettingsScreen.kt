@@ -223,12 +223,18 @@ fun SettingsScreen(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-            settings.setBackupTreeUri(uri.toString())
-            if (lastBackup == null) {
-                FixedBackupStorage.findBackupInTree(context, uri, container.backup.activeBackupFileName())?.let { found ->
-                    vm.inspect(found.uri)
-                }
+            val repairing = tree == null && fixedDisplay == FixedBackupStorage.PRIVATE_DISPLAY
+            val existing = if (lastBackup == null || repairing) {
+                FixedBackupStorage.findBackupInTree(context, uri, container.backup.activeBackupFileName())
+            } else null
+            if (repairing && existing != null) {
+                // Do not write over an old backup while the user is deciding whether to restore it.
+                vm.inspect(existing.uri)
+                vm.message.value = "所选目录已有备份，已打开预览。保存本机数据请选择空文件夹。"
+                return@rememberLauncherForActivityResult
             }
+            settings.setBackupTreeUri(uri.toString())
+            if (existing != null) vm.inspect(existing.uri) else if (repairing) vm.backupNow()
         }
     }
     val pickBackup = rememberLauncherForActivityResult(OpenFixedDocument()) { uri ->
@@ -333,16 +339,21 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        val lost = problem.startsWith("备份目录的授权")
-                        TextButton(onClick = { if (lost) pickTree.launch(null) else vm.backupNow() }) {
-                            Text(if (lost) "重新选择" else "立即备份", color = cs.onErrorContainer)
+                        val chooseFolder = problem.startsWith("备份目录的授权") ||
+                            (tree == null && failure?.reason == FixedBackupStorage.PRIVATE_WARNING)
+                        TextButton(onClick = { if (chooseFolder) pickTree.launch(null) else vm.backupNow() }) {
+                            Text(if (chooseFolder) "选择目录" else "立即备份", color = cs.onErrorContainer)
                         }
                     }
                 }
                 val locationLabel = if (tree != null) FixedBackupStorage.displayLocation(settings) else fixedDisplay.removePrefix("内部存储/")
                 ListRow(
                     title = "备份目录",
-                    subtitle = locationLabel + if (tree == null) " · 固定目录自动备份" else " · 同名覆盖",
+                    subtitle = when {
+                        tree == null && fixedDisplay == FixedBackupStorage.PRIVATE_DISPLAY -> "$locationLabel · 卸载会删除"
+                        tree == null -> "$locationLabel · 固定目录自动备份"
+                        else -> "$locationLabel · 同名覆盖"
+                    },
                     leading = { IconTile(Icons.Outlined.Folder, palette.group(1)) },
                     onClick = { pickTree.launch(null) },
                     subtitleMaxLines = 1,
@@ -357,7 +368,7 @@ fun SettingsScreen(
                 RowDivider(startIndent = RowIndent)
                 ListRow(
                     title = "从备份恢复",
-                    subtitle = "自动留存恢复前副本",
+                    subtitle = "先预览内容，确认后替换本机数据",
                     leading = { IconTile(Icons.Outlined.Restore, palette.group(2)) },
                     trailing = { CompactAction("恢复前副本", onClick = onPreRestore) },
                     onClick = openBackup,

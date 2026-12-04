@@ -36,6 +36,20 @@ internal fun LiveChangeSheet(ledger: LedgerData, onOpenAccount: (String) -> Unit
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
+    BalanceChangeSheet(ledger, change, "较上次盘点的变化",
+        Dates.dateTime(change.baseline.snapshot.at) + " 盘点 → 当前账面余额", onOpenAccount, onDismiss)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BalanceChangeSheet(
+    ledger: LedgerData,
+    change: NetWorthTrend.BalanceChange,
+    title: String,
+    interval: String,
+    onOpenAccount: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val hidden = LocalHideAmounts.current
     val rows = remember(change, hidden) { if (hidden) change.accounts.sortedBy { it.account.name } else change.accounts }
@@ -43,8 +57,8 @@ internal fun LiveChangeSheet(ledger: LedgerData, onOpenAccount: (String) -> Unit
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(bottom = 12.dp)) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("较上次盘点的变化", style = MaterialTheme.typography.titleLarge)
-                    Text(Dates.dateTime(change.baseline.snapshot.at) + " 盘点 → 当前账面余额", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(interval, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     MoneyText(change.effect, signed = true, style = MaterialTheme.typography.headlineMedium)
                     Text("净资产 " + amount(Money.format(change.baseline.netWorth)) + " → " + amount(Money.format(change.current)),
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)

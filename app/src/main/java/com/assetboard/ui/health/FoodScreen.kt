@@ -641,27 +641,32 @@ private fun NutrientsCard(day: Energy.Day) {
 }
 
 /**
- * The last seven days ending today: a bar of each day's intake with its resting rate as a dashed level,
+ * Seven days around the selected day: a bar of each day's intake with its resting rate as a dashed level,
  * nothing at all on a day without entries. Tapping a day shows it above. The average deficit
  * counts only recorded days before today, which is not over yet.
  */
 @Composable
 private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSelect: (LocalDate) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val days = remember(s, today) { (6 downTo 0).map { s.day(today.minusDays(it.toLong())) } }
-    val average = remember(s, today) { Energy.averageDeficit(today, 7, s.entries, s.profile, s.records) }
+    val end = today.minusWeeks((today.toEpochDay() - selected.toEpochDay()).coerceAtLeast(0) / 7)
+    val days = remember(s, end) { (6 downTo 0).map { s.day(end.minusDays(it.toLong())) } }
+    // Only completed days inside the visible chart contribute to its comparison.
+    val average = remember(s, end, today) {
+        val current = end == today
+        Energy.averageDeficit(if (current) today else end.plusDays(1), if (current) 6 else 7, s.entries, s.profile, s.records)
+    }
     val top = days.maxOf { maxOf(it.intakeCal, if (it.entries.isEmpty()) 0 else it.burn?.restingCal ?: 0) }.coerceAtLeast(1)
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 150, easing = FastOutSlowInEasing)) }
     val bar = cs.secondary
     val level = cs.onSurfaceVariant
     SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
-        Text("近 7 天", style = MaterialTheme.typography.titleMedium)
+        Text(if (end == today) "近 7 天" else "${dayLabel(days.first().date.toString(), today)}至${dayLabel(end.toString(), today)}", style = MaterialTheme.typography.titleMedium)
         Text(
             when {
-                average == null -> "前 7 天还没有可比较的记录"
-                average.first >= 0 -> "此前 7 天中有 ${average.second} 天可比较，已记摄入平均比基础代谢少 ${Energy.kcal(average.first)} kcal"
-                else -> "此前 7 天中有 ${average.second} 天可比较，已记摄入平均比基础代谢多 ${Energy.kcal(-average.first)} kcal"
+                average == null -> "这段时间还没有可比较的完整日记录"
+                average.first >= 0 -> "${average.second} 个已结束的记录日，已记摄入平均比基础代谢少 ${Energy.kcal(average.first)} kcal"
+                else -> "${average.second} 个已结束的记录日，已记摄入平均比基础代谢多 ${Energy.kcal(-average.first)} kcal"
             },
             style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant,
         )

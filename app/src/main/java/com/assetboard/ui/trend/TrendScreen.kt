@@ -45,7 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +68,6 @@ import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.amount
-import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.auroraSurface
 import com.assetboard.ui.theme.OnAurora
 import androidx.compose.foundation.border
@@ -86,7 +85,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
  * chart) is shared by both charts.
  */
 @Composable
-fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit, onOpenAccount: (String) -> Unit = {}) {
+fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit, onOpenAccount: (String, LongRange) -> Unit = { _, _ -> }) {
     val ledger by LocalContainer.current.repository.ledger.collectAsStateWithLifecycle()
     val all = remember(ledger) { ledger?.netWorthSeries().orEmpty() }
     var range by rememberSaveable { mutableStateOf(ChartRange.Y1) }
@@ -162,17 +161,21 @@ private fun Headline(p: NetWorthTrend.Period, range: ChartRange) {
 @Composable
 private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
     val extra = AppTheme.extra
-    val net = animatedCents(p.end.netWorth)
     Column(Modifier.fillMaxWidth().padding(22.dp)) {
         Text("净资产 · ${Dates.date(p.end.snapshot.at)} 盘点", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
-            Text("¥", style = MaterialTheme.typography.titleLarge.copy(brush = Brush.linearGradient(extra.aurora.flame)), fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp, end = 4.dp))
-            Text(amount(Money.format(net)), style = MaterialTheme.typography.displaySmall.copy(brush = Brush.linearGradient(extra.aurora.figure)), maxLines = 1)
+            Text("¥", style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp, end = 4.dp))
+            Text(
+                amount(Money.format(p.end.netWorth)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
+                color = extra.onHero, maxLines = 1, modifier = Modifier.weight(1f),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize),
+            )
         }
         Spacer(Modifier.height(10.dp))
         if (p.points.size < 2) {
             Text(
-                "${range.label}内没有新的盘点，这是最近一次的结果",
+                if (p.anchored) "${range.label}内没有新的盘点，这是最近一次的结果"
+                else "已记录第一次盘点，下次盘点后可以比较净资产变化。",
                 color = extra.onHeroMuted, style = MaterialTheme.typography.bodySmall,
             )
         } else {
@@ -277,7 +280,7 @@ private fun Legend(label: String, cents: Long, color: Color, modifier: Modifier)
  * then the groups behind it, biggest effect first.
  */
 @Composable
-private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccount: (String) -> Unit) {
+private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccount: (String, LongRange) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val groups = remember(p, ledger) { ledger?.let { NetWorthTrend.groupChanges(it, p) }.orEmpty() }
@@ -322,7 +325,7 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
                         ListRow(
                             title = change.account.name,
                             subtitle = "$start → $end",
-                            onClick = { onOpenAccount(change.account.id) },
+                            onClick = { onOpenAccount(change.account.id, p.start.snapshot.at..p.end.snapshot.at) },
                             trailing = { MoneyText(change.effect, signed = true, color = extra.signed(change.effect)) },
                         )
                     }

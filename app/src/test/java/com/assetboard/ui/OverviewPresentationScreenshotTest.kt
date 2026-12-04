@@ -5,6 +5,9 @@ import com.assetboard.PinnedClock
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -67,13 +70,26 @@ class OverviewPresentationScreenshotTest {
         val totals = runBlocking { c.repository.loadOnce().currentTotals() }
         val total = totals.netWorth
         val hidden = mutableStateOf(false)
+        lateinit var scheme: ColorScheme
         compose.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalContainer provides c, LocalDensity provides Density(density, 1.3f), LocalHideAmounts provides hidden.value) {
-                AssetBoardTheme(mode, upIsRed = true) { OverviewScreen({}, {}, {}, {}, {}, {}) }
+                AssetBoardTheme(mode, upIsRed = true) {
+                    scheme = MaterialTheme.colorScheme
+                    OverviewScreen({}, {}, {}, {}, {}, {})
+                }
             }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(Money.format(total)).fetchSemanticsNodes().isNotEmpty() }
+        fun checkTextContrast(name: String, text: Color, background: Color) {
+            val a = text.luminance()
+            val b = background.luminance()
+            val ratio = (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+            assertTrue("$mode $name contrast is $ratio", ratio >= 4.5f)
+        }
+        checkTextContrast("body", scheme.onSurface, scheme.surface)
+        checkTextContrast("secondary label", scheme.onSurfaceVariant, scheme.surfaceContainerHigh)
+        checkTextContrast("primary action", scheme.onPrimary, scheme.primary)
         compose.mainClock.advanceTimeBy(1_000)
         compose.onRoot().captureRoboImage("screenshots/ui-narrow-${mode.name.lowercase()}.png", roborazziOptions = SHOT_OPTIONS)
         val count = runBlocking { c.repository.loadOnce().accounts.count { !it.isDisabled } }
@@ -90,6 +106,7 @@ class OverviewPresentationScreenshotTest {
         compose.onNodeWithText(Money.format(total)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertTrue(layouts.isNotEmpty())
         assertFalse("The full net worth must fit at 320dp and 130% font size", layouts.single().hasVisualOverflow)
+        compose.onNodeWithText("资产明细").performClick()
         val assets = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(Money.format(totals.assets)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(assets) }
         assertFalse("Supporting totals must also remain complete", assets.single().hasVisualOverflow)

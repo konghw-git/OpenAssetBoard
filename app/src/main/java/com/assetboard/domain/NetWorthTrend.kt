@@ -84,19 +84,34 @@ object NetWorthTrend {
             if (item.included && value != null) item.accountId to value else null
         }.toMap()
 
-    data class LiveChange(val baseline: NetWorthPoint, val current: Long, val accounts: List<AccountChange>) {
+    data class BalanceChange(val baseline: NetWorthPoint, val current: Long, val accounts: List<AccountChange>) {
         val effect: Long get() = current - baseline.netWorth
     }
 
     /** Compare the last frozen set of balances with the accounts counted by the overview now. */
-    fun liveChange(ledger: LedgerData): LiveChange? {
+    fun liveChange(ledger: LedgerData): BalanceChange? {
         val baseline = ledger.netWorthSeries().lastOrNull() ?: return null
-        val start = includedAt(ledger, baseline.snapshot.id)
         val end = ledger.countedAccounts().associate { it.id to ledger.currentBalance(it.id) }
+        return compare(ledger, baseline, end)
+    }
+
+    data class StocktakeReceipt(val point: NetWorthPoint, val change: BalanceChange?)
+
+    /** A backfilled or edited stocktake is compared to its own predecessor in the saved series. */
+    fun stocktakeReceipt(ledger: LedgerData, snapshotId: String): StocktakeReceipt? {
+        val series = ledger.netWorthSeries()
+        val index = series.indexOfFirst { it.snapshot.id == snapshotId }
+        val point = series.getOrNull(index) ?: return null
+        val previous = series.getOrNull(index - 1)
+        return StocktakeReceipt(point, previous?.let { compare(ledger, it, includedAt(ledger, snapshotId)) })
+    }
+
+    private fun compare(ledger: LedgerData, baseline: NetWorthPoint, end: Map<String, Long>): BalanceChange {
+        val start = includedAt(ledger, baseline.snapshot.id)
         val changes = ledger.accounts.map { AccountChange(it, start[it.id], end[it.id]) }
             .filter { it.start != it.end }
             .sortedByDescending { abs(it.effect) }
-        return LiveChange(baseline, end.values.sum(), changes)
+        return BalanceChange(baseline, end.values.sum(), changes)
     }
 
     fun accountsInChange(ledger: LedgerData, period: Period, groupId: String): List<AccountChange> {

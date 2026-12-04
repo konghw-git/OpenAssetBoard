@@ -1,0 +1,50 @@
+# 日盈 Android 视觉规范
+
+日盈帮助使用者在一分钟内盘点资产，也承载日常待办、写作和周复盘。打开资产页，先能读准净资产、看清与上次盘点的变化，再决定是否盘点。进入写作页，正文占据主要空间，编辑工具随任务出现。下文用于设计、实现和评审 Jetpack Compose 界面。
+
+## 第一屏与信息顺序
+
+| 场景 | 先让用户看到 | 后续内容放在哪里 |
+| --- | --- | --- |
+| 资产总览 | 净资产、比较基准和「盘点」 | 在资产明细里展开总资产、负债及分布，点变化额可追到账户 |
+| 盘点与记账 | 正在改哪个账户、金额及其含义、保存动作 | 可选信息随后提供。完成盘点后交代本次结果和回看入口 |
+| 待办 | 当前视图、今天要处理的事项、新建入口 | 清单和视图切换保持可达。紧凑模式优先给事项留空间 |
+| 日记、笔记与周复盘 | 日期或标题、正文、保存状态 | 编辑时显示工具，阅读时将提炼、草稿处理和后续行动放在相应内容旁 |
+
+同一屏选一个主要操作，带图标和文字的强调按钮复用 `PrimaryActionButton`。以「盘点」和「记一笔」为例，盘点属于资产主卡，记账可以保留在页头或记账区，用较轻的样式。设置、搜索、展开等辅助操作维持稳定位置。空页提供能直接完成第一步的按钮。只有一次盘点时说明基准已经建立、下一次可比较。
+
+## 色彩与表面
+
+| 用途 | Compose 取值 | 用法 |
+| --- | --- | --- |
+| 主要操作与选中状态 | `MaterialTheme.colorScheme.primary / onPrimary` | 浅色为深青绿、深色为亮薄荷绿。实心按钮用配对前景，低强调的选项用 `primaryContainer / onPrimaryContainer` 或文字按钮 |
+| 页面与正文 | `surface / onSurface`、`onSurfaceVariant` | 正文、余额和字段名用高对比前景。日期、单位和辅助说明降一级 |
+| 资产品牌主卡 | `AppTheme.extra.aurora`、`OnAurora` | 保留净资产和对应趋势摘要的暖色底、数字墨色及金额层次。卡内的主操作仍跟随全局主色 |
+| 数据与分类 | `AppTheme.extra.gain / loss`、`group(index)`、`chartGrid` | 盈亏跟随用户的涨跌色偏好，分组颜色沿用账户分组。增减配正负号或文字，分类色配名称。持平可用中性前景 |
+| 错误与破坏性操作 | `error / onError`、`errorContainer / onErrorContainer` | 说明哪一项有问题、用户如何处理。财务亏损使用数据语义，删除金额记录使用操作语义 |
+
+普通列表沿用 `SectionCard`、`ListRow` 和 `SectionHeader`。普通玻璃卡用半透明底和低对比描边形成边界。悬浮导航可通过 `frosted` 与滚动内容分层。编辑面板用 `GlassSheet` 的实底、手柄和遮罩，字段在浅色、深色及两种玻璃偏好下都应易读。颜色、字体和扩展主题的定义集中维护。[主题源码](app/src/main/java/com/assetboard/ui/theme/Theme.kt) · [卡片与列表](app/src/main/java/com/assetboard/ui/components/Common.kt) · [页面与面板](app/src/main/java/com/assetboard/ui/components/GlassPage.kt)
+
+## 排版、尺寸与触达
+
+- 字号和行高用 `sp`，布局、点击范围与圆角用 `dp`。页标题取 `MaterialTheme.typography` 的标题层级，正文用 `bodyLarge / bodyMedium`，日期与单位用 `labelMedium`。长文保留段间距，给中文和系统大字体留足行高。
+- 金额复用 `MoneyText` 和 `NumberStyle` 的等宽数字，同列金额右对齐。长账户名可以换行或在可进入详情的摘要中省略，金额的负号、小数位和单位应当完整。窄屏优先把金额移到下一行。金额隐藏时，同步处理变化额、图例、无障碍描述和能推算金额的图形。[金额显示](app/src/main/java/com/assetboard/ui/components/Common.kt)
+- 间距用 `AppTheme.spacing`。图标与标签的细小间隔用 `xs`（4 dp），行内元素用 `sm`（8 dp），相关区块用 `md`（12 dp），手机页边距优先 `lg`（16 dp），较宽松的卡片内距用 `xl`（20 dp）。基础卡片用 `AppTheme.elevation.card`（0 dp），浮动层可用 `floating`（14 dp）。字段使用主题的小圆角。
+- 独立操作至少提供 48 × 48 dp 的触达区域。页头可把 20 dp 图标置于 36 dp 可视圆面中，由 48 dp 的外层接收点击。纯图标按钮提供动作名称，文字旁的装饰图标设空描述。手势操作提供可点的等价入口。正文与实际背景的对比度目标为 4.5∶1，表达操作的图标与背景目标为 3∶1。[页头组件](app/src/main/java/com/assetboard/ui/components/Chrome.kt) · [Android 无障碍设计](https://developer.android.com/design/ui/mobile/guides/foundations/accessibility)
+- 根据组件可用宽度和系统字号判断何时换行。资产页、待办页在可用宽度达到 600 dp 时已有双栏布局。新增双栏应保持手机端相同的任务顺序。测试窄屏、折叠屏、大字号与键盘弹出后的可用高度，确保主操作和取消入口都能触达。
+
+## 输入、反馈与动效
+
+表单字段复用 `FieldShape` 与 `glassFieldColors()`，保留聚焦、禁用和错误态。按钮写具体动作，如「保存盘点」「创建待办」。金额字段随账户说明余额、市值或欠款，日期显示明确的生效日。校验失败时保留输入并标出原因，保存中防止连续提交，成功后显示真实的落库结果。日记、笔记和周复盘沿用自动保存。保存冲突时提供读草稿、复制或恢复的入口。可撤销的删除给出撤销动作，永久丢弃草稿前确认。
+
+动效用于确认按下、说明内容展开的位置、交代页面进出。沿用 `Motion.SHORT`（150 ms）、`MEDIUM`（240 ms）、`LONG`（340 ms）及对应缓动。普通列表复用稳定键，避免键盘输入、页面重组或滚回原位触发整屏重播。关闭系统动画后，选择、保存、撤销和焦点移动仍应完整可用。[动效定义](app/src/main/java/com/assetboard/ui/components/Motion.kt)
+
+## 界面改动如何验收
+
+1. 先运行 `scripts/dev-test.sh --compile`，再跑相关行为测试。输入、焦点、撤销、双击保存和隐藏金额通过语义或数据断言验证。
+2. 对受影响页面运行相关截图测试。例如 `scripts/dev-test.sh --shots OverviewPresentationScreenshotTest` 覆盖 320 dp 宽、1.3 倍字号下的大额数字与浅深主题。涉及首次建账时再跑 `WelcomeLandscapeTest` 的横屏大字号用例。按改动补看长中文、极值和空数据，打开键盘后再检查一次主操作。
+3. 查看 `app/build/outputs/roborazzi/*_actual.png` 的实际画面，着重看首屏顺序、数字是否完整、浮层是否遮住内容。截图差异按贡献指南复核并确认后再接纳。最后运行 `scripts/dev-test.sh --all`。[窄屏测试](app/src/test/java/com/assetboard/ui/OverviewPresentationScreenshotTest.kt) · [项目验证流程](CONTRIBUTING.md)
+
+## 设计方法参考
+
+Impeccable 建议针对具体页面检查任务层级，再检查无障碍、主题和响应式布局。VoltAgent 的 awesome-design-md 将颜色角色、字体、组件状态和布局组织成可复用的文档。日盈参考这两种方法，规则由本项目的 Android 场景、主题源码和截图验证。[Impeccable 官方仓库](https://github.com/pbakaus/impeccable) · [VoltAgent 官方仓库](https://github.com/VoltAgent/awesome-design-md)

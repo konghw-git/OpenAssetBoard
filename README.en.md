@@ -34,7 +34,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 | It is | It is not |
 |---|---|
-| Net worth and allocation the moment you open it | Useless until you log every transaction |
+| Net worth at a glance and allocation one tap away | Useless until you log every transaction |
 | Batch stocktakes, edit balances inline; pull down to log a bill when you want | Budgets, imported bank statements |
 | Investment flows, net invested, cumulative P&L | Market data feeds, auto valuation, rates of return |
 | Things-3-style todos with reminders that actually fire | Tags, teams, pomodoro timers |
@@ -44,7 +44,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 ### Assets
 
-- **Net worth**: net worth, total assets / liabilities, debt ratio, accounts grouped with subtotals, and a compact allocation legend to the right of the amount in the net worth card; groups fold to their subtotal and open to show each account.
+- **Net worth**: net worth on entry, with total assets, liabilities, debt ratio and allocation in an expandable breakdown that remembers your preference; groups fold to their subtotal and open to show each account.
 - **Savings goal**: set a target net worth on the net worth card; it shows a progress bar, what is left, and roughly how long at the pace of the last half year's stocktakes.
 - **Stocktake**: edit every account inline, touch only the ones that moved, backfill historical dates; each stocktake becomes a point on the net worth line.
 - **Trend**: 3 months / 6 months / 1 year / all time, with period high, low, change and change ratio; a bar-and-line chart of assets vs liabilities.
@@ -121,7 +121,7 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 - **Glass throughout**: every page sits on a few fields of colour that bloom in as it opens; cards, chips and buttons are translucent panes with a lit rim, and the tab bar is frosted glass floating over the pages. The net worth card is warm glass, amber, coral and persimmon drifting slowly under it and a spark of light running round its edge. The glass is clear or deep (a setting).
 - **Motion**: cards arrive one after another and tilt toward a holding finger, a ticked box spreads a ring of the theme colour, the net worth rolls up from zero as the overview opens, pages rise in from the right, and the tab bar's highlight glides with the pager.
 - **Ink green, mineral neutrals and champagne accents**, with dark mode, system theme, adjustable up/down colours and a two-pane layout on foldables.
-- **A clearer asset overview**: allocation folded into the net worth card beside the amount, account details kept separate, with less repeated information and adaptive layouts for narrow screens, large text and large amounts.
+- **A clearer asset overview**: allocation available in the net worth card’s expandable breakdown, account details kept separate, with less repeated information and adaptive layouts for narrow screens, large text and large amounts.
 - **In-app updates**: Settings › 应用更新 downloads the latest GitHub release, checks its signature and hands it to the system installer, keeping your data; checks once a day by default, can be turned off.
 - **Launcher shortcuts** straight to stocktake, quick capture and the diary.
 

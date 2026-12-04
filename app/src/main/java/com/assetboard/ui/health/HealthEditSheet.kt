@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,8 @@ import com.assetboard.domain.health.Health
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.SelectField
+import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.SegmentStyle
 import java.time.LocalDate
 import com.assetboard.ui.components.verticalScrollWithIndicator
 
@@ -65,10 +68,11 @@ fun HealthEditSheet(
     onDelete: (BodyMeasurement) -> Unit,
 ) {
     val today = AppClock.today()
-    val previous = records.lastOrNull { it.id != existing?.id }
+    var inJin by rememberSaveable { mutableStateOf(false) }
     var weight by rememberSaveable { mutableStateOf(existing?.let { Health.kgInput(it.weightG) } ?: "") }
     var fat by rememberSaveable { mutableStateOf(existing?.bodyFatBp?.let(Health::percentInput) ?: "") }
     var date by rememberSaveable { mutableStateOf(existing?.date ?: today.toString()) }
+    val previous = records.lastOrNull { it.date < date && it.id != existing?.id }
     var note by rememberSaveable { mutableStateOf(existing?.note.orEmpty()) }
     var showNote by rememberSaveable { mutableStateOf(!existing?.note.isNullOrBlank()) }
     var picking by rememberSaveable { mutableStateOf(false) }
@@ -78,11 +82,11 @@ fun HealthEditSheet(
     // A new record starts in the weight field: two numbers and save.
     LaunchedEffect(Unit) { if (existing == null) runCatching { focus.requestFocus() } }
 
-    val weightG = Health.parseKg(weight)
+    val weightG = Health.parseMeasuredWeight(weight, inJin)
     val weightError = when {
         weight.isBlank() -> null
-        weightG == null -> "请输入数字，例如 92.1"
-        weightG < Health.WEIGHT_MIN_G || weightG > Health.WEIGHT_MAX_G -> "体重需在 20–300 kg 之间"
+        weightG == null -> if (inJin) "请输入有效体重，例如 138.5 斤" else "请输入有效体重，例如 69.25 kg"
+        weightG !in Health.WEIGHT_MIN_G..Health.WEIGHT_MAX_G -> if (inJin) "体重需在 40–600 斤之间" else "体重需在 20–300 kg 之间"
         else -> null
     }
     val fatBp = Health.parsePercent(fat)
@@ -116,22 +120,30 @@ fun HealthEditSheet(
                 }
                 if (existing != null) TextButton(onClick = { onDelete(existing) }) { Text("删除", color = cs.error) }
             }
-            OutlinedTextField(
-                value = weight,
-                onValueChange = { weight = it.filter { c -> c.isDigit() || c == '.' } },
-                label = { Text("体重") },
-                suffix = { Text("kg") },
-                singleLine = true,
-                isError = weightError != null,
-                supportingText = weightError?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                shape = FieldShape,
-                colors = glassFieldColors(),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = weight,
+                    onValueChange = { weight = it },
+                    label = { Text("体重") },
+                    suffix = { Text(if (inJin) "斤" else "kg") },
+                    singleLine = true,
+                    isError = weightError != null,
+                    supportingText = weightError?.let { { Text(it) } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    modifier = Modifier.weight(1f).focusRequester(focus),
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                )
+                SegmentedControl(listOf(false, true), inJin, { if (it) "斤" else "kg" }, { newUnit ->
+                    if (newUnit != inJin) {
+                        weightG?.let { weight = Health.measuredWeightInput(it, newUnit) }
+                        inJin = newUnit
+                    }
+                }, Modifier.width(104.dp), style = SegmentStyle.SOFT)
+            }
             OutlinedTextField(
                 value = fat,
-                onValueChange = { fat = it.filter { c -> c.isDigit() || c == '.' } },
+                onValueChange = { fat = it },
                 label = { Text("体脂率（可选）") },
                 suffix = { Text("%") },
                 singleLine = true,

@@ -89,6 +89,8 @@ class OverviewPrivacyTest {
                 AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { OverviewScreen({}, {}, {}, {}, {}, {}) }
             }
         }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("资产明细").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("资产明细").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("目标 ****", substring = true).fetchSemanticsNodes().isNotEmpty() }
         assertTrue("allocation and goal percentages must be hidden", compose.onAllNodesWithText("%", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         compose.runOnIdle { hidden.value = false }
@@ -116,7 +118,8 @@ class OverviewPrivacyTest {
 
     @Test fun stocktakeAmountsAreHiddenFromViewAndAccessibility() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
-        runBlocking(c.gate.bound()) { c.repository.seedDemo() }
+        // A privacy test needs accounts already present at the form's as-of instant.
+        runBlocking(c.gate.bound()) { c.repository.seedDemo(at = AppClock.millis() - 86_400_000L) }
         compose.setContent {
             CompositionLocalProvider(LocalContainer provides c, LocalHideAmounts provides true) {
                 AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { StocktakeScreen(snapshotId = null, onBack = {}) }

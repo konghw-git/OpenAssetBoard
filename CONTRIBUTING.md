@@ -43,7 +43,7 @@ Windows 上可以在仓库根目录用 PowerShell 运行 `wsl -d Ubuntu-24.04 --
 | 数据写入 | 必须经过 `data/` 的仓储方法与 `WriteGate.write`，不要直接调 DAO |
 | 层次依赖 | `domain/` 的纯函数可以使用 `data/` 的实体数据类，但不要 import DAO / Repository；页面状态从 ViewModel 暴露的字段取，不要绕过它直读仓储 |
 | 数据模型 / 备份格式 | 同时更新 `app/schemas/`、`Migrations.kt`、迁移测试；备份改动还要考虑旧版本兼容 |
-| 界面 | 跟随现有 Compose 写法与 `ui/components` 里的共享控件；不要在页面里自造颜色和间距 |
+| 界面 | 遵循 [Android 视觉规范](DESIGN.md)，复用主题和 `ui/components` 中的颜色角色、间距、控件与动效 |
 | 新的依赖 | 先说明为什么现有代码不够；优先能减小 APK 或已有等价实现的方案 |
 
 ### 代码风格

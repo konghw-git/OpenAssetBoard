@@ -21,6 +21,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.assetboard.CloseTestContainers
 import com.assetboard.TestContainers
 import com.assetboard.data.ThemeMode
+import com.assetboard.data.AccountKind
+import com.assetboard.ui.account.AccountEditViewModel
+import kotlinx.coroutines.runBlocking
 import com.assetboard.ui.theme.AssetBoardTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -66,6 +69,28 @@ class WelcomeLandscapeTest {
         tapWelcomeAction("添加第一个账户")
         waitFor("新建账户")
         compose.onNodeWithText("新建账户").assertIsDisplayed()
+    }
+
+    @Test fun abandoningFirstAccountStillOffersRestore() {
+        tapWelcomeAction("添加第一个账户")
+        waitFor("新建账户")
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        waitFor("恢复已有备份")
+    }
+
+    @Test fun investmentGroupSuggestsItsTypeAndRespectsAnExplicitChoice() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) { c.repository.seedDefaultGroups() }
+        val vm = compose.runOnIdle { AccountEditViewModel(c, null, "default-investment") }
+        compose.waitUntil(5_000) { vm.loaded }
+        compose.runOnIdle {
+            assertEquals(AccountKind.INVESTMENT, vm.kind)
+            vm.chooseGroup(vm.groups.first { it.id == "default-cash" })
+            assertEquals(AccountKind.NORMAL, vm.kind)
+            vm.chooseType(AccountKind.NORMAL)
+            vm.chooseGroup(vm.groups.first { it.id == "default-investment" })
+            assertEquals(AccountKind.NORMAL, vm.kind)
+        }
     }
 
     @Test fun restoreOpensTheDocumentPicker() {

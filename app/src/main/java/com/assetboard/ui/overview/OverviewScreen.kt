@@ -93,18 +93,15 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.tilt
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.auroraSurface
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.theme.OnAurora
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
@@ -202,6 +199,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.HeaderAction
@@ -244,11 +242,11 @@ data class OverviewState(
     val history: List<NetWorthPoint>,
     val changeSinceLast: Long?,
     val hasAccounts: Boolean,
-    val hasGroups: Boolean,
     val liquidity: Liquidity,
 )
 
 fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
+    val accountsWithSnapshots = l.snapshotItems.mapTo(HashSet()) { it.accountId }
     fun row(a: Account): AccountRowUi {
         val g = l.groupById[a.groupId]
         return AccountRowUi(
@@ -258,12 +256,12 @@ fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
             counted = a.includeInTotal && !a.isDisabled,
             lockDays = a.lockedUntil?.let { Dates.daysBetween(now, it) }?.takeIf { it > 0 },
             pnl = if (a.isInvestment) l.pnl(a) else null,
-            deletable = l.flowsOf(a.id).isEmpty() && l.valuationsOf(a.id).size <= 1 && l.snapshotItems.none { it.accountId == a.id },
+            deletable = l.flowsOf(a.id).isEmpty() && l.valuationsOf(a.id).size <= 1 && a.id !in accountsWithSnapshots,
         )
     }
-    val active = l.accounts.filter { !it.isDisabled }
+    val activeByGroup = l.accounts.filterNot { it.isDisabled }.groupBy { it.groupId }
     val groups = l.groups.map { g ->
-        val rows = active.filter { it.groupId == g.id }.map(::row)
+        val rows = activeByGroup[g.id].orEmpty().map(::row)
         GroupUi(g, rows.filter { it.counted }.sumOf { it.display }, rows)
     }
     val allocation = groups
@@ -280,7 +278,6 @@ fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
         history = history,
         changeSinceLast = history.lastOrNull()?.let { totals.netWorth - it.netWorth },
         hasAccounts = l.accounts.isNotEmpty(),
-        hasGroups = l.groups.isNotEmpty(),
         liquidity = l.liquidity(now),
     )
 }
@@ -388,8 +385,6 @@ fun OverviewScreen(
     val billVm = billViewModel("overview")
     val ledger by vm.ledger.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
-    val health by vm.health.collectAsStateWithLifecycle()
-    val food by vm.food.collectAsStateWithLifecycle()
     val goal by vm.goal.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
@@ -451,6 +446,10 @@ fun OverviewScreen(
                     if (state?.hasAccounts == true) {
                         androidx.compose.material3.FilledTonalButton(
                             onClick = { recording = true },
+                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, modifier = Modifier.size(17.dp))
@@ -479,7 +478,7 @@ fun OverviewScreen(
             val s = state
             when {
                 s == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                !s.hasAccounts && !s.hasGroups -> Welcome(
+                !s.hasAccounts -> Welcome(
                     Modifier.padding(padding),
                     onStart = { vm.startFirstAccount { onAddAccount(null) } },
                     onRestore = onRestoreBackup,
@@ -499,7 +498,7 @@ fun OverviewScreen(
                             ) {
                                 TrendCard(s, onTrend)
                                 RecentStocktakes(s, onEditStocktake)
-                                Tiles(food, health, onFood, onHealth)
+                                Tiles(vm, onFood, onHealth)
                                 ledger?.let { l -> BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) }
                             }
                         }
@@ -514,7 +513,7 @@ fun OverviewScreen(
                                 item { Box(Modifier.appear(0)) { hero(s) } }
                                 accountSections(s, onOpenAccount, onAddAccount, onGroups, vm::enableAccount, vm::deleteAccountPermanently, rows, first = 1)
                                 ledger?.let { l -> item(key = "bills") { Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } } }
-                                item(key = "tiles") { Box(Modifier.appear(3)) { Tiles(food, health, onFood, onHealth) } }
+                                item(key = "tiles") { Box(Modifier.appear(3)) { Tiles(vm, onFood, onHealth) } }
                             }
                         }
                     }
@@ -544,12 +543,12 @@ private fun LazyListScope.accountSections(
 
 /**
  * One primary figure, its supporting totals and two actionable details, on warm glass;
- * each group's share of the assets sits beside the figure as a compact legend.
+ * the breakdown expands below the figure and remembers the preference.
  */
 @Composable
 private fun Hero(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal: () -> Unit, onCash: () -> Unit, onChange: () -> Unit) {
     val aurora = AppTheme.extra.aurora
-    Box(Modifier.fillMaxWidth().tilt().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(horizontal = 18.dp, vertical = 14.dp)) {
+    Box(Modifier.fillMaxWidth().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(horizontal = 18.dp, vertical = 14.dp)) {
         OnAurora { HeroContent(s, goal, onStocktake, onGoal, onCash, onChange) }
     }
 }
@@ -558,13 +557,14 @@ private fun Hero(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal:
 private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal: () -> Unit, onCash: () -> Unit, onChange: () -> Unit) {
     val extra = AppTheme.extra
     val aurora = extra.aurora
-    val net = animatedCents(s.totals.netWorth, countUp = true)
+    val settings = LocalContainer.current.settings
+    val expanded by settings.showAssetBreakdown.collectAsStateWithLifecycle()
+    val net = s.totals.netWorth
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 // The eye hides every amount, here and wherever else one is shown, and on the widget.
                 val container = LocalContainer.current
-                val settings = container.settings
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val hidden = LocalHideAmounts.current
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -590,119 +590,86 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
-            if (s.hasAccounts) StocktakeButton(onStocktake)
+            if (s.hasAccounts) PrimaryActionButton(Icons.Rounded.Checklist, "盘点", onStocktake)
         }
         Spacer(Modifier.height(8.dp))
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Beside the figure when there is room; on a narrow phone, or with a figure too long
-            // to share the line, the shares go under it rather than clipping the amount. The
-            // decision uses the settled total, not the count-up, so the layout never jumps.
-            val displayedAmount = amount(Money.format(s.totals.netWorth))
-            val needForAmount = with(LocalDensity.current) { (20.sp * 0.65f * displayedAmount.length).toDp() + 26.dp }
-            val beside = maxWidth >= 270.dp && maxWidth >= allocationLegendRoom + needForAmount
-            Column {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        "¥",
-                        style = MaterialTheme.typography.titleLarge.copy(brush = Brush.linearGradient(aurora.flame)),
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 7.dp, end = 5.dp),
-                    )
-                    Text(
-                        amount(Money.format(net)),
-                        style = MaterialTheme.typography.displayMedium.merge(NumberStyle).copy(brush = Brush.linearGradient(aurora.figure)),
-                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 42.sp),
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                    )
-                    if (beside && s.allocation.isNotEmpty()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterVertically)
-                                .padding(horizontal = 10.dp)
-                                .width(1.dp)
-                                .height(34.dp)
-                                .background(extra.onHero.copy(alpha = 0.14f)),
-                        )
-                        AllocationLegend(s.allocation)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                "¥",
+                style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 7.dp, end = 5.dp),
+            )
+            Text(
+                amount(Money.format(net)),
+                style = MaterialTheme.typography.displayMedium.merge(NumberStyle), color = extra.onHero,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 42.sp),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+        }
+        s.changeSinceLast?.let { c ->
+            val hidden = LocalHideAmounts.current
+            val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(aurora.pane)
+                    .border(1.dp, aurora.paneRim, RoundedCornerShape(50))
+                    .clickable(onClickLabel = "查看盘点后账户变化", onClick = onChange)
+                    .padding(start = 6.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!hidden && c != 0L) {
+                    Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+                Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(15.dp))
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { settings.setBool(settings.showAssetBreakdown, !expanded) }
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("资产明细", Modifier.weight(1f), color = extra.onHero, style = MaterialTheme.typography.labelLarge)
+            if (!expanded && goal != null && goal > 0 && !LocalHideAmounts.current) {
+                val progress = if (s.totals.netWorth >= goal) "目标已达成"
+                    else "目标 " + Money.percent(s.totals.netWorth.coerceAtLeast(0L), goal)
+                Text(progress, Modifier.padding(end = 6.dp), color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+            }
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                if (expanded) "收起资产明细" else "展开资产明细", tint = extra.onHeroMuted)
+        }
+        if (expanded) {
+            if (s.allocation.isNotEmpty()) {
+                AllocationStrip(s.allocation)
+                Spacer(Modifier.height(12.dp))
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val debtLabel = "总负债" + if (s.totals.assets > 0) " · " + amount(Money.percent(-s.totals.liabilities, s.totals.assets)) else ""
+                if (maxWidth / LocalDensity.current.fontScale < 280.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HeroStat("总资产", s.totals.assets, Modifier.fillMaxWidth())
+                        HeroStat(debtLabel, -s.totals.liabilities, Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        HeroStat("总资产", s.totals.assets, Modifier.weight(1f))
+                        Box(Modifier.padding(horizontal = 14.dp).width(1.dp).height(28.dp).background(extra.onHero.copy(alpha = 0.14f)))
+                        HeroStat(debtLabel, -s.totals.liabilities, Modifier.weight(1f))
                     }
                 }
-                s.changeSinceLast?.let { c ->
-                    val hidden = LocalHideAmounts.current
-                    val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
-                    Row(
-                        Modifier
-                            .padding(top = 8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(aurora.pane)
-                            .border(1.dp, aurora.paneRim, RoundedCornerShape(50))
-                            .clickable(onClickLabel = "查看盘点后账户变化", onClick = onChange)
-                            .padding(start = 6.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!hidden && c != 0L) {
-                            Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-                        Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(15.dp))
-                    }
-                }
-                if (!beside && s.allocation.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    AllocationStrip(s.allocation)
-                }
+            }
+            if (s.hasAccounts) {
+                Spacer(Modifier.height(12.dp))
+                HeroGauges(s, goal, onCash, onGoal)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val debtLabel = "总负债" + if (s.totals.assets > 0) " · " + amount(Money.percent(-s.totals.liabilities, s.totals.assets)) else ""
-            if (maxWidth / LocalDensity.current.fontScale < 280.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HeroStat("总资产", s.totals.assets, Modifier.fillMaxWidth())
-                    HeroStat(debtLabel, -s.totals.liabilities, Modifier.fillMaxWidth())
-                }
-            } else {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    HeroStat("总资产", s.totals.assets, Modifier.weight(1f))
-                    Box(Modifier.padding(horizontal = 14.dp).width(1.dp).height(28.dp).background(extra.onHero.copy(alpha = 0.14f)))
-                    HeroStat(debtLabel, -s.totals.liabilities, Modifier.weight(1f))
-                }
-            }
-        }
-        if (s.hasAccounts) {
-            Spacer(Modifier.height(12.dp))
-            HeroGauges(s, goal, onCash, onGoal)
-        }
-    }
-}
-
-/** A crisp flame pill on the warm card, the one way into a stocktake. */
-@Composable
-private fun StocktakeButton(onClick: () -> Unit) {
-    val aurora = AppTheme.extra.aurora
-    val source = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(50)
-    val flame = aurora.flame.last()
-    Row(
-        Modifier
-            .pressScale(source, 0.92f)
-            .shadow(6.dp, shape, ambientColor = flame, spotColor = flame)
-            .clip(shape)
-            .background(Brush.linearGradient(aurora.flame))
-            .drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.26f), Color.Transparent), endY = size.height * 0.55f))
-            }
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(40.dp)
-            .padding(start = 11.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.Checklist, null, tint = aurora.onFlame, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(5.dp))
-        Text("盘点", color = aurora.onFlame, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -832,27 +799,7 @@ private fun HeroStat(label: String, cents: Long, modifier: Modifier) {
     }
 }
 
-/** The beside-the-figure legend and the divider + padding that keep it clear of the amount. */
-private val allocationLegendWidth = 104.dp
-private val allocationLegendRoom = allocationLegendWidth + 21.dp
-
-/**
- * The page's allocation: one line per group beside the net worth figure, largest first, with the
- * group's colour as the key to the account list below. No ring: the percentages say it all.
- */
-@Composable
-private fun AllocationLegend(allocation: List<AllocationUi>) {
-    val extra = AppTheme.extra
-    val parts = remember(allocation) { allocation.sortedByDescending { it.value } }
-    val total = parts.sumOf { it.value }
-    if (total <= 0) return
-    Column(Modifier.width(allocationLegendWidth), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text("资产配置", color = extra.onHeroMuted.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        parts.forEach { ShareLine(it.group.name, it.value, total, extra.group(it.group.colorIndex)) }
-    }
-}
-
-/** The same shares in one wrapping row, for a phone too narrow to hold them beside the figure. */
+/** Group shares wrap freely in the expanded breakdown. */
 @Composable
 private fun AllocationStrip(allocation: List<AllocationUi>) {
     val extra = AppTheme.extra
@@ -868,23 +815,6 @@ private fun AllocationStrip(allocation: List<AllocationUi>) {
     }
 }
 
-/** One named share in the beside-the-figure legend: dot, name, percentage, right-aligned. */
-@Composable
-private fun ShareLine(name: String, value: Long, total: Long, dot: Color) {
-    val extra = AppTheme.extra
-    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-        Dot(dot, 6.dp)
-        Spacer(Modifier.width(5.dp))
-        Text(name, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(4.dp))
-        Text(
-            amount(Money.percent(value, total)), color = extra.onHero, style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-            fontWeight = FontWeight.SemiBold, maxLines = 1,
-        )
-    }
-}
-
-/** One named share in the narrow-phone strip; no weights, so the row wraps whole. */
 @Composable
 private fun StripShare(name: String, value: Long, total: Long, dot: Color) {
     val extra = AppTheme.extra
@@ -1335,7 +1265,7 @@ private fun DisabledCard(
 
 /** Today's food and the latest weigh-in, side by side and the same height. */
 @Composable
-private fun Tiles(food: FoodState?, health: HealthState?, onFood: (record: Boolean) -> Unit, onHealth: (record: Boolean) -> Unit) {
+private fun Tiles(vm: OverviewViewModel, onFood: (record: Boolean) -> Unit, onHealth: (record: Boolean) -> Unit) {
     val settings = LocalContainer.current.settings
     val expanded by settings.showHealthTiles.collectAsStateWithLifecycle()
     Column {
@@ -1349,6 +1279,8 @@ private fun Tiles(food: FoodState?, health: HealthState?, onFood: (record: Boole
             Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (expanded) "已展开" else "已收起")
         }
         AnimatedVisibility(expanded) {
+            val food = vm.food.collectAsStateWithLifecycle().value
+            val health = vm.health.collectAsStateWithLifecycle().value
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 val tile = Modifier.weight(1f).fillMaxHeight()
                 if (food != null) FoodTile(food, onFood, tile) else Spacer(tile)

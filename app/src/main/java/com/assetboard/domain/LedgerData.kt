@@ -39,7 +39,11 @@ class LedgerData(
     fun balanceAt(accountId: String, t: Long): Long? =
         Ledger.balanceAt(accountId, t, valuationsOf(accountId), flowsOf(accountId))
 
-    fun currentBalance(accountId: String): Long = balanceAt(accountId, Long.MAX_VALUE) ?: 0L
+    // Totals, liquidity, account rows and widgets read the same immutable ledger snapshot.
+    // A new database emission creates a new LedgerData with its own balances.
+    private val currentBalances = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun currentBalance(accountId: String): Long =
+        currentBalances.computeIfAbsent(accountId) { balanceAt(it, Long.MAX_VALUE) ?: 0L }
 
     /** Liabilities read as positive debt in the UI. */
     fun toDisplay(accountId: String, stored: Long): Long = if (isLiability(accountId)) -stored else stored

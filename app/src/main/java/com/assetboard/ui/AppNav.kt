@@ -131,6 +131,7 @@ import com.assetboard.ui.settings.UpdatePrompt
 import com.assetboard.ui.settings.SettingsScreen
 import com.assetboard.ui.settings.TrashScreen
 import com.assetboard.ui.stocktake.StocktakeScreen
+import com.assetboard.ui.stocktake.StocktakeReceiptNotice
 import com.assetboard.ui.sync.AccountScreen
 import com.assetboard.ui.todo.TodoHomeScreen
 import com.assetboard.ui.todo.TodoSearchScreen
@@ -138,6 +139,7 @@ import com.assetboard.ui.trend.TrendScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -197,7 +199,8 @@ object Routes {
     fun health(record: Boolean = false) = "health?record=${if (record) "1" else ""}"
     fun food(record: Boolean = false) = "food?record=${if (record) "1" else ""}"
     fun stocktake(snapshotId: String? = null) = "stocktake?snapshotId=${snapshotId.orEmpty()}"
-    fun account(id: String) = "account/$id"
+    fun account(id: String, period: LongRange? = null) =
+        if (period == null) "account/$id" else "account/$id?from=${period.first}&to=${period.last}"
     fun accountEdit(id: String? = null, groupId: String? = null) = "account_edit?id=${id.orEmpty()}&groupId=${groupId.orEmpty()}"
     fun valuation(accountId: String, id: String? = null) = "valuation?accountId=$accountId&id=${id.orEmpty()}"
     fun flow(accountId: String? = null, id: String? = null, kind: String? = null) =
@@ -269,7 +272,7 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
     val dust = remember { DustState() }
     val backdrop = rememberBackdrop()
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalDust provides dust) { key(generation) { Shell(open, onOpenHandled, backdrop) } }
+        CompositionLocalProvider(LocalDust provides dust) { key(generation) { Shell(open, onOpenHandled, backdrop, snackbar) } }
         // Above every page, so a deleted card's dust can drift over the rest of the list.
         DustHost(dust)
         GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = BarHeight + BarMargin + 10.dp), backdrop)
@@ -291,7 +294,7 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
 }
 
 @Composable
-private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backdrop) {
+private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backdrop, snackbar: SnackbarHostState) {
     val nav = rememberNavController()
     // Todo requests are handed to the todo tab, which shows them in place (sheet, view, composer).
     var todoRequest by remember { mutableStateOf<OpenRequest?>(null) }
@@ -312,6 +315,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
     val openNote: (String) -> Unit = { id -> nav.navigate(Routes.note(id)) }
     val openWeek: (java.time.LocalDate) -> Unit = { d -> nav.navigate(Routes.week(d)) }
     LaunchedEffect(open) {
+        if (open != null && nav.currentBackStackEntry == null) nav.currentBackStackEntryFlow.first()
         when (open) {
             null -> return@LaunchedEffect
             OpenRequest.Stocktake -> { showTab(Tab.ASSETS); nav.navigate(Routes.stocktake()) { launchSingleTop = true } }
@@ -328,6 +332,18 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
     }
     val back: () -> Unit = { nav.popBackStack() }
     val entry by nav.currentBackStackEntryAsState()
+    entry?.let { owner ->
+        val handle = owner.savedStateHandle
+        val savedId by handle.getStateFlow<String?>("savedStocktake", null).collectAsStateWithLifecycle()
+        savedId?.let { id ->
+            key(owner, id) {
+                DisposableEffect(Unit) { onDispose { handle["savedStocktake"] = null } }
+                StocktakeReceiptNotice(id, snackbar,
+                    onOpenAccount = { account, period -> nav.navigate(Routes.account(account, period)) { launchSingleTop = true } },
+                    onDismiss = { handle["savedStocktake"] = null })
+            }
+        }
+    }
     val showBar = entry?.destination?.route == Routes.HOME
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -450,8 +466,13 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                 composable(Routes.PRE_RESTORE) { PreRestoreScreen(onBack = back) }
                 composable(Routes.REMINDER_GUIDE) { ReminderGuideScreen(onBack = back) }
                 composable(Routes.BILLS) { BillScreen(onBack = back, onAddAccount = { nav.navigate(Routes.accountEdit()) }) }
-                composable("stocktake?snapshotId={snapshotId}", arguments = listOf(optional("snapshotId"))) {
-                    StocktakeScreen(snapshotId = it.arg("snapshotId"), onBack = back)
+                composable("stocktake?snapshotId={snapshotId}", arguments = listOf(optional("snapshotId"))) { e ->
+                    StocktakeScreen(snapshotId = e.arg("snapshotId"), onBack = back, onSaved = { id ->
+                        if (nav.currentBackStackEntry == e) {
+                            nav.previousBackStackEntry?.savedStateHandle?.set("savedStocktake", id)
+                            nav.popBackStack()
+                        }
+                    })
                 }
                 composable("health?record={record}", arguments = listOf(optional("record"))) {
                     HealthScreen(onBack = back, startRecording = it.arg("record") != null)
@@ -464,13 +485,16 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                         onBack = back,
                         onOpenStocktake = { id -> nav.navigate(Routes.stocktake(id)) },
                         onNewStocktake = { nav.navigate(Routes.stocktake()) },
-                        onOpenAccount = { nav.navigate(Routes.account(it)) },
+                        onOpenAccount = { account, period -> nav.navigate(Routes.account(account, period)) },
                     )
                 }
-                composable("account/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                composable("account/{id}?from={from}&to={to}", arguments = listOf(navArgument("id") { type = NavType.StringType }, optional("from"), optional("to"))) {
                     val id = it.arg("id")!!
+                    val from = it.arg("from")?.toLongOrNull()
+                    val to = it.arg("to")?.toLongOrNull()
                     AccountDetailScreen(
                         accountId = id,
+                        period = if (from != null && to != null && from < to) from..to else null,
                         onBack = back,
                         onEdit = { nav.navigate(Routes.accountEdit(id)) },
                         onNewValuation = { nav.navigate(Routes.valuation(id)) },

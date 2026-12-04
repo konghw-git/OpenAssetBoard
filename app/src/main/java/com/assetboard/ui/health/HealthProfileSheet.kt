@@ -98,7 +98,7 @@ fun HealthProfileSheet(
             )
             OutlinedTextField(
                 value = height,
-                onValueChange = { height = it.filter { c -> c.isDigit() || c == '.' } },
+                onValueChange = { height = it },
                 label = { Text("身高") },
                 suffix = { Text("cm") },
                 singleLine = true,
@@ -111,7 +111,7 @@ fun HealthProfileSheet(
             )
             OutlinedTextField(
                 value = target,
-                onValueChange = { target = it.filter { c -> c.isDigit() || c == '.' } },
+                onValueChange = { target = it },
                 label = { Text("目标体重（可选）") },
                 suffix = { Text("kg") },
                 singleLine = true,

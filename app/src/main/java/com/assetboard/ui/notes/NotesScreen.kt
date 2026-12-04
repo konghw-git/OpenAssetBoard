@@ -70,6 +70,7 @@ import com.assetboard.domain.Dates
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.ConfirmDialog
+import com.assetboard.ui.components.RecoveryDraftPreview
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.SettingsAction
@@ -818,7 +819,7 @@ private fun DraftsSheet(
                         if (origin != null) {
                             Text("来自《${origin.title}》", style = MaterialTheme.typography.labelMedium, color = cs.primary, modifier = Modifier.padding(top = 2.dp))
                         }
-                        Text(d.text, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, end = 10.dp))
+                        RecoveryDraftPreview(d.id, d.text)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { discarding = d }) { Text("丢弃", color = cs.error) }
                             if (origin != null) TextButton(onClick = { onOpenNote(origin.id) }) { Text("打开原笔记") }

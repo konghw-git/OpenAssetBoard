@@ -11,7 +11,6 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.geometry.isSpecified
 import com.assetboard.ui.theme.AppTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,15 +58,13 @@ enum class GlassMode(val label: String) { CLEAR("清透"), DEEP("深色") }
 val LocalGlassMode = staticCompositionLocalOf { GlassMode.CLEAR }
 
 /**
- * The glass of list cards, chips and floating bars: the page's colour fields seen through a
- * translucent body, a lit rim brighter at the top left, a glow along the inside of the top edge,
- * and a shadow kept outside the shape so the body never greys over it. Cards need no blur of
- * their own, the fields behind them being soft already; the floating bars blur the content that
- * scrolls under them ([frosted]).
+ * The content card has a single outline. A floating control has a denser fill, a lit rim and
+ * a blurred backdrop so its label stays legible over scrolling text.
  */
 @Immutable
 data class GlassStyle(
     val fill: Color,
+    val cardOutline: Color,
     val sheen: Color,
     val rimLight: Color,
     val rimShade: Color,
@@ -77,59 +74,57 @@ data class GlassStyle(
     val edge: Color,
     val shadow: Color,
     val floatFill: Color,
-    /** How much of the page behind is blurred into the body; zero draws none. */
-    val blur: Dp,
 )
 
 // Written as ARGB literals on purpose. Built from Color.copy(alpha = …) chains, this file's
 // static initialiser came out of R8 with a wide-register move the ART verifier rejects
 // (VerifyError on GlassKt.<clinit>, the app dead before its first frame); plain constants do not.
 private val LightClear = GlassStyle(
-    fill = Color(0x6BFFFFFF),       // white 42%
+    fill = Color(0xC9FFFFFF),
+    cardOutline = Color(0x26536D61),
     sheen = Color(0x42FFFFFF),      // white 26%
     rimLight = Color(0xFFFFFFFF),
     rimShade = Color(0xC7FFFFFF),   // white 78%
     glow = Color(0xF2FFFFFF),       // white 95%
     edge = Color(0x0D1E3A33),       // ink 5%
     shadow = Color(0x121E3A33),     // ink 7%
-    floatFill = Color(0x8FFFFFFF),  // white 56%
-    blur = 0.dp,
+    floatFill = Color(0xCFFFFFFF),
 )
 
 private val LightDeep = GlassStyle(
-    fill = Color(0xD1F7F9F6),       // paper 82%
+    fill = Color(0xEEF6F8F5),
+    cardOutline = Color(0x34536D61),
     sheen = Color(0x4DFFFFFF),      // white 30%
     rimLight = Color(0xFFFFFFFF),
     rimShade = Color(0x4DFFFFFF),   // white 30%
     glow = Color(0xF2FFFFFF),       // white 95%
     edge = Color(0x141E3A33),       // ink 8%
     shadow = Color(0x211E3A33),     // ink 13%
-    floatFill = Color(0xC7F7F9F6),  // paper 78%
-    blur = 0.dp,
+    floatFill = Color(0xE8F7F9F6),
 )
 
 private val DarkClear = GlassStyle(
-    fill = Color(0x13FFFFFF),       // white 7.5%
+    fill = Color(0xAD283A33),
+    cardOutline = Color(0x30AEC4B9),
     sheen = Color(0x17FFFFFF),      // white 9%
     rimLight = Color(0x57FFFFFF),   // white 34%
     rimShade = Color(0x2EFFFFFF),   // white 18%
     glow = Color(0x38FFFFFF),       // white 22%
     edge = Color(0x47000000),       // black 28%
     shadow = Color(0x73000000),     // black 45%
-    floatFill = Color(0x941B2823),  // deep green 58%
-    blur = 0.dp,
+    floatFill = Color(0xCF20332B),
 )
 
 private val DarkDeep = GlassStyle(
-    fill = Color(0x85080B0A),       // near black 52%
+    fill = Color(0xEE17241E),
+    cardOutline = Color(0x38A5BBAE),
     sheen = Color(0x0DFFFFFF),      // white 5%
     rimLight = Color(0x38FFFFFF),   // white 22%
     rimShade = Color(0x0FFFFFFF),   // white 6%
     glow = Color(0x21FFFFFF),       // white 13%
     edge = Color(0x61000000),       // black 38%
     shadow = Color(0x8C000000),     // black 55%
-    floatFill = Color(0xCC101513),  // near black 80%
-    blur = 0.dp,
+    floatFill = Color(0xEA15211B),
 )
 
 /** The glass for the current theme and the mode picked in settings. */
@@ -143,38 +138,21 @@ val glass: GlassStyle
     }
 
 /**
- * A glass body behind the content. On a page with an [Ambient] (see [LocalAmbient]) the colour
- * fields under the shape are blurred into it when the style asks for it (Android 12 and later).
- * [tint] washes the body (a selected row); [elevation] sets how far the shadow spreads, zero for none.
+ * A quiet reading surface. A tint can mark selection and an explicit elevation can lift an
+ * item while dragging. Neither adds a reflection to the text area.
  */
-fun Modifier.glass(shape: Shape, style: GlassStyle, tint: Color = Color.Unspecified, elevation: Dp = 10.dp): Modifier = composed {
-    val ambient = LocalAmbient.current
-    val blur = ambient != null && style.blur > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val layer = if (blur) rememberGraphicsLayer() else null
-    var at by remember { mutableStateOf(Offset.Unspecified) }
-    (if (blur) onGloballyPositioned { at = it.positionInRoot() } else Modifier).drawWithCache {
+fun Modifier.glass(shape: Shape, style: GlassStyle, tint: Color = Color.Unspecified, elevation: Dp = AppTheme.elevation.card): Modifier =
+    drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val path = Path().apply { addOutline(outline) }
         val shadowPaint = if (elevation > 0.dp) {
             Paint().asFrameworkPaint().apply {
                 isAntiAlias = true
                 color = android.graphics.Color.WHITE
-                setShadowLayer(elevation.toPx() * 1.4f, 0f, elevation.toPx() * 0.45f, style.shadow.toArgb())
+                setShadowLayer(elevation.toPx(), 0f, elevation.toPx() * 0.33f, style.shadow.copy(alpha = style.shadow.alpha * 0.45f).toArgb())
             }
         } else null
-        val sheenBrush = Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.5f)
-        val rimBrush = Brush.linearGradient(
-            0f to style.rimLight,
-            0.4f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.6f),
-            0.75f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.75f),
-            1f to style.rimShade,
-            start = Offset.Zero,
-            end = Offset(size.width, size.height),
-        )
-        val glowBrush = Brush.verticalGradient(listOf(style.glow, Color.Transparent), startY = 0f, endY = minOf(size.height * 0.45f, 24.dp.toPx()))
-        val edgeStroke = Stroke(1.6.dp.toPx())
-        val rimStroke = Stroke(1.1.dp.toPx())
-        val glowStroke = Stroke(2.6.dp.toPx())
+        val outlineStroke = Stroke(1.dp.toPx())
         onDrawBehind {
             if (shadowPaint != null) {
                 drawIntoCanvas { canvas ->
@@ -184,29 +162,11 @@ fun Modifier.glass(shape: Shape, style: GlassStyle, tint: Color = Color.Unspecif
                     canvas.restore()
                 }
             }
-            if (layer != null && ambient != null && at.isSpecified) {
-                clipPath(path) {
-                    val r = style.blur.toPx()
-                    layer.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-                    layer.record(size.toIntSize()) {
-                        translate(ambient.origin.x - at.x, ambient.origin.y - at.y) { drawAmbient(ambient, ambient.size.width, ambient.size.height) }
-                    }
-                    drawLayer(layer)
-                }
-            }
             drawPath(path, style.fill)
             if (tint != Color.Unspecified) drawPath(path, tint)
-            clipPath(path) {
-                drawRect(sheenBrush)
-            }
-            drawPath(path, style.edge, style = edgeStroke)
-            drawPath(path, rimBrush, style = rimStroke)
-            clipPath(path) {
-                drawPath(path, glowBrush, style = glowStroke)
-            }
+            drawPath(path, style.cardOutline, style = outlineStroke)
         }
     }
-}
 
 /** A shadow outside [path] only: the shape is clipped away before the blur is drawn. */
 internal fun DrawScope.softShadow(path: Path, color: Color, elevation: Dp) {
@@ -341,7 +301,7 @@ fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
  * Frosted glass for something floating over [backdrop]: the page under it blurred (Android 12
  * and later; a denser fill before that), then the tinted fill, sheen and rim.
  */
-fun Modifier.frosted(backdrop: Backdrop?, shape: Shape, style: GlassStyle, blur: Dp = 22.dp, elevation: Dp = 14.dp): Modifier = composed {
+fun Modifier.frosted(backdrop: Backdrop?, shape: Shape, style: GlassStyle, blur: Dp = 22.dp, elevation: Dp = AppTheme.elevation.floating): Modifier = composed {
     val blurred = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
     val canBlur = backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

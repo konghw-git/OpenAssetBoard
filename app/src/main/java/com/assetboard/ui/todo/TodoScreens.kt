@@ -165,6 +165,7 @@ import com.assetboard.data.TodoKind
 import com.assetboard.data.TodoList
 import com.assetboard.domain.Dates
 import com.assetboard.domain.todo.TodoView
+import com.assetboard.domain.todo.ReminderState
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.domain.todo.ViewRow
 import com.assetboard.ui.LocalContainer
@@ -618,15 +619,23 @@ fun TodoHomeScreen(
                     }
                 }
             } else {
+                val compactToday = compact && view == TodoView.TODAY && todayRows.isNotEmpty()
                 Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
                     PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
                     // Keep DIAL_ITEM in step with the item order here.
                     LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
                         item("title") { title() }
-                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { ReminderBanners(vm, onGuide) } }
-                        item("views") { dial(Modifier.padding(top = 2.dp, bottom = 6.dp)) }
+                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { ReminderBanners(vm, onGuide, showGuideHint = !compactToday) } }
+                        item("views") {
+                            if (compactToday) {
+                                Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    dial(Modifier.weight(1f))
+                                    TextButton(onClick = lists.onOpenDeck) { Text("清单") }
+                                }
+                            } else dial(Modifier.padding(top = 2.dp, bottom = 6.dp))
+                        }
                         item("composer") { composerField() }
-                        listDeckButton(lists)
+                        if (!compactToday) listDeckButton(lists)
                         viewContent(ctx)
                     }
                     }
@@ -1207,13 +1216,16 @@ fun TodoDetailSheet(todoId: String, onDismiss: () -> Unit, onOpenTodo: (String) 
     }
 }
 
-/** Missing permissions and missed reminders: always visible while they apply. */
+/** Surface delivery problems when there is a reminder to deliver or a missed one to review. */
 @Composable
-fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit) {
+fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit, showGuideHint: Boolean = true) {
     val container = LocalContainer.current
     val context = LocalContext.current
     val missed by vm.missed.collectAsStateWithLifecycle()
     val data by vm.data.collectAsStateWithLifecycle()
+    val pending = remember(data) {
+        data?.todos?.any { ReminderState.pending(it) != null } == true
+    }
     var notificationsOn by remember { mutableStateOf(true) }
     var exactOn by remember { mutableStateOf(true) }
     val owner = LocalLifecycleOwner.current
@@ -1229,8 +1241,8 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit) {
     }
     val cs = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!notificationsOn) {
-            val off = missed.count { it.notificationsOff }
+        val off = missed.count { it.notificationsOff }
+        if (!notificationsOn && (pending || off > 0)) {
             Banner(
                 if (off > 0) "通知已关闭，期间错过 $off 条提醒" else "通知已关闭，提醒无法送达",
                 "去开启",
@@ -1241,8 +1253,7 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit) {
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }
             }
-        }
-        if (!exactOn && Build.VERSION.SDK_INT >= 31) {
+        } else if (pending && !exactOn && Build.VERSION.SDK_INT >= 31) {
             Banner("精确闹钟权限已关闭，提醒最多可能晚 10 分钟", "去开启") {
                 context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + context.packageName)))
             }
@@ -1267,8 +1278,8 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit) {
             }
         }
         val guideSeen by container.settings.reminderGuideSeen.collectAsStateWithLifecycle()
-        if (!guideSeen && (data?.todos?.any { it.remindTime != null } == true)) {
-            Banner("想让提醒准时响？按引导检查 vivo 后台设置", "开始", warning = false) { onGuide() }
+        if (showGuideHint && !guideSeen && pending && notificationsOn && exactOn) {
+            Banner("检查提醒设置，测试这台手机能否准时提醒", "开始", warning = false) { onGuide() }
         }
     }
 }

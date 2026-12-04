@@ -9,6 +9,14 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.CloseTestContainers
 import com.assetboard.PinnedClock
@@ -16,11 +24,14 @@ import com.assetboard.TestContainers
 import com.assetboard.data.AccountDraft
 import com.assetboard.data.StocktakeEntry
 import com.assetboard.data.ThemeMode
+import com.assetboard.data.Weeks
 import com.assetboard.data.ai.AiGateway
 import com.assetboard.domain.AppClock
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.theme.AssetBoardTheme
 import com.assetboard.ui.week.WeekScreen
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Assert.assertEquals
@@ -38,6 +49,56 @@ import org.robolectric.annotation.Config
 class WeekReadingTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(compose)
+
+    @Test fun nextWeekActionCreatesOneScheduledTodoAndPreservesReview() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val monday = Weeks.start(AppClock.today())
+        val original = "这周的复盘只属于这一周"
+        runBlocking(c.gate.bound()) { c.weeks.saveBody(monday, null, null, original) }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, true) { WeekScreen({}, {}, {}) }
+            }
+        }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("安排下周待办").performScrollTo().performClick()
+        val chosenDay = monday.plusWeeks(1).plusDays(1)
+        compose.onNodeWithText(monday.plusWeeks(1).toString()).performTouchInput { click() }
+        val spokenDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)
+            .withLocale(compose.activity.resources.configuration.locales[0]).format(chosenDay)
+        compose.onNodeWithText(spokenDate).performClick()
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithText(chosenDay.toString()).assertExists()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("去图书馆还书")
+        val submit = compose.onNodeWithText("创建待办").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle { submit(); submit() }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("待办标题").fetchSemanticsNodes().isEmpty() }
+        runBlocking(c.gate.bound()) {
+            val task = c.todos.loadOnce().todos.single()
+            assertEquals("去图书馆还书", task.title)
+            assertEquals(chosenDay.toString(), task.planDate)
+            assertEquals("", task.notes)
+            assertEquals(original, c.weeks.reviewOf(monday)?.body)
+        }
+    }
+
+    @Test fun planningFromAnOlderReviewUsesTheUpcomingMondayAndCanBeCancelled() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val current = Weeks.start(AppClock.today())
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, true) { WeekScreen({}, {}, {}) }
+            }
+        }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("0 字").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("上一周").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText(Weeks.title(current.minusWeeks(1))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("安排下周待办").performScrollTo().performClick()
+        compose.onNodeWithText(current.plusWeeks(1).toString()).assertExists()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("未确认的待办")
+        compose.onNodeWithText("取消").performClick()
+        runBlocking(c.gate.bound()) { assertTrue(c.todos.loadOnce().todos.isEmpty()) }
+    }
 
     @Test fun generationSendsOnlyChosenSourcesAndObeysCurrentAmountVisibility() {
         var prompt = ""

@@ -9,6 +9,7 @@ import com.assetboard.data.DiaryEntry
 import com.assetboard.data.Note
 import com.assetboard.data.NoteTopic
 import com.assetboard.data.SourceRef
+import com.assetboard.data.TodoDraft
 import com.assetboard.data.WeekSession
 import com.assetboard.data.WeeklyDraft
 import com.assetboard.data.WeeklyReview
@@ -65,6 +66,10 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
     val session: StateFlow<WeekSession?> = _session.asStateFlow()
     val stats = MutableStateFlow<WeekStats?>(null)
     val messages = MutableSharedFlow<WeekMessage>(extraBufferCapacity = 4)
+    val nextTodoDate = handle.getStateFlow<String?>("next_todo_date", null)
+    val nextTodoTitle = handle.getStateFlow("next_todo_title", "")
+    private val _creatingTodo = MutableStateFlow(false)
+    val creatingTodo = _creatingTodo.asStateFlow()
     val aiBusy = MutableStateFlow<AiAction?>(null)
     val aiPreview = MutableStateFlow("")
     val aiStatus = MutableStateFlow("正在汇总本周记录…")
@@ -101,6 +106,34 @@ class WeekViewModel(private val container: AppContainer, private val handle: Sav
     }
 
     fun today(): LocalDate = TodoViews.localDate(AppClock.millis())
+
+    fun planNextTodo() {
+        // Reading an old review still schedules a future action.
+        if (nextTodoDate.value == null) handle["next_todo_date"] = Weeks.start(today()).plusWeeks(1).toString()
+    }
+
+    fun setTodoTitle(title: String) { handle["next_todo_title"] = title }
+    fun setTodoDate(date: LocalDate) { handle["next_todo_date"] = date.toString() }
+
+    fun dismissNextTodo() {
+        if (_creatingTodo.value) return
+        handle.set<String?>("next_todo_date", null)
+        handle["next_todo_title"] = ""
+    }
+
+    fun createNextTodo() {
+        val day = nextTodoDate.value?.let(LocalDate::parse) ?: return
+        val title = nextTodoTitle.value.trim()
+        if (title.isEmpty() || _creatingTodo.value) return
+        _creatingTodo.value = true
+        action(onSuccess = {
+            _creatingTodo.value = false
+            dismissNextTodo()
+            messages.tryEmit(WeekMessage("待办已安排在 $day"))
+        }, onFailure = { _creatingTodo.value = false }) {
+            container.todos.create(TodoDraft(title, planDate = day))
+        }
+    }
 
     /** Steps to the week starting [to], saving this one first. */
     fun go(to: LocalDate) = leave(Leave.Week(Weeks.start(to))) { open(Weeks.start(to)) }

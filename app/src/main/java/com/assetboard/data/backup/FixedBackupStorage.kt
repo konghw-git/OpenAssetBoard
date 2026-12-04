@@ -32,6 +32,8 @@ object FixedBackupStorage {
     private val DOWNLOAD_RELATIVE = "Download/$subdirectory/"
     val DOCUMENTS_DISPLAY = "内部存储/Documents/$subdirectory"
     private val DOWNLOAD_DISPLAY = "内部存储/Download/$subdirectory"
+    const val PRIVATE_DISPLAY = "应用专属目录"
+    const val PRIVATE_WARNING = "副本仅保存在应用专属目录，卸载会删除。请另选文件夹保存。"
 
     private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private val INITIAL_DOC_ID = "primary:Documents/$subdirectory"
@@ -98,7 +100,7 @@ object FixedBackupStorage {
 
         // 4. Fallback for environments without MediaStore providers (e.g. Robolectric / FUSE direct).
         val publicDocs = runCatching {
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), subdirectory)
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, subdirectory) }
         }.getOrNull()
         if (publicDocs != null && runCatching { writeAtomically(publicDocs, fileName, text) }.isSuccess) {
             settings.setFixedBackupDisplay(DOCUMENTS_DISPLAY)
@@ -109,7 +111,9 @@ object FixedBackupStorage {
             subdirectory,
         )
         writeAtomically(appExternal, fileName, text)
-        return fileName
+        settings.setFixedBackupDisplay(PRIVATE_DISPLAY)
+        // Record the rescue copy, but never announce it as a portable backup or advance its timestamp.
+        throw LedgerException(PRIVATE_WARNING)
     }
 
     /** Reads the existing backup file inside a newly granted SAF [treeUri], if one is present. */

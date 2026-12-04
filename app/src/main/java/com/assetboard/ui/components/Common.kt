@@ -2,7 +2,7 @@ package com.assetboard.ui.components
 
 import com.assetboard.domain.AppClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -62,27 +61,26 @@ import androidx.compose.ui.unit.sp
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Money
 import com.assetboard.ui.theme.NumberStyle
+import com.assetboard.ui.theme.AppTheme
 import java.time.LocalDate
 import androidx.compose.foundation.lazy.rememberLazyListState
 
-/** White rounded card on the paper background. */
+/** Reading and settings groups share the same surface and row rhythm. */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(vertical = 6.dp),
+    contentPadding: PaddingValues = PaddingValues(vertical = AppTheme.spacing.sm),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
     val click = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
-    // Reading surfaces use a single quiet edge. Reserve the reflective rim for floating controls.
+    val style = glass
     if (LocalAmbient.current != null) {
         val cs = MaterialTheme.colorScheme
-        val surface = glass.fill.compositeOver(cs.surface.copy(alpha = 0.76f))
         CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
             Column(
-                modifier.fillMaxWidth().clip(shape).background(surface)
-                    .border(1.dp, cs.outlineVariant.copy(alpha = 0.62f), shape)
+                modifier.fillMaxWidth().glass(shape, style).clip(shape)
                     .then(click).padding(contentPadding),
                 content = content,
             )
@@ -93,6 +91,7 @@ fun SectionCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, style.cardOutline),
     ) {
         Column(click.padding(contentPadding), content = content)
     }
@@ -100,8 +99,9 @@ fun SectionCard(
 
 @Composable
 fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: @Composable (() -> Unit)? = null) {
+    val space = AppTheme.spacing
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(start = space.lg, end = space.lg, top = space.sm, bottom = space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
@@ -199,36 +199,37 @@ fun ListRow(
     chevron: Boolean = onClick != null,
     subtitleMaxLines: Int = 2,
 ) {
+    val space = AppTheme.spacing
     Row(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = space.lg, vertical = space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(space.md))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(space.xs)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis)
             }
         }
         if (trailing != null) {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(space.md))
             trailing()
         }
         if (chevron) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 4.dp))
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = space.xs))
         }
     }
 }
 
 @Composable
-fun RowDivider(startIndent: Dp = 20.dp) {
+fun RowDivider(startIndent: Dp = AppTheme.spacing.xl) {
     HorizontalDivider(Modifier.padding(start = startIndent), color = MaterialTheme.colorScheme.outlineVariant)
 }
 

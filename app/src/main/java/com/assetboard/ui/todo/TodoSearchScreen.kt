@@ -3,24 +3,16 @@ package com.assetboard.ui.todo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,23 +65,7 @@ fun TodoSearchScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { if (opened == null) focus.requestFocus() }
     LaunchedEffect(term) { state.scrollToItem(0) }
     GlassScaffold(topBar = {
-        TopAppBar(
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = {
-                OutlinedTextField(
-                    query, { query = it }, singleLine = true,
-                    placeholder = { Text("搜索待办") },
-                    shape = FieldShape, colors = glassFieldColors(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                    trailingIcon = if (query.isEmpty()) null else ({
-                        IconButton(onClick = { query = ""; focus.requestFocus() }) { Icon(Icons.Default.Close, "清空搜索") }
-                    }),
-                    modifier = Modifier.fillMaxWidth().padding(end = 12.dp).focusRequester(focus),
-                )
-            },
-            colors = glassBarColors(),
-        )
+        EntrySearchBar("搜索待办", query, { query = it }, focus, onBack)
     }) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).scrollIndicator(state), state = state,

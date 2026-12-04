@@ -2,6 +2,8 @@
 
 日盈（asset-board）：Kotlin + Jetpack Compose 的本地 Android App。规则与约定以 `CONTRIBUTING.md`、`docs/` 为准，这里只记 AI 会话里验证改动的做法和容易踩的坑。
 
+涉及界面时先读 [Android 视觉规范](DESIGN.md)，按其中的主题、组件及截图验收约定实现。
+
 ## 验证改动
 
 - 用 `scripts/dev-test.sh`（用法见 `CONTRIBUTING.md`「改动时怎么验证」）：先 `--compile`，再只跑相关测试类，看界面用 `--shots`，收尾 `--all`。脚本会自己加载 `~/.local/share/dev-dl/android-env.sh`（JDK 21、Android SDK），不要用系统的 Java 11。

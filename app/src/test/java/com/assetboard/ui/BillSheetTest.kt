@@ -79,6 +79,25 @@ class BillSheetTest {
         compose.onNodeWithText("支 30.00").assertExists()
     }
 
+    @Test fun monthPickerJumpsStraightToAnOlderBill() {
+        val c = container()
+        val month = YearMonth.from(AppClock.today())
+        val old = month.minusMonths(18)
+        val at = old.atDay(12).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        runBlocking(c.gate.bound()) {
+            c.repository.saveFlow(MoneyFlow("older", FlowKind.EXPENSE, wallet, null, 800L, at = at, createdAt = at, category = "food"))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) { AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { BillScreen({}, {}) } }
+        }
+        val current = "${month.year}年${month.monthValue}月"
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(current)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(current).performClick()
+        compose.onNodeWithText("${old.year}年${old.monthValue}月").performClick()
+        compose.onNodeWithText("${old.monthValue}月支出").assertExists()
+        compose.onNodeWithText("跳转月份").assertDoesNotExist()
+    }
+
     @Test fun recordingFromLastMonthKeepsTheBillInThatMonth() {
         val c = container()
         val lastMonth = YearMonth.from(AppClock.today()).minusMonths(1)

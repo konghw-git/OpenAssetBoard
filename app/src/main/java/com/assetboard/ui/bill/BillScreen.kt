@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,7 +50,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +69,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalDensity
@@ -141,12 +140,14 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     val now = java.time.YearMonth.now(AppClock.clock)
     var monthText by rememberSaveable { mutableStateOf(now.toString()) }
     val month = YearMonth.parse(monthText)
+    var pickingMonth by rememberSaveable { mutableStateOf(false) }
     var incomeShares by rememberSaveable { mutableStateOf(false) }
     var only by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
     fun closeSearch() { searching = false; query = "" }
     androidx.activity.compose.BackHandler(searching && editing == null && !creating) { closeSearch() }
     val swipe = rememberSwipeGroup()
@@ -156,14 +157,14 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
 
     GlassScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(if (searching) "搜索账单" else "账单") },
-                navigationIcon = { IconButton(onClick = { if (searching) closeSearch() else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+            if (searching) {
+                com.assetboard.ui.components.EntrySearchBar("备注、分类或账户", query, { query = it }, searchFocus, ::closeSearch)
+            } else TopAppBar(
+                title = { Text("账单") },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 actions = {
-                    if (!searching) {
-                        IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "搜索全部账单") }
-                        IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "记一笔") }
-                    }
+                    IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "搜索全部账单") }
+                    IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "记一笔") }
                 },
                 colors = glassBarColors(),
             )
@@ -175,27 +176,33 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@GlassScaffold
         }
-        val m = remember(l, month) { Bills.month(l.flows, month) }
+        if (pickingMonth) {
+            val months = remember(l.flows, now, month) { (Bills.months(l.flows, now) + month).distinct().sortedDescending() }
+            com.assetboard.ui.components.ListPickerDialog(
+                title = "跳转月份", items = months,
+                label = { "${it.year}年${it.monthValue}月" },
+                subtitle = { when (it) { month -> "正在查看"; now -> "本月"; else -> null } },
+                onPick = { monthText = it.toString(); only = null; pickingMonth = false },
+                onDismiss = { pickingMonth = false },
+            )
+        }
+        val m = remember(l.flows, month) { Bills.month(l.flows, month) }
         val shownCategory = only?.let { key -> (m.expenseShares + m.incomeShares).firstOrNull { it.category.key == key && it.category.income == incomeShares }?.category }
         if (searching) {
             val term = query.trim()
             val matches by key(l, term) {
                 produceState<List<MoneyFlow>?>(null) {
-                    value = withContext(Dispatchers.Default) { Bills.search(l, term) }
+                    if (term.isNotEmpty()) {
+                        kotlinx.coroutines.delay(200)
+                        value = withContext(Dispatchers.Default) { Bills.search(l, term) }
+                    }
                 }
             }
-            val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocus() }
+            LaunchedEffect(Unit) { searchFocus.requestFocus() }
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    label = { Text("搜索所有月份") }, placeholder = { Text("备注、分类或账户") },
-                    singleLine = true,
-                )
                 val found = matches
                 when {
-                    term.isEmpty() -> Unit
+                    term.isEmpty() -> Text("搜索所有月份的账单", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 14.dp))
                     found == null -> Text("搜索中…", modifier = Modifier.padding(vertical = 14.dp))
                     found.isEmpty() -> Text("没有找到匹配的账单", modifier = Modifier.padding(vertical = 14.dp))
                     else -> {
@@ -216,7 +223,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 item("month") {
-                    MonthBar(month, canNext = month < now, onMove = { monthText = month.plusMonths(it.toLong()).toString(); only = null })
+                    MonthBar(month, canNext = month < now, onPick = { pickingMonth = true }, onMove = { monthText = month.plusMonths(it.toLong()).toString(); only = null })
                 }
                 item("summary") { Box(Modifier.appear(0).padding(bottom = 8.dp)) { MonthHero(m) } }
                 if (!m.isEmpty) {
@@ -275,7 +282,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
 internal val BillRowShape = RoundedCornerShape(16.dp)
 
 @Composable
-private fun MonthBar(month: YearMonth, canNext: Boolean, onMove: (Int) -> Unit) {
+private fun MonthBar(month: YearMonth, canNext: Boolean, onPick: () -> Unit, onMove: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { onMove(-1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "上个月") }
         AnimatedContent(
@@ -285,9 +292,12 @@ private fun MonthBar(month: YearMonth, canNext: Boolean, onMove: (Int) -> Unit) 
                 (slideInHorizontally { if (forward) it / 2 else -it / 2 } + fadeIn()) togetherWith (slideOutHorizontally { if (forward) -it / 2 else it / 2 } + fadeOut())
             },
             label = "month",
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(onClickLabel = "跳转月份", onClick = onPick),
         ) { m ->
-            Text("${m.year}年${m.monthValue}月", style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Text("${m.year}年${m.monthValue}月", style = MaterialTheme.typography.titleMedium)
+                Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
+            }
         }
         IconButton(onClick = { onMove(1) }, enabled = canNext) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "下个月") }
     }
@@ -298,7 +308,7 @@ private fun MonthBar(month: YearMonth, canNext: Boolean, onMove: (Int) -> Unit) 
 private fun MonthHero(m: Bills.Month) {
     val extra = AppTheme.extra
     val shape = MaterialTheme.shapes.extraLarge
-    val spent = animatedCents(m.expense, countUp = true)
+    val spent = m.expense
     Column(Modifier.fillMaxWidth().heroSurface(shape, extra).padding(20.dp)) {
         Text("${m.month.monthValue}月支出", style = MaterialTheme.typography.labelLarge, color = extra.onHeroMuted)
         Text(amount("¥" + Money.format(spent)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = extra.onHero, maxLines = 1)
@@ -477,7 +487,7 @@ fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (M
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 Text("本月支出", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                val spent = animatedCents(m.expense, countUp = true)
+                val spent = m.expense
                 Text(amount(Money.format(spent)), style = MaterialTheme.typography.titleLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(
                     if (recent.isEmpty() && m.isEmpty) "收入 ${amount(Money.format(m.income))} · 下拉快记"

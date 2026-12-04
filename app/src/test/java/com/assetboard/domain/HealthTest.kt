@@ -12,6 +12,16 @@ import java.time.LocalDate
 
 /** The health rules, checked against the S400 report of 2026-10-17 (92.1 kg, 25.8%, 182 cm). */
 class HealthTest {
+    @Test fun measurementUnitsPreserveGramsAndRejectPartialOrMalformedNumbers() {
+        assertEquals(69_255L, Health.parseMeasuredWeight("138，51", inJin = true))
+        assertEquals("69.255", Health.measuredWeightInput(69_255, inJin = false))
+        assertEquals("138.51", Health.measuredWeightInput(69_255, inJin = true))
+        assertEquals(69_255L, Health.parseMeasuredWeight("69.255", inJin = false))
+        assertNull(Health.parseMeasuredWeight("138.511", inJin = true))
+        assertNull(Health.parseMeasuredWeight("-69", inJin = false))
+        assertNull(Health.parseMeasuredWeight("6e1", inJin = false))
+    }
+
     @Test fun theScaleReportAddsUp() {
         val bmi = Health.bmi(92_100, 1820)!!
         assertEquals("27.8", Health.bmiText(bmi))
