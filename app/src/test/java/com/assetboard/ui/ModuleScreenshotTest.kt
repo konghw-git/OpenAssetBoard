@@ -407,7 +407,11 @@ class ModuleScreenshotTest {
 
     @Test fun trash() {
         val d = demo()
-        shot("40-trash", d.c) { TrashScreen(onBack = {}) }
+        // Trash batches load independently of the live todo flow awaited by show().
+        shot("40-trash", d.c, until = {
+            compose.onAllNodes(hasText("待办 · 过期的想法")).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodes(hasText("恢复")).fetchSemanticsNodes().isNotEmpty()
+        }) { TrashScreen(onBack = {}) }
     }
 
     @Test fun updateDialog() {

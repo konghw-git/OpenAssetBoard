@@ -229,6 +229,7 @@ fun DiaryScreen(
     onOpenWeek: (LocalDate) -> Unit = {},
     onOpenStocktake: (String) -> Unit = { onStocktake() },
     onBackToResults: (() -> Unit)? = null,
+    backDescription: String = "返回搜索结果",
 ) {
     val container = LocalContainer.current
     val vm: DiaryViewModel = viewModel { DiaryViewModel(container) }
@@ -391,7 +392,7 @@ fun DiaryScreen(
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (returnToResults == null) HeaderAction(Icons.Outlined.Search, "搜索", onSearch)
-                            else HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回搜索结果", returnToResults)
+                            else HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, backDescription, returnToResults)
                             if (canGenerate) HeaderAction(Icons.Outlined.AutoAwesome, if (body.isBlank()) "AI生成日记" else "AI更新日记", { runAi(AiAction.GENERATE) })
                             val canExtract = entry != null && body.isNotBlank()
                             val canDelete = entry != null && sessionStatus != DiarySession.Status.UNSAVED

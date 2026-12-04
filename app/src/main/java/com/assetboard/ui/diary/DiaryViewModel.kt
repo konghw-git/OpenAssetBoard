@@ -223,6 +223,18 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     /** The session's messages and status together: both end with the status job, on reload or on leaving. */
     private suspend fun watch(s: DiarySession): Unit = coroutineScope {
         launch { s.messages.collect { messages.emit(it) } }
+        launch {
+            combine(diary.observe(s.date), s.text, s.status) { entry, _, status -> entry to status }
+                .collect { (entry, status) ->
+                    // An assistant confirmation can update this day while its clean editor stays
+                    // alive in the pager. Reload through the normal leave path: input arriving
+                    // after this check is saved or drafted before the old session is closed.
+                    if (_session.value === s && status == DiarySession.Status.READY && !s.dirty &&
+                        !container.gate.frozen.value &&
+                        !s.matchesPersistedBody(entry?.id, entry?.bodyRev, entry?.body.orEmpty())
+                    ) open(s.date)
+                }
+        }
         s.status.collect { st ->
             // The draft is written; reload the day from the database.
             if (st == DiarySession.Status.ENDED && _session.value === s) open(s.date)

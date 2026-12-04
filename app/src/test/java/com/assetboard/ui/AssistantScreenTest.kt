@@ -1,0 +1,435 @@
+package com.assetboard.ui
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.printToString
+import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModelStore
+import com.assetboard.AppContainer
+import com.assetboard.CloseTestContainers
+import com.assetboard.PinnedClock
+import com.assetboard.TestContainers
+import com.assetboard.data.ThemeMode
+import com.assetboard.data.AccountDraft
+import com.assetboard.data.StocktakeEntry
+import com.assetboard.data.ai.AiGateway
+import com.assetboard.data.ai.AssistantConversation
+import com.assetboard.data.ai.AssistantMessage
+import com.assetboard.data.ai.ChatTurn
+import com.assetboard.domain.AppClock
+import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.DiaryProposal
+import com.assetboard.ui.assistant.AssistantScreen
+import com.assetboard.ui.assistant.AssistantContent
+import com.assetboard.ui.assistant.AssistantState
+import com.assetboard.ui.assistant.AssistantViewModel
+import com.assetboard.ui.theme.AssetBoardTheme
+import java.util.Collections
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
+class AssistantScreenTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(compose)
+
+    @Test fun askingForANoteRunsTheToolAndOpensTheRealLocalRecord() {
+        val gateway = ScriptedGateway(listOf(call("search_notes", "query" to "年度计划"), "找到了，点下方打开原记录。"))
+        val c = container(gateway)
+        val noteId = runBlocking(c.gate.bound()) { c.notes.create("年度计划\n每周读一本书，记录自己的思考。", null) }
+        var opened: AssistantSource? = null
+        show(c) { opened = it }
+        send("找一下年度计划")
+        awaitText("年度计划")
+        compose.onNodeWithText("年度计划").performScrollTo().performClick()
+        compose.waitUntil(8_000) { compose.runOnIdle { opened != null } }
+        assertEquals("note", opened?.kind)
+        assertEquals(noteId, opened?.id)
+        assertEquals(2, gateway.requests.size)
+        assertTrue(gateway.requests[1].history.any { "每周读一本书" in it.content })
+    }
+
+    @Test fun aDiaryPreviewDoesNotWriteUntilConfirmationAndADoubleTapAppliesOnlyOnce() {
+        val today = AppClock.today()
+        val original = "今天去跑步了，回来读了几页书。"
+        val replacement = "今天跑完步后读了几页书。运动和阅读，让这一天很充实。"
+        val gateway = ScriptedGateway(listOf(
+            call("read_diary", "date" to today.toString()),
+            call("propose_diary", "date" to today.toString(), "body" to replacement),
+            "整理好了，原文还没有修改。",
+        ))
+        val c = container(gateway)
+        runBlocking(c.gate.bound()) { c.diary.saveBody(today, null, null, original) }
+        val revision = runBlocking { c.diary.entryOn(today)!!.bodyRev }
+        show(c)
+        send("帮我整理今天的日记")
+        awaitText("等待你确认 · 尚未修改原文")
+        assertEquals(original, runBlocking { c.diary.entryOn(today)?.body })
+        assertTrue(runBlocking { c.diary.observeDrafts().first().isEmpty() })
+        compose.onNodeWithText("查看全文").performScrollTo().performClick()
+        awaitText("确认保存日记")
+        compose.onNodeWithText(replacement).assertExists()
+        compose.onNodeWithText(original).assertExists()
+        assertEquals(original, runBlocking { c.diary.entryOn(today)?.body })
+        val confirm = compose.onNodeWithText("确认保存日记").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle { confirm(); confirm() }
+        awaitText("已保存")
+        runBlocking {
+            val saved = c.diary.entryOn(today)!!
+            assertEquals(replacement, saved.body)
+            assertEquals(revision + 1, saved.bodyRev)
+            assertEquals(listOf(original), c.diary.observeDrafts().first().map { it.text })
+        }
+    }
+
+    @Test fun cancellingAfterAToolPreparedADraftDoesNotPublishOrApplyItsProposal() {
+        val today = AppClock.today()
+        val gateway = ScriptedGateway(listOf(
+            call("read_diary", "date" to today.toString()),
+            call("propose_diary", "date" to today.toString(), "body" to "还未确认的整理结果"),
+        ), holdAfterReplies = true)
+        val c = container(gateway)
+        runBlocking(c.gate.bound()) { c.diary.saveBody(today, null, null, "保留这篇原文") }
+        show(c)
+        send("整理今天的日记")
+        awaitText("正在整理，还未完成")
+        compose.onNodeWithContentDescription("停止生成").performClick()
+        awaitText("已停止 · 此回答未完成")
+        compose.onNodeWithText("查看全文").assertDoesNotExist()
+        compose.onNodeWithText("确认保存日记").assertDoesNotExist()
+        assertEquals("保留这篇原文", runBlocking { c.diary.entryOn(today)?.body })
+        compose.waitUntil(8_000) {
+            runBlocking { c.assistantHistory.load().flatMap { it.messages }.any { it.status == "interrupted" } }
+        }
+        assertTrue(runBlocking { c.assistantHistory.load().flatMap { it.messages }.all { it.proposals.isEmpty() } })
+    }
+
+    @Test fun changingScopesStartsAFreshRequestAndHistoryStillOpensTheOldConversation() {
+        val privateMarker = "只属于旧笔记的独有内容"
+        val gateway = ScriptedGateway(listOf(
+            call("search_notes", "query" to "年度计划"), "旧资料：$privateMarker", "新范围的回答",
+        ))
+        val c = container(gateway)
+        runBlocking(c.gate.bound()) { c.notes.create("年度计划\n$privateMarker", null) }
+        show(c)
+        val oldQuestion = "查一下年度计划"
+        send(oldQuestion)
+        awaitText("旧资料：$privateMarker")
+        compose.onNodeWithText("资料范围 · ", substring = true).performClick()
+        awaitText("允许查阅的资料")
+        listOf("资产", "日记", "笔记").forEach { compose.onNodeWithText(it).performClick() }
+        compose.onNodeWithText("使用所选范围").performClick()
+        awaitText("让记录，帮你想清下一步")
+        send("只看我的待办")
+        awaitText("新范围的回答")
+        val fresh = gateway.requests.last()
+        assertEquals(listOf(ChatTurn("user", "只看我的待办")), fresh.history)
+        val offeredTools = fresh.system.substringAfter("可用工具：")
+        assertFalse(offeredTools.contains("search_notes（"))
+        assertFalse(offeredTools.contains("read_diary（"))
+        assertFalse(fresh.history.any { privateMarker in it.content })
+        compose.onNodeWithContentDescription("对话历史").performClick()
+        awaitText("本机对话")
+        compose.onNodeWithText(oldQuestion).performClick()
+        awaitText("旧资料：$privateMarker")
+        compose.onNodeWithText("年度计划").assertExists()
+        assertEquals(3, gateway.requests.size)
+    }
+
+    @Test fun openingTheScreenLoadsTheSavedConversationWithoutCallingTheModel() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        runBlocking {
+            c.assistantHistory.save(listOf(AssistantConversation(
+                "saved", "之前的对话", listOf(
+                    AssistantMessage("question", "user", "之前问过的问题"),
+                    AssistantMessage("answer", "assistant", "这段已经收到的回答会保留", status = "streaming"),
+                ), scopes = setOf("notes"), createdAt = 1, updatedAt = 2,
+            )))
+        }
+        show(c)
+        awaitText("这段已经收到的回答会保留")
+        compose.onNodeWithText("已停止 · 此回答未完成").assertExists()
+        assertTrue(gateway.requests.isEmpty())
+    }
+
+    @Test fun hidingAmountsConcealsMessagesOpenPreviewsSourcesHistoryTitlesAndDeleteLabels() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        val sensitiveTitle = "净资产 123456.78 元应该如何安排"
+        val sensitiveAnswer = "你的可用现金为 87654.32 元"
+        val sensitiveSource = "储蓄计划中的个人金额 76543.21 元"
+        val before = "原文包含账户余额 65432.10 元"
+        val after = "修改后的日记包含资产 54321.09 元"
+        val proposal = DiaryProposal("proposal", AppClock.today().toString(), before, after)
+        runBlocking {
+            c.assistantHistory.save(listOf(
+                AssistantConversation(
+                    "sensitive", sensitiveTitle,
+                    listOf(AssistantMessage("answer", "assistant", sensitiveAnswer,
+                        sources = listOf(AssistantSource("note", "note", sensitiveSource, "金额来源摘录")),
+                        proposals = listOf(proposal))),
+                    scopes = setOf("assets", "diary", "notes"), createdAt = 1, updatedAt = 10,
+                ),
+                AssistantConversation("ordinary", "普通的读书交流", scopes = setOf("notes"), createdAt = 1, updatedAt = 2),
+            ))
+        }
+        show(c)
+        awaitText(sensitiveAnswer)
+        compose.onNodeWithTag("assistant-input").performTextInput("继续讨论我的余额 43210.98 元")
+        compose.onNodeWithText("查看全文").performScrollTo().performClick()
+        awaitText(after)
+        compose.runOnIdle { c.settings.setBool(c.settings.hideAmounts, true) }
+        awaitText("含资产资料的对话已隐藏")
+        listOf(sensitiveTitle, sensitiveAnswer, sensitiveSource, before, after, "金额来源摘录").forEach {
+            compose.onNodeWithText(it, useUnmergedTree = true).assertDoesNotExist()
+        }
+        compose.onNodeWithText("查阅来源 · 1").assertDoesNotExist()
+        compose.onNodeWithText("查看全文").assertDoesNotExist()
+        compose.onNodeWithText("${proposal.date} 日记预览").assertDoesNotExist()
+        compose.waitForIdle()
+        val password = SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)
+        assertTrue(
+            "The hidden input must expose password semantics. Input tree:\n" + compose.onNodeWithTag("assistant-input", useUnmergedTree = true).printToString(),
+            compose.onAllNodes(password, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+        compose.onNodeWithContentDescription("对话历史").performClick()
+        awaitText("本机对话")
+        compose.onNodeWithText("含资产资料的对话").assertExists()
+        compose.onNodeWithText("普通的读书交流").assertExists()
+        compose.onNodeWithText(sensitiveTitle, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("删除对话 $sensitiveTitle", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("删除对话 含资产资料的对话").assertExists()
+        assertTrue(gateway.requests.isEmpty())
+    }
+
+    @Test fun noteAndDiarySourceNavigationReturnsToTheSameAiConversation() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        c.settings.setBool(c.settings.networkEnabled, false)
+        val noteTitle = "可以返回的阅读计划"
+        val noteBody = "$noteTitle\n阅读完之后写下一点感受。"
+        val diaryBody = "今天在图书馆读完了一章。"
+        val today = AppClock.today()
+        val noteId = runBlocking(c.gate.bound()) {
+            c.diary.saveBody(today, null, null, diaryBody)
+            c.notes.create(noteBody, null)
+        }
+        val diaryTitle = "今天的日记原记录"
+        val answer = "这两条记录可以帮助你回顾今天。"
+        runBlocking {
+            c.assistantHistory.save(listOf(AssistantConversation(
+                "linked-chat", "回顾阅读记录",
+                listOf(AssistantMessage("answer", "assistant", answer, sources = listOf(
+                    AssistantSource("note", noteId, noteTitle),
+                    AssistantSource("diary", today.toString(), diaryTitle),
+                ))), scopes = setOf("notes", "diary"), createdAt = 1, updatedAt = 2,
+            )))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { AppNav(open = null, onOpenHandled = {}) }
+            }
+        }
+        compose.waitUntil(8_000) { compose.onAllNodes(hasText("AI") and isSelectable()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasText("AI") and isSelectable()).performClick()
+        awaitText(answer)
+        compose.onNodeWithText(noteTitle).performScrollTo().performClick()
+        compose.waitUntil(8_000) { compose.onAllNodes(hasSetTextAction() and hasText(noteBody)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("返回").performClick()
+        awaitText(answer)
+        compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
+        compose.onNodeWithText("查阅来源 · 2").performClick()
+        compose.onNodeWithText(diaryTitle).performScrollTo().performClick()
+        awaitText(diaryBody)
+        compose.onNodeWithContentDescription("返回 AI 对话").performClick()
+        awaitText(answer)
+        compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
+        assertTrue(gateway.requests.isEmpty())
+        assertEquals("linked-chat", runBlocking { c.assistantHistory.load().single().id })
+    }
+
+    @Test fun aDiaryOpenedFromAiFollowsTheDatePickedInItsCalendar() {
+        val c = container(ScriptedGateway(emptyList()))
+        val today = AppClock.today()
+        val yesterday = today.minusDays(1)
+        runBlocking(c.gate.bound()) {
+            c.diary.saveBody(today, null, null, "今天的来源正文")
+            c.diary.saveBody(yesterday, null, null, "日历选择后的昨天正文")
+        }
+        openDiarySource(c, today)
+        awaitText("今天的来源正文")
+        compose.onNodeWithContentDescription("日历").performClick()
+        awaitText("日记日历")
+        compose.onNodeWithText(yesterday.dayOfMonth.toString()).performScrollTo().performClick()
+        awaitText("日历选择后的昨天正文")
+        compose.onNodeWithContentDescription("返回 AI 对话").performClick()
+        awaitText("从这里查看日记记录")
+        compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
+    }
+
+    @Test fun aDiaryOpenedFromAiCanStartAndOpenItsStocktake() {
+        val c = container(ScriptedGateway(emptyList()))
+        val today = AppClock.today()
+        val account = runBlocking(c.gate.bound()) {
+            c.diary.saveBody(today, null, null, "包含资产盘点入口的日记")
+            val group = c.repository.createGroup("资产", false, 0)
+            c.repository.createAccount(AccountDraft(group, "测试现金"), AppClock.millis() - 86_400_000L, 10_000, null)
+        }
+        openDiarySource(c, today)
+        awaitText("包含资产盘点入口的日记")
+        compose.onNodeWithText("去盘点").performScrollTo().performClick()
+        awaitText("盘点")
+        compose.onNodeWithContentDescription("返回").performClick()
+        awaitText("包含资产盘点入口的日记")
+        runBlocking(c.gate.bound()) {
+            c.repository.createSnapshot(AppClock.millis() - 5_000, listOf(StocktakeEntry(account, 11_000)))
+        }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("去盘点").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("当天盘点").performScrollTo().performClick()
+        awaitText("编辑盘点")
+        compose.onNodeWithContentDescription("删除这次盘点").assertExists()
+    }
+
+    @Test fun retryWhileApplyingDoesNotRemoveTheQuestionOrInterruptedAnswer() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        val store = ViewModelStore()
+        val vm = compose.runOnIdle { AssistantViewModel(c).also { store.put("assistant", it) } }
+        try {
+            compose.waitUntil(8_000) { compose.runOnIdle { vm.state.value.loaded && vm.state.value.current != null } }
+            val messages = listOf(AssistantMessage("q", "user", "需要保留的问题"), AssistantMessage("a", "assistant", "中断回答", status = "interrupted"))
+            compose.runOnIdle {
+                vm.state.value = AssistantState(loaded = true, currentId = "chat", applying = setOf("saving-proposal"),
+                    conversations = listOf(AssistantConversation("chat", "测试", messages, createdAt = 1, updatedAt = 1)))
+                vm.retry()
+                assertEquals(messages, vm.state.value.current!!.messages)
+            }
+            assertTrue(gateway.requests.isEmpty())
+        } finally { compose.runOnIdle { store.clear() } }
+    }
+
+    @Test fun anOlderDiaryProposalCannotBeConfirmedWhileAnotherAnswerIsGenerating() {
+        val c = container(ScriptedGateway(emptyList()))
+        val proposal = DiaryProposal("pending", AppClock.today().toString(), "保留的原文", "待确认的新正文")
+        val state = AssistantState(loaded = true, currentId = "chat", busy = true, progress = "正在思考…",
+            conversations = listOf(AssistantConversation("chat", "测试", listOf(
+                AssistantMessage("old", "assistant", "已有候选预览", proposals = listOf(proposal), actionStates = mapOf(proposal.id to "pending")),
+                AssistantMessage("new", "assistant", "另一条回答正在生成", status = "streaming"),
+            ), scopes = setOf("diary"), createdAt = 1, updatedAt = 1)))
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                    AssistantContent(state, "测试模型", "example.test", configured = true, network = true)
+                }
+            }
+        }
+        compose.onNodeWithText("查看全文").performScrollTo().performClick()
+        awaitText("确认保存日记")
+        compose.onNodeWithText("待确认的新正文").assertExists()
+        compose.onNodeWithText("确认保存日记").assertIsNotEnabled()
+        compose.onNodeWithText("复制正文").assertIsEnabled()
+    }
+
+    private fun openDiarySource(c: AppContainer, date: java.time.LocalDate) {
+        c.settings.setBool(c.settings.networkEnabled, false)
+        runBlocking {
+            c.assistantHistory.save(listOf(AssistantConversation("diary-link", "日记导航",
+                listOf(AssistantMessage("answer", "assistant", "从这里查看日记记录",
+                    sources = listOf(AssistantSource("diary", date.toString(), "目标日记来源")))),
+                scopes = setOf("diary"), createdAt = 1, updatedAt = 2)))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { AppNav(open = null, onOpenHandled = {}) }
+            }
+        }
+        compose.waitUntil(8_000) { compose.onAllNodes(hasText("AI") and isSelectable()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasText("AI") and isSelectable()).performClick()
+        awaitText("从这里查看日记记录")
+        compose.onNodeWithText("查阅来源 · 1").performClick()
+        compose.onNodeWithText("目标日记来源").performScrollTo().performClick()
+    }
+
+    private fun container(gateway: AiGateway): AppContainer = TestContainers.open(ApplicationProvider.getApplicationContext(), gateway).also { c ->
+        c.settings.setAiApiKey("test-only-assistant-key")
+        c.settings.setBool(c.settings.networkEnabled, true)
+        c.settings.setBool(c.settings.hideAmounts, false)
+        runBlocking { c.assistantHistory.save(emptyList()) }
+    }
+
+    private fun show(c: AppContainer, open: (AssistantSource) -> Unit = {}) {
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { AssistantScreen(onOpenSource = open) }
+            }
+        }
+        compose.waitUntil(8_000) {
+            runCatching { compose.onNodeWithTag("assistant-input").assertIsEnabled() }.isSuccess
+        }
+    }
+
+    private fun send(question: String) {
+        compose.onNodeWithTag("assistant-input").performTextInput(question)
+        compose.onNodeWithContentDescription("发送").performClick()
+    }
+
+    private fun awaitText(text: String) {
+        compose.waitUntil(8_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun call(name: String, vararg args: Pair<String, String>): String = buildJsonObject {
+        put("tool", name)
+        put("args", buildJsonObject { args.forEach { (key, value) -> put(key, value) } })
+    }.toString()
+
+    private data class Request(val system: String, val history: List<ChatTurn>)
+
+    private class ScriptedGateway(private val replies: List<String>, private val holdAfterReplies: Boolean = false) : AiGateway {
+        val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        override suspend fun complete(system: String, user: String): String = error("Expected streamChat")
+        override suspend fun streamChat(system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit): String {
+            val index = requests.size
+            requests += Request(system, history.toList())
+            if (holdAfterReplies && index >= replies.size) {
+                onText("正在整理，还未完成")
+                awaitCancellation()
+            }
+            val reply = replies.getOrElse(index) { error("Unexpected model request $index") }
+            onText(reply)
+            return reply
+        }
+    }
+}

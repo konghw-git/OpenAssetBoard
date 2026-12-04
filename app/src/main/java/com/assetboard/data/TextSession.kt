@@ -144,6 +144,10 @@ abstract class TextSession<X>(
 
     val dirty: Boolean get() = _text.value != savedText
 
+    /** The persisted anchor, including its revision; equal display text alone can still be stale. */
+    internal fun matchesPersistedBody(id: String?, rev: Long?, body: String): Boolean =
+        rowId == id && expectedRev == rev && savedText == body
+
     fun onInput(value: String) {
         synchronized(snapshotLock) {
             // An ended session is about to be reloaded: what its draft holds is all it keeps.

@@ -104,11 +104,11 @@ fun TabHeader(
 
 /** A round icon button on a soft card background, the header's action style. [badge] adds a red dot. */
 @Composable
-fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface, badge: Boolean = false) {
+fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface, badge: Boolean = false, enabled: Boolean = true) {
     val source = remember { MutableInteractionSource() }
     Box(
         modifier.size(48.dp).clip(CircleShape)
-            .clickable(role = Role.Button, interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -118,7 +118,7 @@ fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, mo
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, description, tint = tint, modifier = Modifier.size(20.dp))
+            Icon(icon, description, tint = if (enabled) tint else tint.copy(alpha = 0.38f), modifier = Modifier.size(20.dp))
         }
         if (badge) {
             Box(

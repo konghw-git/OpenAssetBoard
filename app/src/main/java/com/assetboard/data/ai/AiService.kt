@@ -1,6 +1,7 @@
 package com.assetboard.data.ai
 
 import com.assetboard.data.SettingsStore
+import com.assetboard.domain.AiAgent
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,6 +27,10 @@ private const val PROBE_MESSAGE = "正常"
 
 /** The chat endpoint behind the AI editor helpers; [AiService] talks to Bailian, tests to a fake. */
 interface AiGateway {
+    /** Pin a multi-round conversation to one provider, even if synced settings change mid-run. */
+    fun session(): AiGateway = this
+    /** Native tools when supported; simple gateways keep the existing text protocol. */
+    fun assistantSession(tools: List<AiAgent.Tool>): AiGateway = session()
     /** The assistant's reply to one system+user exchange. Throws with a user-readable message. */
     suspend fun complete(system: String, user: String): String
 
@@ -92,6 +97,25 @@ class AiService(private val settings: SettingsStore) : AiGateway {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
+
+    override fun session(): AiGateway {
+        val endpoint = AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value)
+        return fixedSession(endpoint)
+    }
+
+    override fun assistantSession(tools: List<AiAgent.Tool>): AiGateway {
+        val endpoint = AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value)
+        return NativeAssistantGateway(endpoint, tools, client, { settings.networkEnabled.value }, fixedSession(endpoint))
+    }
+
+    private fun fixedSession(endpoint: AiEndpoint): AiGateway {
+        return object : AiGateway {
+            override suspend fun complete(system: String, user: String): String =
+                request(endpoint, system, listOf(ChatTurn("user", user))) {}
+            override suspend fun streamChat(system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit): String =
+                request(endpoint, system, history, onText)
+        }
+    }
 
     override suspend fun complete(system: String, user: String): String =
         chat(system, listOf(ChatTurn("user", user)))

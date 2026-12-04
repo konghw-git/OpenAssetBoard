@@ -117,6 +117,54 @@ class DiaryRepository(
         id
     }
 
+    /**
+     * Confirms an assistant preview against the exact body it read. A sync may replace a row
+     * without increasing bodyRev, so both the revision and the original text must still match.
+     * The old body and the replacement commit together; a failed write cannot leave half an edit.
+     */
+    suspend fun applyAssistantProposal(
+        date: LocalDate,
+        entryId: String?,
+        expectedRev: Long?,
+        before: String,
+        after: String,
+    ): BodySave = serial {
+        ensure(after.isNotBlank() && after.length <= 30_000) { "日记内容不能为空，也不能超过 30000 字符" }
+        if (editors.any { it is DiarySession && it.date == date && it.dirty }) {
+            return@serial BodySave.Conflict("这一天还有未保存的编辑，请先保存后重新生成建议")
+        }
+        val current = dao.liveByDate(date.toString())
+        val unchanged = if (entryId == null) {
+            current == null && expectedRev == null && before.isEmpty()
+        } else {
+            current != null && current.id == entryId && current.bodyRev == expectedRev && current.body == before
+        }
+        if (!unchanged) return@serial BodySave.Conflict("日记已发生变化，请重新读取并生成建议")
+        if (current != null && before == after) return@serial BodySave.Saved(current.id, current.bodyRev, created = false)
+        if (failBodyWrites || (before.isNotEmpty() && failDraftWrites)) throw LedgerException("模拟写盘失败")
+        val now = clock()
+        val stamp = ChangeStamps.stamp(now)
+        if (current == null) {
+            val entry = DiaryEntry(
+                newId(), date.toString(), after, bodyRev = 1, createdAt = now, updatedAt = now,
+                changedAt = stamp.at, changeId = stamp.id,
+            )
+            dao.insert(entry)
+            BodySave.Saved(entry.id, 1, created = true)
+        } else {
+            if (before.isNotEmpty()) {
+                dao.insertDraft(DiaryDraft(
+                    newId(), date.toString(), current.id, before, "AI 助手修改前的原文", now,
+                    changedAt = stamp.at, changeId = stamp.id,
+                ))
+            }
+            ensure(dao.updateBody(current.id, after, current.bodyRev, now, stamp.at, stamp.id) == 1) {
+                "日记已发生变化，请重新读取并生成建议"
+            }
+            BodySave.Saved(current.id, current.bodyRev + 1, created = false)
+        }
+    }
+
     suspend fun discardDraft(id: String) = serial {
         dao.draft(id)?.let { draft ->
             db.dao().putTombstone(deletedTombstone("diaryDrafts", RowKey.of("diaryDrafts", draft.id), clock()))

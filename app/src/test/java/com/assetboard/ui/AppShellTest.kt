@@ -79,7 +79,7 @@ class AppShellTest {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         show(c)
         compose.onNodeWithText("资产").assertIsSelected()
-        // From over 资产 to over 日记: two tabs along.
+        // From over 资产 to the central AI tab: two tabs along.
         compose.onNodeWithText("资产").performTouchInput {
             down(center)
             repeat(10) { moveBy(Offset(width * 0.2f, 0f)) }
@@ -87,7 +87,21 @@ class AppShellTest {
         }
         compose.mainClock.advanceTimeBy(2_000)
         compose.waitForIdle()
-        compose.onNode(hasText("日记") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
+    }
+
+    @Test fun assistantIsBetweenTodosAndDiaryAndKeepsTheFiveTabsReachable() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        show(c)
+        val tabs = listOf("资产", "待办", "AI", "日记", "笔记")
+        val positions = tabs.map { compose.onNode(hasText(it) and isSelectable()).fetchSemanticsNode().boundsInRoot.center.x }
+        assertTrue(positions.zipWithNext().all { (left, right) -> left < right })
+        compose.onNode(hasText("AI") and isSelectable()).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("让记录，帮你想清下一步")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("AI 配置").assertExists()
+        compose.onNode(hasText("笔记") and isSelectable()).performClick()
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNode(hasText("笔记") and isSelectable()).assertIsSelected()
     }
 
     /** Leaving the diary while typing ends the typing, so the tabs swipe again afterwards. */

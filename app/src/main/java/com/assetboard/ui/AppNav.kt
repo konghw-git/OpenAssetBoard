@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +85,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -135,6 +139,8 @@ import com.assetboard.ui.stocktake.StocktakeScreen
 import com.assetboard.ui.stocktake.StocktakeReceiptNotice
 import com.assetboard.ui.sync.AccountScreen
 import com.assetboard.ui.todo.TodoHomeScreen
+import com.assetboard.ui.todo.TodoDetailScreen
+import com.assetboard.ui.assistant.AssistantScreen
 import com.assetboard.ui.todo.TodoSearchScreen
 import com.assetboard.ui.trend.TrendScreen
 import kotlinx.coroutines.CancellationException
@@ -182,7 +188,7 @@ open class ActionViewModel(container: AppContainer) : ViewModel() {
 }
 
 object Routes {
-    /** The four tabs, side by side in one pager. */
+    /** The five tabs, side by side in one pager. */
     const val HOME = "home"
     const val TREND = "trend"
     const val SETTINGS = "settings"
@@ -228,6 +234,7 @@ sealed interface OpenRequest {
 private enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     ASSETS("资产", Icons.Outlined.AccountBalanceWallet, Icons.Filled.AccountBalanceWallet),
     TODO("待办", Icons.Outlined.TaskAlt, Icons.Filled.TaskAlt),
+    AI("AI", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
     DIARY("日记", Icons.Outlined.EditNote, Icons.Filled.EditNote),
     NOTES("笔记", Icons.Outlined.AutoStories, Icons.Filled.AutoStories),
 }
@@ -256,7 +263,7 @@ private fun optional(name: String) = navArgument(name) { type = NavType.StringTy
 private fun NavBackStackEntry.arg(name: String): String? = arguments?.getString(name)?.takeIf { it.isNotEmpty() }
 
 /**
- * The app shell: four tabs in a pager (swipe the page, tap the bar or slide along it), pages pushed over them, rebuilt from scratch after every restore
+ * The app shell: five tabs in a pager (swipe the page, tap the bar or slide along it), pages pushed over them, rebuilt from scratch after every restore
  * (fresh ViewModels, fresh epoch). Cold start always lands on the assets tab.
  */
 @Composable
@@ -305,6 +312,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
     val scope = rememberCoroutineScope()
     // Swiping is off while the diary is being typed in, so a sideways stroke never leaves the page.
     var diaryEditing by remember { mutableStateOf(false) }
+    var assistantEditing by remember { mutableStateOf(false) }
     fun showTab(tab: Tab) {
         nav.popBackStack(Routes.HOME, inclusive = false)
         scope.launch { pager.scrollToPage(tab.ordinal) }
@@ -348,7 +356,8 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
             }
         }
     }
-    val showBar = entry?.destination?.route == Routes.HOME
+    val assistantKeyboard = pager.currentPage == Tab.AI.ordinal && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val showBar = entry?.destination?.route == Routes.HOME && !assistantKeyboard
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     // A finger sliding along the bar drags the pages with it, a tab's width per page, the
@@ -396,7 +405,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                     // Back from another tab goes to the assets tab first, as the bar did before.
                     BackHandler(pager.currentPage != Tab.ASSETS.ordinal) { scope.launch { pager.animateScrollToPage(Tab.ASSETS.ordinal) } }
                     // Strokes over a row work the row; everything that is not a row turns the tabs.
-                    HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !(diaryEditing && pager.currentPage == Tab.DIARY.ordinal), key = { it }) { page ->
+                    HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !(diaryEditing && pager.currentPage == Tab.DIARY.ordinal) && !(assistantEditing && pager.currentPage == Tab.AI.ordinal), key = { it }) { page ->
                         when (Tab.entries[page]) {
                             Tab.ASSETS -> OverviewScreen(
                                 billRequested = billRequested,
@@ -419,6 +428,18 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                 onGuide = { nav.navigate(Routes.REMINDER_GUIDE) },
                                 request = todoRequest,
                                 onRequestHandled = { todoRequest = null },
+                            )
+                            Tab.AI -> AssistantScreen(
+                                onEditingChange = { assistantEditing = it },
+                                onOpenSource = { source ->
+                                    when (source.kind) {
+                                        "note" -> openNote(source.id)
+                                        "diary" -> nav.navigate("assistant_diary/${source.id}")
+                                        "todo" -> nav.navigate("assistant_todo/${source.id}")
+                                        "account" -> nav.navigate(Routes.account(source.id))
+                                        "assets" -> showTab(Tab.ASSETS)
+                                    }
+                                },
                             )
                             Tab.DIARY -> {
                                 val picked by e.savedStateHandle.getStateFlow<String?>(PICKED_DATE, null).collectAsStateWithLifecycle()
@@ -468,6 +489,20 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                         onBackToResults = { if (nav.currentBackStackEntry == e) nav.popBackStack() })
                 }
                 composable(Routes.TODO_SEARCH) { TodoSearchScreen(onBack = back) }
+                composable("assistant_todo/{id}") { entry ->
+                    TodoDetailScreen(entry.arg("id").orEmpty(), onBack = back,
+                        onOpenTodo = { nav.navigate("assistant_todo/$it") })
+                }
+                composable("assistant_diary/{date}") { e ->
+                    val date by e.savedStateHandle.getStateFlow<String?>(PICKED_DATE, e.arg("date")).collectAsStateWithLifecycle()
+                    DiaryScreen(date, {},
+                        onCalendar = { nav.navigate(Routes.diaryCalendar(it.toString())) },
+                        onSearch = back, onSettings = settings,
+                        onStocktake = { nav.navigate(Routes.stocktake()) },
+                        onOpenStocktake = { nav.navigate(Routes.stocktake(it)) },
+                        onOpenNote = openNote, onOpenWeek = openWeek,
+                        onBackToResults = back, backDescription = "返回 AI 对话")
+                }
                 composable("note?id={id}&topic={topic}", arguments = listOf(optional("id"), optional("topic"))) {
                     NoteScreen(onBack = back, onOpenDiary = openDiary, onOpenWeek = openWeek)
                 }

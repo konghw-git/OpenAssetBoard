@@ -95,6 +95,15 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 <img src="docs/images/32-notes.webp" width="24%" alt="Notes"> <img src="docs/images/33-note.webp" width="24%" alt="A note"> <img src="docs/images/34-extract.webp" width="24%" alt="Extract from the diary"> <img src="docs/images/35-week.webp" width="24%" alt="Weekly review">
 
+### AI assistant (Android)
+
+- The **AI** tab in the middle of the bottom bar reuses the existing API key, endpoint URL, and model settings. It supports multi-turn chat, streaming replies, stopping generation, retrying failed replies, and device-local chat history.
+- It reads only the data scopes you allow (assets, todos, diary, and notes) to analyze your ledger, suggest todo priorities, and search notes; source cards open the original local records directly. Changing scopes starts a new conversation.
+- Diary drafts and edits always show a full preview before saving; confirming checks that the entry has not changed underneath and preserves the previous text as a diary draft. The assistant never modifies assets or todos directly and does not provide live market quotes.
+- Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and can be deleted from the history sheet.
+
+[Implementation and open-source references](docs/ai-assistant.md)
+
 ### Web client
 
 The web client covers assets and bills, todos and habits, diary, notes, weekly reviews, health and food. Sign in with the same account to sync with Android. Accounts are created by the sync server administrator; Android also works independently without signing in, while the web client requires an account and a connection.

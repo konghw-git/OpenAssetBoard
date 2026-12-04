@@ -118,6 +118,8 @@ class AppContainer(
     val weather by lazy { WeatherService(context, settings) }
     /** The AI editor helpers; tests bring their own gateway. */
     val ai by lazy { aiApi ?: AiService(settings) }
+    /** Conversations are private to this local profile and excluded from cloud snapshots. */
+    val assistantHistory by lazy { com.assetboard.data.ai.AssistantHistoryStore(context, profile.id) }
     /** The phone calendars, for writing a todo day into its daily plan. */
     val calendar by lazy { CalendarExporter(context, settings) }
     val updater by lazy { AppUpdater(context, settings, appScope) { backup.backupNow(BackupKind.AUTO) } }
