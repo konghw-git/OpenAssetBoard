@@ -187,7 +187,7 @@ private fun UpdateBody(s: UpdateState, updater: AppUpdater) {
         is UpdateState.Failed -> Column {
             Text(s.message)
             Text(
-                "也可以用浏览器打开发布页下载安装包；下载慢可以在设置 › 应用更新里填一个下载镜像。",
+                "也可以在浏览器打开发布页下载安装包。下载较慢时，到设置的「下载镜像」中测速或切换镜像。",
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
             )
         }

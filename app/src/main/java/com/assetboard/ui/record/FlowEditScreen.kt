@@ -4,9 +4,7 @@ import com.assetboard.domain.AppClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -209,6 +207,8 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
     val extra = AppTheme.extra
     val groupColor: (Account) -> Int = { a -> container.repository.ledger.value?.groupById?.get(a.groupId)?.colorIndex ?: 0 }
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickingKind by rememberSaveable { mutableStateOf(false) }
+    var amountFocused by androidx.compose.runtime.remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
 
     GlassScaffold(
@@ -229,14 +229,9 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
             Modifier.fillMaxSize().padding(padding).imePadding().verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SectionCard(contentPadding = PaddingValues(16.dp)) {
-                Text("类型", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 支出 and 收入 are 记账's, with categories, on their own sheet.
-                    FlowKind.entries.filter { !it.isBill || it == vm.kind }.forEach { k ->
-                        FilterChip(selected = vm.kind == k, onClick = { vm.applyKind(k) }, label = { Text(k.label) })
-                    }
-                }
+            SectionCard {
+                ListRow(title = "流水类型", trailing = { Text(vm.kind.label, style = MaterialTheme.typography.bodyLarge, color = cs.primary) },
+                    onClick = { pickingKind = true })
             }
             SectionCard(contentPadding = PaddingValues(20.dp)) {
                 SelectField("转出", vm.account(vm.fromId)?.name ?: "外部（app 之外）", onClick = { picking = "from" })
@@ -252,11 +247,11 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
                     isError = vm.amountInput.isNotEmpty() && Money.parse(vm.amountInput) == null,
                     textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { amountFocused = it.hasFocus },
                     shape = FieldShape,
                     colors = glassFieldColors(),
                 )
-                CalcKeys(vm.amountInput, { vm.amountInput = it }, Modifier.padding(top = 8.dp))
+                if (amountFocused) CalcKeys(vm.amountInput, { vm.amountInput = it }, Modifier.padding(top = AppTheme.spacing.sm))
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     vm.feeInput, { vm.feeInput = it },
@@ -314,6 +309,16 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
         }
     }
 
+    if (pickingKind) {
+        ListPickerDialog(
+            title = "流水类型",
+            items = FlowKind.entries.filter { !it.isBill || it == vm.kind },
+            label = { it.label },
+            subtitle = { if (it == vm.kind) "当前类型" else null },
+            onPick = { vm.applyKind(it); pickingKind = false },
+            onDismiss = { pickingKind = false },
+        )
+    }
     picking?.let { side ->
         val options: List<Account?> = listOf<Account?>(null) + vm.accounts
         ListPickerDialog(

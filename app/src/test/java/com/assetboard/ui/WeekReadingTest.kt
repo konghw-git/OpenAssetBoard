@@ -50,6 +50,20 @@ class WeekReadingTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(compose)
 
+    @Test fun weeklyHabitDetailsIdentifyEachMetricByName() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, true) { WeekScreen({}, {}, {}) }
+            }
+        }
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("每日指标").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("每日指标").performClick()
+        com.assetboard.domain.Habit.DEFAULTS.forEach { compose.onNodeWithText(it.label).assertExists() }
+        compose.onNodeWithText("每日指标").performClick()
+        compose.onNodeWithText(com.assetboard.domain.Habit.DEFAULTS.first().label).assertDoesNotExist()
+    }
+
     @Test fun nextWeekActionCreatesOneScheduledTodoAndPreservesReview() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         val monday = Weeks.start(AppClock.today())

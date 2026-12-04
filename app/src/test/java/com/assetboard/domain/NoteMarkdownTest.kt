@@ -10,6 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NoteMarkdownTest {
+    @Test fun proseRenderingKeepsAllMarkdownAndTagFeaturesAvailable() {
+        assertTrue(NoteMarkdown.parse("普通的文字。\n\n第二段 123").plainProse)
+        for (styled in listOf("# 标题", "- [ ] 任务", "---", "1. 清单", "> 引用", "#投资", "**重点**",
+            "_斜体_", "~~完成~~", "`片段`", "[资料](example.test)")) {
+            assertTrue(styled, !NoteMarkdown.parse(styled).plainProse)
+        }
+    }
     @Test fun linesAreParsedByTheirBlock() {
         val doc = NoteMarkdown.parse(
             """

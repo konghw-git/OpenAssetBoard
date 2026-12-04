@@ -1,12 +1,6 @@
 package com.assetboard.ui.components
 
 import com.assetboard.domain.AppClock
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -16,14 +10,11 @@ import com.assetboard.ui.theme.ExtraColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,6 +22,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -42,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +43,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -73,27 +66,39 @@ fun TabHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
-    Row(
-        modifier
-            .fillMaxWidth()
+    Layout(
+        modifier = modifier.fillMaxWidth()
             .then(if (statusBar) Modifier.statusBarsPadding() else Modifier)
             .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = cs.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+        content = {
+            Text(title, style = MaterialTheme.typography.headlineMedium, color = cs.onSurface,
+                modifier = Modifier.semantics { heading() })
+            Row(verticalAlignment = Alignment.CenterVertically, content = actions)
             if (subtitle != null) {
-                // A new line of context rises in under the title as the old one fades.
-                AnimatedContent(
-                    subtitle,
-                    transitionSpec = { (fadeIn(tween(240, delayMillis = 40)) + slideInVertically(tween(Motion.MEDIUM, easing = Motion.Decelerate)) { it / 3 }) togetherWith fadeOut(tween(140)) },
-                    label = "subtitle",
-                ) {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                }
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp))
             }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val titleBox = children[0].measure(loose)
+        val buttons = children[1].measure(loose)
+        val context = children.getOrNull(2)?.measure(loose)
+        val width = constraints.maxWidth
+        val gutter = if (buttons.width > 0) 8.dp.roundToPx() else 0
+        val available = width - buttons.width - gutter
+        val stackActions = titleBox.width > available
+        val contextBelow = stackActions || (context?.width ?: 0) > available
+        val textHeight = titleBox.height + if (contextBelow) 0 else context?.height ?: 0
+        val topHeight = if (stackActions) titleBox.height else maxOf(textHeight, buttons.height)
+        val contextHeight = if (contextBelow) context?.height ?: 0 else 0
+        val height = topHeight + contextHeight + if (stackActions) buttons.height else 0
+        layout(width, height) {
+            val titleY = (topHeight - textHeight) / 2
+            titleBox.placeRelative(0, titleY)
+            context?.placeRelative(0, if (contextBelow) topHeight else titleY + titleBox.height)
+            buttons.placeRelative(width - buttons.width, if (stackActions) topHeight + contextHeight else (topHeight - buttons.height) / 2)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
 
@@ -152,10 +157,14 @@ fun SettingsAction(onClick: () -> Unit) {
 
 /** A single prominent action on a page, with Material's ripple and a full touch target. */
 @Composable
-fun PrimaryActionButton(icon: ImageVector, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun PrimaryActionButton(
+    icon: ImageVector, text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
+    colors: ButtonColors = ButtonDefaults.buttonColors(),
+) {
     val interaction = remember { MutableInteractionSource() }
     androidx.compose.material3.Button(
         onClick = onClick,
+        colors = colors,
         modifier = modifier.pressScale(interaction, 0.98f),
         interactionSource = interaction,
         shape = MaterialTheme.shapes.medium,

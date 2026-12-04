@@ -5,6 +5,8 @@ import com.assetboard.domain.LedgerException
 import com.assetboard.domain.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
@@ -48,11 +50,15 @@ class NoteRepository(
     fun observeFromWeek(start: LocalDate): Flow<List<Note>> = dao.observeFromWeek(start.toString(), start.plusDays(6).toString())
     suspend fun note(id: String): Note? = dao.note(id)
 
-    suspend fun search(query: String): List<Note> {
+    suspend fun search(query: String): List<Note> = searchResults(query, null, null, -1).first()
+
+    fun searchResults(query: String, fromDate: LocalDate?, toDate: LocalDate?, limit: Int): Flow<List<Note>> {
         val q = query.trim()
-        if (q.isEmpty()) return emptyList()
+        if (q.isEmpty()) return flowOf(emptyList())
         val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return dao.search(escaped)
+        val zone = java.time.ZoneId.systemDefault()
+        return dao.search(escaped, fromDate?.atStartOfDay(zone)?.toInstant()?.toEpochMilli(),
+            toDate?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.toEpochMilli(), limit)
     }
 
     // ------------------------------------------------------------ body

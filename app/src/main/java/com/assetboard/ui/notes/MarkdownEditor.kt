@@ -16,6 +16,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -73,6 +78,9 @@ fun MarkdownBody(
     hint: @Composable (TextStyle) -> Unit = {},
     /** False on the diary, whose first line is plain text rather than an implicit title. */
     promoteTitle: Boolean = true,
+    readOnly: Boolean = false,
+    highlightRange: TextRange? = null,
+    highlightVisible: Boolean = true,
     footer: @Composable () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
@@ -82,7 +90,7 @@ fun MarkdownBody(
         if (state.focused) doc.lineIndexRange(value.selection.start, value.selection.end) else null
     }
     val look = remember(doc, activeLines, cs, promoteTitle) {
-        NoteBodyLook(
+        if (!promoteTitle && doc.plainProse) androidx.compose.ui.text.input.VisualTransformation.None else NoteBodyLook(
             doc = doc,
             activeLines = activeLines,
             bodySize = 17.sp,
@@ -107,7 +115,27 @@ fun MarkdownBody(
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 6.dp)) {
         Box(Modifier.fillMaxWidth().heightIn(min = minHeight)) {
             if (value.text.isEmpty()) hint(style)
-            BasicTextField(
+            if (readOnly) {
+                val readable = remember(value.text, look, highlightRange) {
+                    val styled = look.filter(AnnotatedString(value.text)).text
+                    if (highlightRange == null) styled else {
+                        // A URL or markup token may be hidden by the Markdown preview.
+                        val original = value.text.substring(highlightRange.start, highlightRange.end)
+                        if (styled.text.regionMatches(highlightRange.start, original, 0, original.length)) styled
+                        else AnnotatedString(styled.text.replaceRange(highlightRange.start, highlightRange.end, original),
+                            styled.spanStyles, styled.paragraphStyles)
+                    }
+                }
+                val rendered = remember(readable, highlightRange, highlightVisible, cs) {
+                    if (highlightRange == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
+                        addStyle(SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
+                            highlightRange.start, highlightRange.end)
+                    }.toAnnotatedString()
+                }
+                SelectionContainer {
+                    Text(rendered, Modifier.fillMaxWidth(), style = style, onTextLayout = { state.layout = it })
+                }
+            } else BasicTextField(
                 value = value,
                 onValueChange = state::edit,
                 textStyle = style,
@@ -130,7 +158,7 @@ fun MarkdownBody(
                 drawDividers(doc, activeLines, layout, cs.outline, cs.primary)
                 drawQuoteBars(doc, activeLines, layout, cs.primary)
             }
-            targets.forEach { target ->
+            if (!readOnly) targets.forEach { target ->
                 TaskToggle(target) { state.toggleTask(target.line) }
             }
         }

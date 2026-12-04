@@ -236,7 +236,7 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit, onOpenWeek:
                     note?.takeIf { exists }?.let { n ->
                         Text(
                             "创建于 ${Dates.date(n.createdAt)} · 更新于 ${whenLabel(n.updatedAt)}",
-                            style = MaterialTheme.typography.labelMedium, color = cs.outline,
+                            style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }

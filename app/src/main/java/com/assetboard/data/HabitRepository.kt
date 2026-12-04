@@ -100,9 +100,12 @@ class HabitRepository(
     fun observeFirstDate(): Flow<LocalDate?> = dao.observeFirstDate().map { it?.let(LocalDate::parse) }
 
     /** Checks [habit] for today, or unchecks it; a skipped one becomes checked. Returns whether it is now checked. */
-    suspend fun toggle(habit: Habit): Boolean = gate.write {
-        val date = today().toString()
+    suspend fun toggle(habit: Habit, displayedDate: LocalDate? = null): Boolean = gate.write {
         db.withTransaction {
+            val day = today()
+            if (displayedDate != null && displayedDate != day) throw LedgerException("日期已变化，请回到今天再打卡")
+            if (current().none { it.key == habit.key && it.on(day) }) throw LedgerException("这项指标今天不可打卡")
+            val date = day.toString()
             val row = dao.row(date, habit.key)
             val now = clock()
             if (row != null) dao.delete(date, habit.key)

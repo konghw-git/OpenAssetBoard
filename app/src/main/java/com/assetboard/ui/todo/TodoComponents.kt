@@ -34,6 +34,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
@@ -164,7 +168,7 @@ fun dayTitle(d: LocalDate, today: LocalDate): String {
 @Composable
 fun badgeColor(tone: DateBadge.Tone): Color = when (tone) {
     DateBadge.Tone.ALERT -> MaterialTheme.colorScheme.error
-    DateBadge.Tone.WARN -> Color(0xFFC77700)
+    DateBadge.Tone.WARN -> MaterialTheme.colorScheme.tertiary
     DateBadge.Tone.PLAIN -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
@@ -173,7 +177,7 @@ fun badgeColor(tone: DateBadge.Tone): Color = when (tone) {
  * sends a ring of the theme colour out from it, the way a drop lands.
  */
 @Composable
-fun CheckCircle(checked: Boolean, important: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, repeat: Boolean = false, box: Dp = 44.dp) {
+fun CheckCircle(checked: Boolean, important: Boolean, label: String, onToggle: () -> Unit, modifier: Modifier = Modifier, repeat: Boolean = false, enabled: Boolean = true) {
     val cs = MaterialTheme.colorScheme
     val scale by animateFloatAsState(if (checked) 1f else 0.92f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow), label = "check")
     val fill by animateColorAsState(if (checked) cs.primary else Color.Transparent, tween(220), label = "fill")
@@ -191,9 +195,10 @@ fun CheckCircle(checked: Boolean, important: Boolean, onToggle: () -> Unit, modi
     val burstColor = cs.primary
     Box(
         modifier
-            .size(box)
+            .size(TodoCheckWidth)
             .clip(CircleShape)
-            .clickable(onClick = onToggle)
+            .semantics { contentDescription = label }
+            .toggleable(checked, enabled = enabled, role = Role.Checkbox) { onToggle() }
             .drawBehind {
                 val p = burst.value
                 if (p <= 0f || p >= 1f) return@drawBehind
@@ -277,7 +282,6 @@ fun TodoRow(
         else if (done) null else TodoViews.trailing(todo, today, inUpcoming)
     // While a checklist item is dragged, the lists show where it would land.
     val points = if (done) emptyList() else checklistDrag.preview(todo.id, checklist)
-    val content by animateFloatAsState(if (done) 0.55f else 1f, tween(260), label = "done")
     val tint by animateColorAsState(if (highlighted) cs.primary.copy(alpha = 0.16f) else Color.Transparent, tween(200), label = "tint")
     val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(stiffness = Spring.StiffnessMediumLow), label = "lift")
     var headerHeight by remember { mutableIntStateOf(0) }
@@ -286,7 +290,7 @@ fun TodoRow(
             .fillMaxWidth()
             .checklistTarget(todo.id)
             .graphicsLayer { scaleX = 1f + 0.03f * lift; scaleY = scaleX }
-            .glass(TodoCardShape, glass, tint, elevation = if (done) 0.dp else 3.dp + 21.dp * lift)
+            .glass(TodoCardShape, glass, tint, elevation = 21.dp * lift)
             .clip(TodoCardShape)
             .then(if (highlighted) Modifier.border(1.5.dp, cs.primary, TodoCardShape) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -298,9 +302,9 @@ fun TodoRow(
         // With check points under the title, the box and badge stay with the title line.
         verticalAlignment = if (points.isEmpty()) Alignment.CenterVertically else Alignment.Top,
     ) {
-        CheckCircle(done, todo.important, onToggle, repeat = todo.kind == TodoKind.REPEAT_SOURCE, box = CircleBox)
+        CheckCircle(done, todo.important, todo.title, onToggle, repeat = todo.kind == TodoKind.REPEAT_SOURCE)
         // With check points, the title line is centred on the circle; otherwise the row centres it.
-        Column(Modifier.weight(1f).padding(start = 2.dp, top = if (points.isEmpty()) 6.dp else 9.dp, bottom = 6.dp).graphicsLayer { alpha = content }) {
+        Column(Modifier.weight(1f).padding(start = 2.dp, top = if (points.isEmpty()) 6.dp else 13.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (todo.important && !done) {
                     Icon(Icons.Default.Flag, null, tint = cs.error, modifier = Modifier.size(14.dp))
@@ -337,13 +341,13 @@ fun TodoRow(
                         MetaChip(
                             if (todo.strongRemind) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
                             if (ahead == null) todo.remindTime else "${todo.remindTime} · $ahead",
-                            if (todo.strongRemind) cs.error else cs.primary,
+                            if (todo.strongRemind) cs.error else cs.onSurfaceVariant,
                         )
                     }
-                    if (todo.kind == TodoKind.REPEAT_SOURCE) MetaChip(Icons.Outlined.Repeat, null, cs.tertiary)
-                    if (todo.notes.isNotBlank()) Icon(Icons.Outlined.StickyNote2, null, tint = cs.outline, modifier = Modifier.size(14.dp))
+                    if (todo.kind == TodoKind.REPEAT_SOURCE) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    if (todo.notes.isNotBlank()) Icon(Icons.Outlined.StickyNote2, "有备注", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     extras.listName?.let { name ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(extras.listColor ?: cs.outline))
                             Spacer(Modifier.width(4.dp))
                             Text(name, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -356,7 +360,7 @@ fun TodoRow(
     }
     if (points.isNotEmpty()) {
         val lead = with(LocalDensity.current) { headerHeight.toDp() } - CircleBottom - LineGap
-        InlineChecklist(points, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp), Modifier.graphicsLayer { alpha = content })
+        InlineChecklist(points, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp))
     }
     }
 }
@@ -384,14 +388,14 @@ private fun ChecklistProgress(done: Int, total: Int) {
     }
 }
 
-/** The card's check circle: a 40dp touch box around a 22dp ring. */
-private val CircleBox = 40.dp
+/** The check rail stays aligned between display and inline editing. */
+internal val TodoCheckWidth = 48.dp
 /** Where the card's check circle ends, from the top of the title line. */
-private val CircleBottom = 31.dp
+private val CircleBottom = TodoCheckWidth / 2 + 11.dp
 /** The air between a circle or node and the line running into it. */
 private val LineGap = 3.dp
 /** The width of the column the line runs down: the check circle's, so they share a centre. */
-private val RailWidth = CircleBox
+private val RailWidth = TodoCheckWidth
 private val NodeSize = 14.dp
 
 /**
@@ -461,7 +465,8 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
                 drawLine(into, Offset(x, -above.toPx()), Offset(x, mid - r - gap), strokeWidth = w, cap = StrokeCap.Round)
                 if (!last) drawLine(rest, Offset(x, mid + r + gap), Offset(x, size.height), strokeWidth = w, cap = StrokeCap.Round)
             }
-            .then(if (onToggle != null) Modifier.clickable(interactionSource = source, indication = null) { onToggle(item.id) } else Modifier),
+            .then(if (onToggle != null) Modifier.semantics { contentDescription = item.text }
+                .toggleable(item.done, source, androidx.compose.foundation.LocalIndication.current, role = Role.Checkbox) { onToggle(item.id) } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -488,13 +493,13 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
 @Composable
 private fun CheckPoint(item: ChecklistItem, onTap: ((String) -> Unit)?) {
     val cs = MaterialTheme.colorScheme
-    val text by animateColorAsState(if (item.done) cs.outline else cs.onSurface.copy(alpha = 0.9f), tween(200), label = "pointText")
+    val text by animateColorAsState(if (item.done) cs.onSurfaceVariant else cs.onSurface, tween(200), label = "pointText")
     Row(
         Modifier
             .fillMaxWidth()
             .clip(CheckPointShape)
             .then(if (onTap != null) Modifier.clickable { onTap(item.id) } else Modifier)
-            .heightIn(min = 34.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -509,19 +514,13 @@ private fun CheckPoint(item: ChecklistItem, onTap: ((String) -> Unit)?) {
 
 /** A tinted icon with optional text: reminder time, repeat, a date. */
 @Composable
-internal fun MetaChip(icon: ImageVector, text: String?, color: Color, bold: Boolean = false) {
+internal fun MetaChip(icon: ImageVector, text: String, color: Color, bold: Boolean = false) {
     Row(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.11f))
-            .padding(horizontal = if (text == null) 5.dp else 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = color, modifier = Modifier.size(12.dp))
-        if (text != null) {
-            Spacer(Modifier.width(3.dp))
-            Text(text, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = if (bold) FontWeight.SemiBold else null, maxLines = 1)
-        }
+        Spacer(Modifier.width(3.dp))
+        Text(text, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = if (bold) FontWeight.SemiBold else null)
     }
 }
 

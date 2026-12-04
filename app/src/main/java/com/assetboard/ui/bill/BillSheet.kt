@@ -24,15 +24,20 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -50,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,27 +67,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.AppContainer
 import com.assetboard.data.FlowKind
 import com.assetboard.data.MoneyFlow
-import com.assetboard.data.newId
 import com.assetboard.domain.Bills
 import com.assetboard.domain.Dates
+import com.assetboard.domain.LedgerData
 import com.assetboard.domain.Money
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
@@ -100,6 +109,7 @@ import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 
 /**
@@ -114,10 +124,33 @@ class BillViewModel(private val container: AppContainer) : ActionViewModel(conta
 
     fun lastAccount(income: Boolean): String? = settings.string(lastKey(income))
 
+    private fun draftKey(existingId: String?) = "bill_draft_${container.profile.id}_${existingId ?: "new"}"
+
+    private fun putDraft(key: String, draft: SavedBillDraft?) {
+        if (!container.gate.frozen.value && container.gate.epochNow() == epoch.value) {
+            settings.putString(key, draft?.let { Json.encodeToString(it) })
+        }
+    }
+
+    internal suspend fun openEditor(ledger: LedgerData, existing: MoneyFlow?, day: LocalDate, preset: String?): BillEditor {
+        val key = draftKey(existing?.id)
+        val initial = BillForm.initial(ledger, existing, day, preset, lastAccount(false))
+        val stored = settings.string(key)
+        val draft = stored?.let { runCatching { Json.decodeFromString<SavedBillDraft>(it) }.getOrNull() }
+            ?.takeIf { container.gate.acceptsDraft(it.epoch, epoch.value) }
+            // A commit can reach Room before the process gets to clear its local draft.
+            ?.takeIf { existing != null || ledger.flows.none { flow -> flow.id == it.form.id } }
+        if (stored != null && draft == null) putDraft(key, null)
+        return BillEditor(initial, draft, sourceChanged = draft != null && existing != null && draft.sourceChange != existing.changeId) { changed ->
+            putDraft(key, changed?.let { SavedBillDraft(epoch.value, it, existing?.changeId) })
+        }
+    }
+
     /** [before] is the bill as it was when edited, null for a new one. */
     fun save(bill: MoneyFlow, before: MoneyFlow?, hide: Boolean, onDone: () -> Unit, onFailure: () -> Unit = {}) =
         action(onSuccess = onDone, onFailure = onFailure) {
-        repo.saveFlow(bill)
+        repo.saveBill(bill, before)
+        clearSavedDraft(before?.id, bill.id)
         settings.putString(lastKey(bill.kind == FlowKind.INCOME), Bills.accountOf(bill))
         val what = describe(bill, hide)
         _events.tryEmit(
@@ -128,12 +161,19 @@ class BillViewModel(private val container: AppContainer) : ActionViewModel(conta
 
     fun delete(bill: MoneyFlow, hide: Boolean, onDone: () -> Unit = {}) = action(onDone) {
         repo.deleteFlow(bill.id)
+        clearSavedDraft(bill.id, bill.id)
         _events.tryEmit(UndoEvent("已删除 · ${describe(bill, hide)}") { repo.saveFlow(bill) })
     }
 
     fun undo(e: UndoEvent) {
         val u = e.undo ?: return
         action { u() }
+    }
+
+    private fun clearSavedDraft(existingId: String?, formId: String) {
+        val key = draftKey(existingId)
+        val stored = settings.string(key) ?: return
+        if (runCatching { Json.decodeFromString<SavedBillDraft>(stored) }.getOrNull()?.form?.id == formId) putDraft(key, null)
     }
 
     private fun describe(bill: MoneyFlow, hide: Boolean): String {
@@ -171,21 +211,16 @@ fun BillSheet(
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    var income by rememberSaveable { mutableStateOf(existing?.kind == FlowKind.INCOME) }
-    var expenseCategory by rememberSaveable {
-        mutableStateOf(existing?.takeIf { it.kind == FlowKind.EXPENSE }?.let { Bills.category(it).key } ?: Bills.recentCategories(l.flows, false).firstOrNull() ?: Bills.expense.first().key)
+    val openingBill = remember(vm, existing?.id) { existing }
+    val session by produceState<BillEditor?>(null, vm, existing?.id) {
+        value = vm.openEditor(l, openingBill, initialDate, presetAccount)
     }
-    var incomeCategory by rememberSaveable {
-        mutableStateOf(existing?.takeIf { it.kind == FlowKind.INCOME }?.let { Bills.category(it).key } ?: Bills.recentCategories(l.flows, true).firstOrNull() ?: Bills.income.first().key)
-    }
-    var input by rememberSaveable { mutableStateOf(existing?.let { Money.toInput(it.amount).removeSuffix(".00") }.orEmpty()) }
-    var note by rememberSaveable { mutableStateOf(existing?.note.orEmpty()) }
-    var date by rememberSaveable { mutableStateOf((existing?.at?.let(Dates::localDate) ?: initialDate).toString()) }
-    var accountId by rememberSaveable {
-        mutableStateOf(existing?.let(Bills::accountOf) ?: presetAccount?.takeIf { id -> Bills.usableAccounts(l).any { it.id == id } } ?: Bills.suggestAccount(l, vm.lastAccount(false)))
-    }
-    // Switching kind moves to that kind's last account, unless one was picked here by hand.
-    var accountPicked by rememberSaveable { mutableStateOf(existing != null || presetAccount != null) }
+    val editor = session ?: return
+    val form = editor.form
+    val income = form.income
+    val input = form.input
+    val note = form.note
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var saved by rememberSaveable { mutableIntStateOf(0) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
@@ -196,29 +231,31 @@ fun BillSheet(
     val pop = remember { Animatable(1f) }
 
     val accounts = remember(l, existing) { Bills.usableAccounts(l, existing?.let(Bills::accountOf)) }
-    val account = accounts.firstOrNull { it.id == accountId }
-    val category = if (income) incomeCategory else expenseCategory
+    val account = accounts.firstOrNull { it.id == form.accountId }
+    val category = if (income) form.incomeCategory else form.expenseCategory
     val value = Bills.amountOf(input)
-    val day = LocalDate.parse(date)
+    val day = LocalDate.parse(form.date)
     val now = AppClock.millis()
     // An edited bill keeps its instant while its day stays; moved to another day, its time of day.
-    val at = if (existing != null && Dates.localDate(existing.at) == day) existing.at else Bills.at(day, now, existing?.at ?: now)
+    val at = form.at(now, openingBill)
 
     ErrorDialog(error) { vm.error.value = null }
 
     fun bill(): MoneyFlow? {
-        val acc = account ?: return null
-        val cents = value ?: return null
+        val current = editor.form
+        val acc = accounts.firstOrNull { it.id == current.accountId } ?: return null
+        val cents = Bills.amountOf(current.input) ?: return null
+        val clock = AppClock.millis()
         return MoneyFlow(
-            id = existing?.id ?: newId(),
-            kind = if (income) FlowKind.INCOME else FlowKind.EXPENSE,
-            fromAccountId = if (income) null else acc.id,
-            toAccountId = if (income) acc.id else null,
+            id = current.id,
+            kind = if (current.income) FlowKind.INCOME else FlowKind.EXPENSE,
+            fromAccountId = if (current.income) null else acc.id,
+            toAccountId = if (current.income) acc.id else null,
             amount = cents,
-            at = at,
-            note = note.trim().ifEmpty { null },
-            createdAt = existing?.createdAt ?: AppClock.millis(),
-            category = category,
+            at = current.at(clock, openingBill),
+            note = current.note.trim().ifEmpty { null },
+            createdAt = openingBill?.createdAt ?: clock,
+            category = if (current.income) current.incomeCategory else current.expenseCategory,
         )
     }
 
@@ -235,27 +272,29 @@ fun BillSheet(
         focus.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         committing = true
-        vm.save(b, existing, hide, onDone = {
+        vm.save(b, openingBill, hide, onDone = {
             committing = false
             if (again) {
                 saved++
-                input = ""
-                note = ""
+                editor.nextBill()
             } else {
                 onDismiss()
             }
         }, onFailure = { committing = false })
     }
 
-    GlassSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    fun update(next: BillForm) { if (!committing) editor.update(next) }
+
+    GlassSheet(onDismissRequest = { if (!committing) onDismiss() }) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = AppTheme.spacing.lg).padding(bottom = AppTheme.spacing.md)) {
             // 支出 | 收入, and the sheet's count of bills made in a row, or 删除 when editing.
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SegmentedControl(
                     listOf(false, true), income, { if (it) "收入" else "支出" },
                     onSelect = { k ->
-                        income = k
-                        if (!accountPicked) accountId = Bills.suggestAccount(l, vm.lastAccount(k))
+                        val current = editor.form
+                        update(current.copy(income = k, accountId = if (current.accountPicked) current.accountId else Bills.suggestAccount(l, vm.lastAccount(k))))
                     },
                     modifier = Modifier.width(160.dp).testTag(KIND_TAG),
                 )
@@ -271,7 +310,15 @@ fun BillSheet(
                     }
                 }
                 if (existing != null) {
-                    IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Outlined.Delete, "删除这笔", tint = cs.error) }
+                    IconButton(enabled = !committing, onClick = { confirmDelete = true }) { Icon(Icons.Outlined.Delete, "删除这笔", tint = cs.error) }
+                }
+            }
+
+            if (editor.resumed) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (editor.sourceChanged) "原账单已有更新，请核对草稿" else "已接续上次输入",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    TextButton(enabled = !committing, onClick = { confirmDiscard = true }) { Text("舍弃草稿") }
                 }
             }
 
@@ -280,46 +327,43 @@ fun BillSheet(
                 return@Column
             }
 
-            // The note on the left and the amount on the right, the way a receipt reads.
-            Row(
-                Modifier.fillMaxWidth().padding(top = 14.dp).graphicsLayer { translationX = shake.value },
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Box(Modifier.weight(1f).padding(bottom = 6.dp)) {
-                    if (note.isEmpty()) Text("添加备注…", style = MaterialTheme.typography.bodyMedium, color = cs.outline)
-                    BasicTextField(
-                        note, { note = it.replace("\n", "").take(60) }, singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
-                        cursorBrush = SolidColor(cs.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "备注" },
+            Column(Modifier.fillMaxWidth().padding(top = AppTheme.spacing.lg).graphicsLayer { translationX = shake.value }) {
+                val tint by animateColorAsState(if (income) extra.signed(1) else cs.onSurface, tween(220), label = "amountTint")
+                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
+                    Text(if (income) "+¥" else "−¥", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = tint.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 4.dp, end = 2.dp))
+                    Text(
+                        input.ifEmpty { "0" },
+                        style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (input.isEmpty()) cs.outline else tint,
+                        maxLines = 2,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize),
+                        modifier = Modifier.semantics { contentDescription = "金额" },
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    val tint by animateColorAsState(if (income) extra.signed(1) else cs.onSurface, tween(220), label = "amountTint")
-                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
-                        Text(if (income) "+¥" else "−¥", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = tint.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 4.dp, end = 2.dp))
-                        Text(
-                            input.ifEmpty { "0" },
-                            style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (input.isEmpty()) cs.outline else tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { contentDescription = "金额" },
-                        )
-                    }
-                    AnimatedVisibility(Money.isExpression(input.trimEnd('+', '−')), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                        Text("= " + (value?.let(Money::format) ?: "…"), style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.primary)
-                    }
+                AnimatedVisibility(Money.isExpression(input.trimEnd('+', '−')), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Text("= " + (value?.let(Money::format) ?: "…"), style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.primary)
                 }
+                BasicTextField(
+                    note, { update(editor.form.copy(note = it.replace("\n", "").take(60))) }, singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "备注" },
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                            if (note.isEmpty()) Text("添加备注…", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            inner()
+                        }
+                    },
+                )
             }
 
             CategoryGrid(income, category, onPick = { key ->
                 haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                if (income) incomeCategory = key else expenseCategory = key
+                val current = editor.form
+                update(if (current.income) current.copy(incomeCategory = key) else current.copy(expenseCategory = key))
             })
 
             // The account and the day, each a tap away.
@@ -358,13 +402,14 @@ fun BillSheet(
                 ready = value != null,
                 onKey = { k ->
                     haptic.performHapticFeedback(HapticFeedbackType.KeyboardTap)
-                    val next = Bills.press(input, k)
-                    if (next != input) {
-                        input = next
+                    val current = editor.form
+                    val next = Bills.press(current.input, k)
+                    if (next != current.input) {
+                        update(current.copy(input = next))
                         scope.launch { pop.snapTo(1.05f); pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium)) }
                     }
                 },
-                onClear = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); input = "" },
+                onClear = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); update(editor.form.copy(input = "")) },
                 onAgain = { commit(again = true) },
                 onSave = { commit(again = false) },
                 modifier = Modifier.padding(top = 12.dp),
@@ -382,13 +427,18 @@ fun BillSheet(
                 listOfNotNull(l.groupById[a.groupId]?.name, balance).joinToString(" · ")
             },
             leading = { a -> AccountAvatar(a, extra.group(l.groupById[a.groupId]?.colorIndex ?: 0), size = 32.dp) },
-            onPick = { a -> accountId = a.id; accountPicked = true; picking = false },
+            onPick = { a -> update(editor.form.copy(accountId = a.id, accountPicked = true)); picking = false },
             onDismiss = { picking = false },
         )
     }
     if (pickingDate) {
-        DatePickDialog(initial = day, onDismiss = { pickingDate = false }, onPick = { d -> date = d.toString(); pickingDate = false })
+        DatePickDialog(initial = day, onDismiss = { pickingDate = false }, onPick = { d -> update(editor.form.copy(date = d.toString())); pickingDate = false })
     }
+    if (confirmDiscard) ConfirmDialog(
+        title = "舍弃这份草稿？", text = if (existing == null) "下次记账将从空白开始。" else "这笔账会恢复为已保存的内容。",
+        confirmLabel = "舍弃", destructive = true, onConfirm = { confirmDiscard = false; editor.discard() },
+        onDismiss = { confirmDiscard = false },
+    )
     if (confirmDelete && existing != null) {
         ConfirmDialog(
             title = "删除这笔${if (existing.kind == FlowKind.INCOME) "收入" else "支出"}？",
@@ -423,40 +473,35 @@ private fun Chip(onClick: () -> Unit, modifier: Modifier = Modifier, content: @C
     ) { content() }
 }
 
-/** Two rows of five: the picked one fills with its colour and springs up a little. */
 @Composable
 private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
     AnimatedContent(income, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "categories") { inc ->
-        Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Bills.categories(inc).chunked(5).forEach { row ->
-                Row(Modifier.fillMaxWidth()) {
-                    row.forEach { c ->
-                        val on = c.key == picked
-                        val color = c.color()
-                        val scale by animateFloatAsState(if (on) 1.1f else 1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium), label = "pick")
-                        Column(
-                            Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { onPick(c.key) }.padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(42.dp)
-                                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                                    .clip(CircleShape)
-                                    .background(if (on) Brush.linearGradient(listOf(color, color.copy(alpha = 0.72f))) else SolidColor(color.copy(alpha = 0.13f))),
-                                contentAlignment = Alignment.Center,
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = (maxWidth / maxOf(48.dp, 42.dp * LocalDensity.current.fontScale)).toInt().coerceIn(1, 5)
+            Column(verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
+                Bills.categories(inc).chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
+                        row.forEach { c ->
+                            val on = c.key == picked
+                            Column(
+                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
+                                    .background(if (on) cs.primaryContainer else Color.Transparent)
+                                    .selectable(on, role = Role.RadioButton, onClick = { onPick(c.key) })
+                                    .heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.sm),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(c.icon(), null, tint = if (on) Color.White else color, modifier = Modifier.size(21.dp))
+                                Icon(c.icon(), null, tint = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.height(AppTheme.spacing.xs))
+                                Text(
+                                    c.label, style = MaterialTheme.typography.labelMedium,
+                                    color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    fontWeight = if (on) FontWeight.SemiBold else null,
+                                )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                c.label, style = MaterialTheme.typography.labelMedium,
-                                color = if (on) color else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (on) FontWeight.SemiBold else null,
-                            )
                         }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -471,7 +516,6 @@ private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Un
 @Composable
 private fun Keypad(again: Boolean, ready: Boolean, onKey: (String) -> Unit, onClear: () -> Unit, onAgain: () -> Unit, onSave: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
     val rows = listOf(listOf("1", "2", "3", "⌫"), listOf("4", "5", "6", "+"), listOf("7", "8", "9", "−"))
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { row ->
@@ -507,12 +551,12 @@ private fun Keypad(again: Boolean, ready: Boolean, onKey: (String) -> Unit, onCl
                     .height(52.dp)
                     .graphicsLayer { alpha = lit }
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.linearGradient(listOf(extra.heroStart, extra.heroEnd)))
+                    .background(cs.primary)
                     .clickable(onClick = onSave)
                     .semantics { contentDescription = "保存" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = extra.onHero)
+                Text("保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
             }
         }
     }

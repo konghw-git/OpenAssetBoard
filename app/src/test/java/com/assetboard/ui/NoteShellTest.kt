@@ -57,6 +57,28 @@ class NoteShellTest {
 
     private fun waitFor(text: String) = compose.waitUntil(5_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
 
+    @Test fun aDiaryOpenedForEditingFromSearchReturnsToTheResults() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val date = LocalDate.of(2025, 4, 17)
+        runBlocking(c.gate.bound()) { c.diary.saveBody(date, null, null, "复查游记里的路线") }
+        show(c)
+        compose.onNodeWithText("日记").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("搜索")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("搜索").performClick()
+        waitFor("搜索日记")
+        compose.onNode(hasSetTextAction()).performTextReplacement("游记")
+        waitFor(date.toString())
+        compose.onNodeWithText(date.toString()).performClick()
+        compose.onNodeWithText("打开日记").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasSetTextAction() and hasText("复查游记里的路线")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("返回搜索结果").performClick()
+        waitFor("1 篇日记")
+        compose.onNodeWithText(date.toString()).assertExists()
+    }
+
     @Test fun newNoteButtonOpensAnEmptyEditor() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         show(c)

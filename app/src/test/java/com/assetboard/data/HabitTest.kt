@@ -54,6 +54,20 @@ class HabitTest {
         assertEquals(LocalDate.parse("2026-10-18"), f.habits.observeFirstDate().first())
     }
 
+    @Test fun staleCheckInSheetCannotChangeAnotherDayOrARetiredHabit() = f.run {
+        val displayed = LocalDate.parse("2026-10-20")
+        f.setNow("2026-10-20", "23:59")
+        f.habits.toggle(Habit.SLEEP, displayed)
+        f.setNow("2026-10-21", "00:00")
+        expectRule { f.habits.toggle(Habit.SLEEP, displayed) }
+        assertEquals(keys(Habit.SLEEP), on("2026-10-20"))
+        assertEquals(emptySet<String>(), on("2026-10-21"))
+        f.habits.toggle(Habit.WATER, displayed.plusDays(1))
+        f.habits.remove(Habit.WATER.key)
+        expectRule { f.habits.toggle(Habit.WATER, displayed.plusDays(1)) }
+        assertEquals(keys(Habit.WATER), on("2026-10-21"))
+    }
+
     @Test fun habitsNeverTouchTheDiary() = f.run {
         f.habits.toggle(Habit.SUPPLEMENTS)
         assertTrue(f.db.diaryDao().all().isEmpty())

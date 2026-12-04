@@ -443,7 +443,15 @@ class LedgerRepository(
     // ---------------------------------------------------------------- flows
 
     /** Inserts when [flow.id] is new, updates otherwise. */
-    suspend fun saveFlow(flow: MoneyFlow) = write {
+    suspend fun saveFlow(flow: MoneyFlow) = write { putFlow(flow) }
+
+    /** A stale editor must not overwrite a later edit or resurrect a deleted bill. */
+    suspend fun saveBill(flow: MoneyFlow, before: MoneyFlow?) = write {
+        ensure(dao.flow(flow.id) == before) { "这笔账已经变更，请重新打开并核对后保存" }
+        putFlow(flow)
+    }
+
+    private suspend fun putFlow(flow: MoneyFlow) {
         val from = flow.fromAccountId?.let { dao.account(it) }
         val to = flow.toAccountId?.let { dao.account(it) }
         Rules.checkFlow(flow, from, to)

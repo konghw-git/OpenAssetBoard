@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -19,6 +22,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -30,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,9 +51,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.sync.RemoteMeta
@@ -181,7 +190,7 @@ fun AccountScreen(onBack: () -> Unit) {
                     ListRow(
                         title = "云端历史版本",
                         subtitle = "找回最近上传的旧版本；恢复后会同步到所有设备",
-                        leading = { IconTile(Icons.Outlined.Lock, cs.primary) },
+                        leading = { IconTile(Icons.Outlined.History, cs.primary) },
                         onClick = {
                             historyOpen = true
                             screenScope.launch { account.loadRevisions() }
@@ -207,21 +216,31 @@ fun AccountScreen(onBack: () -> Unit) {
                 SectionCard {
                     SectionHeader("登录")
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        var showPassword by remember { mutableStateOf(false) }
                         OutlinedTextField(
                             value = server,
                             onValueChange = { server = it },
                             label = { Text("服务器地址") },
                             placeholder = { Text("https://…") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
                             colors = glassFieldColors(),
+                        )
+                        // Keep the probe result with the address it describes.
+                        val shownCheck = if (state.check.server == server.trim().trimEnd('/')) state.check else ServerCheck()
+                        ServerCheckStatus(
+                            check = shownCheck,
+                            onCheck = { screenScope.launch { account.checkServer(server, force = true) } },
+                            enabled = !state.loginBusy && server.isNotBlank(),
                         )
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
                             label = { Text("用户名") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
                             colors = glassFieldColors(),
@@ -231,19 +250,20 @@ fun AccountScreen(onBack: () -> Unit) {
                             onValueChange = { password = it },
                             label = { Text("密码") },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        if (showPassword) "隐藏密码" else "显示密码",
+                                    )
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { submit() }),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
                             colors = glassFieldColors(),
-                        )
-                        // A result for the address that was typed before is not shown for a new one.
-                        val shownCheck = if (state.check.server == server.trim().trimEnd('/')) state.check else ServerCheck()
-                        ServerCheckStatus(
-                            check = shownCheck,
-                            onCheck = { screenScope.launch { account.checkServer(server, force = true) } },
-                            enabled = !state.loginBusy,
                         )
                         Spacer(Modifier.height(2.dp))
                         Button(
@@ -346,21 +366,21 @@ fun AccountScreen(onBack: () -> Unit) {
             onDismissRequest = { intervalOpen = false },
             title = { Text("自动同步") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("开启自动同步后，编辑完成、回到应用或网络恢复时会尝试同步，也会定时检查。仅手动模式下，这些操作只保存在本机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Column(Modifier.verticalScrollWithIndicator(rememberScrollState()).selectableGroup()) {
+                    Text("编辑完成、回到应用或网络恢复时会自动尝试同步。选择间隔可定时检查，选择仅手动则由你发起同步。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
                     for (minutes in listOf(0, 5, 15, 30, 60)) {
-                        TextButton(
-                            onClick = {
+                        val selected = minutes == interval
+                        Row(
+                            Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton) {
                                 container.settings.setSyncInterval(minutes)
                                 account.scheduleBackground()
                                 intervalOpen = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                            }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                intervalText(minutes) + if (minutes == interval) " ✓" else "",
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            RadioButton(selected, onClick = null)
+                            Text(intervalText(minutes), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }

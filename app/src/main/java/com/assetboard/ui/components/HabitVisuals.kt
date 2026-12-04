@@ -64,10 +64,3 @@ val Habit.iconVector: ImageVector
 
 val Habit.tint: Color
     get() = Color(color)
-
-/** The battery's charge color by how many of [total] are done: amber, then lime from three in five, then full green. */
-fun habitCharge(done: Int, total: Int): Color = when {
-    total > 0 && done >= total -> Color(0xFF22B163)
-    done * 5 >= total * 3 && done > 0 -> Color(0xFF7DBE3C)
-    else -> Color(0xFFF0A23B)
-}

@@ -98,8 +98,8 @@ fun TopicTag(name: String, color: Color, modifier: Modifier = Modifier) {
 val NoteCardShape = RoundedCornerShape(20.dp)
 
 /**
- * One note in a list, a glass card of its own: the title with its topic and when it last changed
- * at the end of the line, and the lines after it. [lifted] while being dragged; [selected] tints
+ * The note title and excerpt get the full measure. Topic and edit time share a quieter footer.
+ * [lifted] while being dragged; [selected] tints
  * it and rings it in the accent.
  */
 @Composable
@@ -127,36 +127,25 @@ fun NoteCard(
             .fillMaxWidth()
             .pressScale(source, 0.98f)
             .graphicsLayer { scaleX = 1f + 0.03f * lift; scaleY = scaleX }
-            .glass(NoteCardShape, glass, tint, elevation = 4.dp + 24.dp * lift)
+            .glass(NoteCardShape, glass, tint, elevation = 24.dp * lift)
             .border(1.5.dp, ring, NoteCardShape)
             .clip(NoteCardShape)
             .combinedClickable(interactionSource = source, indication = ripple(), onClick = onClick, onLongClick = onLongClick)
-            .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = AppTheme.spacing.lg, vertical = AppTheme.spacing.md),
+        verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs),
     ) {
-        // The title with its topic and time at the end of the line, as on the home screen widget:
-        // a note is two lines of reading, not a block with a footer.
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, letterSpacing = 0.1.sp),
-                color = if (title == NoteText.UNTITLED) cs.outline else cs.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (title == NoteText.UNTITLED) cs.onSurfaceVariant else cs.onSurface,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (note.pinned) {
                 Spacer(Modifier.width(6.dp))
                 Icon(Icons.Filled.PushPin, "已置顶", tint = cs.secondary, modifier = Modifier.size(14.dp))
             }
-            if (showTopic && topic != null) {
-                val color = topicColor(topics, topic.id)
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.size(6.dp).clip(CircleShape).background(color))
-                Spacer(Modifier.width(4.dp))
-                Text(topic.name, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(whenLabel(note.updatedAt), style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle), color = cs.onSurfaceVariant.copy(alpha = 0.7f))
         }
         if (body.isNotEmpty()) {
             Text(
@@ -164,6 +153,19 @@ fun NoteCard(
                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp, letterSpacing = 0.15.sp),
                 color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = AppTheme.spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showTopic && topic != null) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(topicColor(topics, topic.id)))
+                Text(topic.name, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("·", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            }
+            Text(whenLabel(note.updatedAt), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
         }
     }
 }

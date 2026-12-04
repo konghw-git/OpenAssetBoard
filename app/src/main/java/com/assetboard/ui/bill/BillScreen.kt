@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,6 +78,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.data.FlowKind
@@ -311,24 +316,38 @@ private fun MonthHero(m: Bills.Month) {
     val spent = m.expense
     Column(Modifier.fillMaxWidth().heroSurface(shape, extra).padding(20.dp)) {
         Text("${m.month.monthValue}月支出", style = MaterialTheme.typography.labelLarge, color = extra.onHeroMuted)
-        Text(amount("¥" + Money.format(spent)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = extra.onHero, maxLines = 1)
+        Text(amount("¥" + Money.format(spent)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = extra.onHero, maxLines = 1,
+            autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize))
         Spacer(Modifier.height(14.dp))
-        Row {
-            HeroFigure("收入", m.income, Modifier.weight(1f))
-            HeroFigure("结余", m.balance, Modifier.weight(1f), signed = true)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
             val days = if (m.month == java.time.YearMonth.now(AppClock.clock)) AppClock.today().dayOfMonth else m.month.lengthOfMonth()
-            HeroFigure("日均支出", m.expense / days, Modifier.weight(1f))
+            val daily = m.expense / days
+            val figures = listOf("收入" to amount(Money.format(m.income)), "结余" to amount(Money.format(m.balance, signed = m.balance != 0L)), "日均支出" to amount(Money.format(daily)))
+            val style = MaterialTheme.typography.titleMedium.merge(NumberStyle)
+            val gap = AppTheme.spacing.sm
+            val cellWidth = (maxWidth - gap * 2) / 3
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val inline = with(LocalDensity.current) { figures.all { (_, value) -> measurer.measure(value, style).size.width <= cellWidth.roundToPx() } }
+            if (inline) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    figures.forEach { (label, value) ->
+                        Column(Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+                            Text(value, style = style, color = extra.onHero)
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
+                    figures.forEach { (label, value) ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+                            Text(value, style = style, color = extra.onHero)
+                        }
+                    }
+                }
+            }
         }
-    }
-}
-
-@Composable
-private fun HeroFigure(label: String, cents: Long, modifier: Modifier, signed: Boolean = false) {
-    val extra = AppTheme.extra
-    val shown = animatedCents(cents)
-    Column(modifier) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
-        Text(amount(Money.format(shown, signed = signed && cents != 0L)), style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = extra.onHero, maxLines = 1)
     }
 }
 
@@ -336,7 +355,9 @@ private fun HeroFigure(label: String, cents: Long, modifier: Modifier, signed: B
 @Composable
 private fun SharesCard(m: Bills.Month, income: Boolean, only: String?, onKind: (Boolean) -> Unit, onOnly: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val shares = if (income) m.incomeShares else m.expenseShares
+    val hidden = LocalHideAmounts.current
+    val ranked = if (income) m.incomeShares else m.expenseShares
+    val shares = remember(ranked, hidden) { if (hidden) ranked.sortedBy { it.category.key } else ranked }
     val total = if (income) m.income else m.expense
     SectionCard(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -355,21 +376,24 @@ private fun SharesCard(m: Bills.Month, income: Boolean, only: String?, onKind: (
             // Keyed on the bar as well: switching 支出 / 收入 makes a new one, and an effect keyed
             // only on a share that happens to match the old one would never grow it.
             LaunchedEffect(share, grown) { grown.animateTo(share, spring(dampingRatio = 0.8f, stiffness = 120f)) }
-            val dim = only != null && only != s.category.key
+            val active = only == s.category.key
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOnly(s.category.key) }.padding(vertical = 6.dp).appear(i, enabled = i < 8),
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                    .background(if (active) cs.primaryContainer else Color.Transparent)
+                    .clickable { onOnly(s.category.key) }.semantics { selected = active }
+                    .heightIn(min = 48.dp).padding(horizontal = AppTheme.spacing.sm, vertical = AppTheme.spacing.sm).appear(i, enabled = i < 8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.graphicsLayer { alpha = if (dim) 0.4f else 1f }) { CategoryDot(s.category, 30.dp) }
+                CategoryDot(s.category, 30.dp)
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f).graphicsLayer { alpha = if (dim) 0.4f else 1f }) {
+                Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.category.label, style = MaterialTheme.typography.bodyMedium)
-                        Text("  ${s.count} 笔 · ${Money.percent(s.total, total)}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text(s.category.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         Text(amount(Money.format(s.total)), style = MaterialTheme.typography.bodyMedium.merge(NumberStyle), fontWeight = FontWeight.Medium)
                     }
-                    Spacer(Modifier.height(5.dp))
-                    Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+                    Text(if (hidden) "${s.count} 笔" else "${s.count} 笔 · ${Money.percent(s.total, total)}",
+                        style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    if (!hidden) Canvas(Modifier.fillMaxWidth().padding(top = AppTheme.spacing.xs).height(3.dp)) {
                         val r = CornerRadius(size.height / 2)
                         drawRoundRect(color.copy(alpha = 0.14f), cornerRadius = r)
                         drawRoundRect(color, size = Size(size.width * grown.value.coerceIn(0.015f, 1f), size.height), cornerRadius = r)
@@ -474,35 +498,35 @@ fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (M
             }
             Spacer(Modifier.width(8.dp))
             Text("记账", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(cs.primary.copy(alpha = 0.10f)).clickable(onClick = onRecord).padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            TextButton(onClick = onRecord) {
                 Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(2.dp))
                 Text("记一笔", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
-                Text("本月支出", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                val spent = m.expense
-                Text(amount(Money.format(spent)), style = MaterialTheme.typography.titleLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(
-                    if (recent.isEmpty() && m.isEmpty) "收入 ${amount(Money.format(m.income))} · 下拉快记"
-                    else "收入 ${amount(Money.format(m.income))} · 今天 ${amount(Money.format(week.last()))}",
-                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1,
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val showWeek = !LocalHideAmounts.current && maxWidth / LocalDensity.current.fontScale >= 300.dp
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
+                Column(Modifier.weight(1f)) {
+                    Text("本月支出", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    val spent = m.expense
+                    Text(amount(Money.format(spent)), style = MaterialTheme.typography.titleLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(
+                        if (recent.isEmpty() && m.isEmpty) "收入 ${amount(Money.format(m.income))} · 下拉快记"
+                        else "收入 ${amount(Money.format(m.income))} · 今天 ${amount(Money.format(week.last()))}",
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant,
+                    )
+                }
+                if (showWeek) WeekBars(week, accent, Modifier.width(76.dp).height(32.dp))
             }
-            WeekBars(week, accent, Modifier.width(104.dp).height(36.dp))
         }
         AnimatedVisibility(recent.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column(Modifier.padding(top = 8.dp)) {
                 recent.forEach { f ->
                     val c = Bills.category(f)
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onEdit(f) }.padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { onEdit(f) }.heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CategoryDot(c, 24.dp)

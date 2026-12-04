@@ -169,7 +169,7 @@ fun NoteEditor(
                 lineHeight = 30.sp,
                 focusRequester = focus,
                 onFocus = onFocus,
-                hint = { style -> EmptyHint(style, cs.outline) },
+                hint = { style -> EmptyHint(style, cs.onSurfaceVariant) },
                 footer = { EditorFooter(doc, status, session.dirty, savedAt, value.text.isNotEmpty(), cs) },
             )
         }
@@ -180,13 +180,8 @@ fun NoteEditor(
 private fun EmptyHint(style: androidx.compose.ui.text.TextStyle, hint: Color) {
     Column {
         Text("标题", style = style.copy(color = hint, fontSize = 24.sp, fontWeight = FontWeight.SemiBold))
-        Text("第一行是标题，接着写下你的想法。", style = style.copy(color = hint))
         Spacer(Modifier.height(6.dp))
-        Text(
-            "# 标题 · - [ ] 待办 · --- 分割线 · **加粗**",
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-            color = hint.copy(alpha = 0.75f),
-        )
+        Text("第一行是标题，换行写正文。", style = style.copy(color = hint))
     }
 }
 
@@ -303,11 +298,12 @@ private fun TooltippedButton(
     // hide the new tip early.
     var tipJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     Box(
-        Modifier.size(size).clip(CircleShape)
+        Modifier.width(size).height(48.dp).clip(MaterialTheme.shapes.small)
             .background(if (active) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
             .focusProperties { canFocus = false }
             .combinedClickable(
                 interactionSource = source, indication = ripple(bounded = true), enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -399,7 +395,7 @@ fun NoteOutlinePill(onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     Row(
-        Modifier.height(42.dp)
+        Modifier.height(48.dp)
             .glass(RoundedCornerShape(50), glass, elevation = 8.dp)
             .clip(RoundedCornerShape(50))
             .focusProperties { canFocus = false }

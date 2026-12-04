@@ -193,7 +193,7 @@ internal fun rememberChecklistDragState(
     val haptic = LocalHapticFeedback.current
     val edge = with(LocalDensity.current) { 64.dp.toPx() }
     val state = remember { ChecklistDragState(scope, haptic, edge) }
-    state.items = items.associateBy { it.id }
+    state.items = remember(items) { items.associateBy { it.id } }
     state.allowed = allowed
     state.scroll = scroll
     state.onStart = onStart

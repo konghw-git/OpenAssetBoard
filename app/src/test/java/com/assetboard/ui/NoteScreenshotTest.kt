@@ -284,6 +284,9 @@ class NoteScreenshotTest {
         compose.onNode(hasSetTextAction()).performTextInput("纪律")
         compose.waitUntil(8_000) { compose.onAllNodes(hasText("篇笔记", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         capture("55-note-search")
+        compose.onNodeWithText("定投纪律").performClick()
+        compose.onNodeWithContentDescription("返回搜索结果").assertExists()
+        capture("55b-note-search-hit")
     }
 
     @Test fun swipeActions() {
@@ -321,9 +324,9 @@ class NoteScreenshotTest {
     @Test fun extract() {
         show(demo())
         compose.onNodeWithText("日记").performClick()
-        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("提炼到笔记")).fetchSemanticsNodes().isNotEmpty() }
-        // Capture the open sheet without a touch ripple lingering on the toolbar behind it.
-        compose.onNodeWithContentDescription("提炼到笔记").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("更多日记操作")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("更多日记操作").performClick()
+        compose.onNodeWithText("提炼到笔记").performSemanticsAction(SemanticsActions.OnClick)
         waitFor("提炼到笔记")
         // The second match is the sheet's paragraph; the first is the diary's own text.
         compose.onAllNodes(hasText("复盘这周的定投", substring = true))[1].performClick()

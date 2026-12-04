@@ -2,6 +2,18 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:enabled="true"
+        android:icon="@drawable/ic_shortcut_bill"
+        android:shortcutId="bill"
+        android:shortcutShortLabel="@string/shortcut_bill">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.assetboard.MainActivity"
+            android:targetPackage="com.assetboard.debug">
+            <extra android:name="open" android:value="bill" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
         android:icon="@drawable/ic_shortcut_stocktake"
         android:shortcutId="stocktake"
         android:shortcutLongLabel="@string/shortcut_stocktake_long"

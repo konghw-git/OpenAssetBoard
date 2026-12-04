@@ -5,8 +5,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
@@ -16,6 +16,7 @@ import com.assetboard.ui.components.dissolvable
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Dp
 import com.assetboard.ui.components.PullToCreateBox
+import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.rememberPullToCreate
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -31,7 +32,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MonitorWeight
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,7 +75,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -108,7 +108,6 @@ import com.assetboard.ui.components.SwapText
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.heroSurface
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.SharingStarted
@@ -361,7 +360,10 @@ private fun HealthHero(s: HealthState, r: Reading, onRecord: () -> Unit) {
                         color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                HeroRecordButton(onRecord)
+                PrimaryActionButton(
+                    Icons.Outlined.MonitorWeight, "称重", onRecord,
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.onHero, contentColor = extra.heroStart),
+                )
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.Bottom) {
@@ -396,36 +398,18 @@ private fun HealthHero(s: HealthState, r: Reading, onRecord: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(18.dp))
-            Row {
-                HeroFigure("体脂率", m.bodyFatBp?.let { Health.percent(it) + "%" } ?: "—", r.fatGrade?.label, Modifier.weight(1f))
-                if (s.profile != null) {
-                    HeroFigure("BMI", r.bmi?.let(Health::bmiText) ?: "—", r.bmiGrade?.label, Modifier.weight(1f))
-                    val target = Health.targetWeightG(s.profile.heightMm, s.profile.targetWeightG)
-                    HeroFigure("距目标", Health.kgDelta(m.weightG - target, signed = true) + " kg", null, Modifier.weight(1f))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 300.dp * LocalDensity.current.fontScale) 3 else 2
+                FlowRow(maxItemsInEachRow = columns, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeroFigure("体脂率", m.bodyFatBp?.let { Health.percent(it) + "%" } ?: "—", r.fatGrade?.label, Modifier.weight(1f))
+                    if (s.profile != null) {
+                        HeroFigure("BMI", r.bmi?.let(Health::bmiText) ?: "—", r.bmiGrade?.label, Modifier.weight(1f))
+                        val target = Health.targetWeightG(s.profile.heightMm, s.profile.targetWeightG)
+                        HeroFigure("距目标", Health.kgDelta(m.weightG - target, signed = true) + " kg", null, Modifier.weight(1f))
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HeroRecordButton(onClick: () -> Unit) {
-    val extra = AppTheme.extra
-    val source = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .pressScale(source, 0.92f)
-            .shadow(6.dp, RoundedCornerShape(50), ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(50))
-            .background(extra.onHero)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(38.dp)
-            .padding(start = 10.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Outlined.MonitorWeight, null, tint = extra.heroStart, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("称重", color = extra.heroStart, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -434,18 +418,8 @@ internal fun HeroFigure(label: String, value: String, grade: String?, modifier: 
     val extra = AppTheme.extra
     Column(modifier) {
         Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(value, color = extra.onHero, style = MaterialTheme.typography.titleMedium.merge(NumberStyle), maxLines = 1)
-            if (grade != null) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    grade,
-                    color = extra.onHero,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(extra.onHero.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp),
-                )
-            }
-        }
+        Text(value, color = extra.onHero, style = MaterialTheme.typography.titleMedium.merge(NumberStyle))
+        if (grade != null) Text(grade, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -518,7 +492,7 @@ private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) 
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(cs.primary, dashed = false, "每次记录")
             androidx.compose.animation.AnimatedVisibility(chart.series.size > 1, enter = fadeIn(tween(260)), exit = fadeOut(tween(160))) {
                 Legend(cs.tertiary, dashed = true, "7 天平均")
@@ -558,23 +532,35 @@ private fun LegendBand(label: String) {
 }
 
 /**
- * BMI, body fat, fat mass and lean mass for the latest day, side by side in one row; "—" where
- * that day lacks the input.
+ * Keep the number and its unit together, including at larger font scales.
  */
 @Composable
 private fun FiguresCard(r: Reading, hasProfile: Boolean) {
-    SectionCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
-        Text("身体成分", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val cell = Modifier.weight(1f).fillMaxHeight()
-            FigureCell(
-                "BMI", r.bmi?.let(Health::bmiText) ?: "—", "",
-                r.bmiGrade?.let { it.label to gradeColor(it) }, cell,
-                hint = if (!hasProfile) "需要身高" else null,
-            )
-            FigureCell("体脂率", r.m.bodyFatBp?.let(Health::percent) ?: "—", "%", r.fatGrade?.let { it.label to fatGradeColor(it) }, cell)
-            FigureCell("脂肪量", r.fatMass?.let(Health::kg) ?: "—", "kg", null, cell)
-            FigureCell("去脂体重", r.leanMass?.let(Health::kg) ?: "—", "kg", null, cell)
+    val space = AppTheme.spacing
+    SectionCard(contentPadding = PaddingValues(space.lg)) {
+        Text("身体成分", style = MaterialTheme.typography.titleMedium)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = space.md)) {
+            val minWidth = 112.dp * LocalDensity.current.fontScale
+            val columns = when {
+                maxWidth >= minWidth * 4 + space.md * 3 -> 4
+                maxWidth >= minWidth * 2 + space.md -> 2
+                else -> 1
+            }
+            FlowRow(
+                maxItemsInEachRow = columns,
+                horizontalArrangement = Arrangement.spacedBy(space.md),
+                verticalArrangement = Arrangement.spacedBy(space.md),
+            ) {
+                val cell = Modifier.weight(1f).fillMaxRowHeight()
+                FigureCell(
+                    "BMI", r.bmi?.let(Health::bmiText) ?: "—", "",
+                    r.bmiGrade?.let { it.label to gradeColor(it) }, cell,
+                    hint = if (!hasProfile) "需要身高" else null,
+                )
+                FigureCell("体脂率", r.m.bodyFatBp?.let(Health::percent) ?: "—", "%", r.fatGrade?.let { it.label to fatGradeColor(it) }, cell)
+                FigureCell("脂肪量", r.fatMass?.let(Health::kg) ?: "—", "kg", null, cell)
+                FigureCell("去脂体重", r.leanMass?.let(Health::kg) ?: "—", "kg", null, cell)
+            }
         }
     }
 }
@@ -582,19 +568,19 @@ private fun FiguresCard(r: Reading, hasProfile: Boolean) {
 @Composable
 private fun FigureCell(label: String, value: String, unit: String, grade: Pair<String, Color>?, modifier: Modifier, hint: String? = null) {
     val cs = MaterialTheme.colorScheme
-    Column(modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 8.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(modifier.clip(MaterialTheme.shapes.medium).background(cs.surfaceContainerLow).padding(AppTheme.spacing.md)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
-            Text(value, style = MaterialTheme.typography.titleMedium.merge(NumberStyle), maxLines = 1)
-            if (value != "—" && unit.isNotEmpty()) Text(unit, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp))
+            Text(value, style = MaterialTheme.typography.titleLarge.merge(NumberStyle), modifier = Modifier.alignByBaseline())
+            if (value != "—" && unit.isNotEmpty()) Text(unit, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline().padding(start = 3.dp))
         }
         grade?.let { (text, color) ->
             Text(
-                text, color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                modifier = Modifier.padding(top = 3.dp).clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.12f)).padding(horizontal = 6.dp),
+                text, color = color, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(top = AppTheme.spacing.xs),
             )
         }
-        hint?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = cs.outline, maxLines = 1, modifier = Modifier.padding(top = 3.dp)) }
+        hint?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = AppTheme.spacing.xs)) }
     }
 }
 

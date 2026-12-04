@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -119,14 +121,23 @@ class TodoNestTest {
     }
 
     /** Held at an edge, [text] rides the scroll until the list ends, then is let go. */
-    private fun holdAtEdge(text: String, bottom: Boolean, frames: Int = 400) {
+    private fun holdAtEdge(text: String, bottom: Boolean) {
         val start = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center
         val bounds = compose.onRoot().fetchSemanticsNode().boundsInRoot
         compose.mainClock.autoAdvance = false
         compose.onRoot().performTouchInput { down(start) }
         compose.mainClock.advanceTimeBy(900)
         compose.onRoot().performTouchInput { moveTo(Offset(start.x, if (bottom) bounds.bottom - 30f else bounds.top + 30f)) }
-        repeat(frames) { compose.mainClock.advanceTimeBy(16); Thread.sleep(2) }
+        val list = compose.onNode(hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        var frames = 0
+        while (frames < if (bottom) 1200 else 400) {
+            repeat(16) { compose.mainClock.advanceTimeByFrame(); Thread.sleep(2) }
+            frames += 16
+            if (bottom) {
+                val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+                if (range.value() >= range.maxValue()) break
+            }
+        }
         compose.onRoot().performTouchInput { up() }
         compose.mainClock.advanceTimeBy(500)
         compose.mainClock.autoAdvance = true

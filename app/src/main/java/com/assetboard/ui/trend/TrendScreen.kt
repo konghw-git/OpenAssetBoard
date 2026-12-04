@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.rounded.Checklist
@@ -118,6 +122,23 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
             item {
                 ChartCard(Modifier.appear(1), "净资产走势", if (period.points.size > 1) "虚线标记期初净资产" else null) {
                     NetWorthChart(period.points, selected, { selected = it }, Modifier.fillMaxWidth().height(230.dp))
+                    if (period.points.size > 1) {
+                        val index = selected ?: period.points.lastIndex
+                        val point = period.points[index]
+                        val spacing = AppTheme.spacing
+                        Row(Modifier.fillMaxWidth().padding(top = spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(Dates.date(point.snapshot.at), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                                MoneyText(point.netWorth, style = MaterialTheme.typography.titleSmall)
+                            }
+                            IconButton(enabled = index > 0, onClick = { selected = index - 1 }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一次盘点")
+                            }
+                            IconButton(enabled = index < period.points.lastIndex, onClick = { selected = index + 1 }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一次盘点")
+                            }
+                        }
+                    }
                 }
             }
             item { Box(Modifier.appear(2)) { BalanceCard(period, selected) { selected = it } } }
@@ -132,17 +153,7 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
 @Composable
 private fun StocktakeAction(onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val source = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .padding(end = 12.dp)
-            .pressScale(source, 0.92f)
-            .clip(RoundedCornerShape(50))
-            .background(cs.primary.copy(alpha = 0.12f))
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    TextButton(onClick = onClick, modifier = Modifier.padding(end = AppTheme.spacing.sm)) {
         Icon(Icons.Rounded.Checklist, null, tint = cs.primary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text("盘点", style = MaterialTheme.typography.labelLarge, color = cs.primary)
@@ -180,7 +191,8 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
             )
         } else {
             val c = p.change
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs), itemVerticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.clip(RoundedCornerShape(50)).background(extra.aurora.pane).border(1.dp, extra.aurora.paneRim, RoundedCornerShape(50))
                         .padding(start = 6.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
@@ -191,7 +203,6 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
                     val ratio = p.changeRatio?.let { " (" + amount((if (it >= 0) "+" else "") + String.format(java.util.Locale.US, "%.2f", it * 100) + "%") + ")" }.orEmpty()
                     Text(amount(Money.format(c, signed = true)) + ratio, color = extra.signed(c), style = MaterialTheme.typography.labelLarge.merge(NumberStyle))
                 }
-                Spacer(Modifier.width(8.dp))
                 Text("较 ${Dates.date(p.start.snapshot.at)}", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.height(18.dp))
@@ -236,7 +247,6 @@ private fun ChartCard(modifier: Modifier, title: String, hint: String?, content:
         if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(10.dp))
         content()
-        Text("点按或左右滑动查看每次盘点", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
     }
 }
 

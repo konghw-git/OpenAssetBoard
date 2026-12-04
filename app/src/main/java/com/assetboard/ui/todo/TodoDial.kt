@@ -17,7 +17,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -105,7 +104,6 @@ import com.assetboard.data.TodoData
 import com.assetboard.domain.Habit
 import com.assetboard.domain.todo.TodoView
 import com.assetboard.domain.todo.TodoViews
-import com.assetboard.ui.components.habitCharge
 import com.assetboard.ui.components.iconVector
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.tint
@@ -238,8 +236,10 @@ private fun sectorPath(c: Offset, r: Float, rr: Float, start: Float, sweep: Floa
 private fun SegmentLabel(v: TodoView, d: TodoData?, today: LocalDate, fill: Float, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val style = viewStyles.getValue(v)
-    val n = d?.let { TodoViews.count(v, it.todos, today) } ?: 0
-    val overdue = v == TodoView.TODAY && d != null && d.todos.any { TodoViews.isOpen(it) && TodoViews.isOverdue(it, today) }
+    val n = remember(v, d, today) { d?.let { TodoViews.count(v, it.todos, today) } ?: 0 }
+    val overdue = remember(v, d, today) {
+        v == TodoView.TODAY && d != null && d.todos.any { TodoViews.isOpen(it) && TodoViews.isOverdue(it, today) }
+    }
     val fg = lerp(cs.onSurface, Color.White, fill)
     // Line boxes trimmed to the glyphs, so the two lines sit together in the middle of the band
     // instead of the icon riding its outer edge and the name its inner one.
@@ -327,8 +327,7 @@ internal fun DialHub(done: Int, total: Int, open: Boolean, modifier: Modifier, o
 /**
  * The daily habits as the cells of an upright battery. Each tap charges a cell; holding one floats
  * its rubric beside the battery until the finger lifts. A rest day taken before rest days were
- * retired ([skipped]) still takes its cell out of the count. The charge color climbs from amber to
- * green as more are done, and a full battery lights its cap. The 每日 pill in the corner opens
+ * retired ([skipped]) still takes its cell out of the count. A full battery lights its cap. The 每日 pill in the corner opens
  * [onCustomize]. Fewer habits keep their cells at a comfortable height instead of stretching them
  * over the whole body.
  */
@@ -345,8 +344,8 @@ internal fun HabitBattery(
     val level = habits.count { it.key in checked }
     val total = habits.count { it.key !in skipped || it.key in checked }
     val full = total > 0 && level == total
-    val charge by animateColorAsState(habitCharge(level, total), tween(360), label = "charge")
-    val edge = if (full) charge.copy(alpha = 0.85f) else cs.outlineVariant
+    val charge = cs.primary
+    val edge = if (full) charge else cs.outlineVariant
     val body = RoundedCornerShape(18.dp)
     Column(modifier) {
         // The count and the name sit above the cap's height, clear of the body and its shadow.
@@ -368,9 +367,9 @@ internal fun HabitBattery(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .then(if (full) Modifier.shadow(10.dp, body, ambientColor = charge, spotColor = charge).background(cs.surfaceContainer, body) else Modifier.glass(body, glass, elevation = 8.dp))
+                .background(cs.surfaceContainer, body)
                 .clip(body)
-                .border(2.dp, edge, body)
+                .border(1.dp, edge, body)
                 .padding(5.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
@@ -378,7 +377,7 @@ internal fun HabitBattery(
                 key(h.key) {
                     val on = h.key in checked
                     HabitCell(
-                        h, on, rest = !on && h.key in skipped, charge, Modifier.weight(1f, fill = false).fillMaxWidth().height(MaxCell),
+                        h, on, rest = !on && h.key in skipped, Modifier.weight(1f, fill = false).fillMaxWidth().height(MaxCell),
                     ) { onToggle(h) }
                 }
             }
@@ -415,22 +414,13 @@ private fun CustomizePill(text: String, color: Color, onClick: () -> Unit) {
  * it; held, its rubric floats beside it ([RubricPeek]) until the finger lifts or slides away.
  */
 @Composable
-private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, modifier: Modifier, onClick: () -> Unit) {
+private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     var peek by remember { mutableStateOf(false) }
     val tap by rememberUpdatedState(onClick)
-    // The cell fills left to right when charged, with a single light sweep on check-in.
+    // The fill moves within the cell so neighbouring labels keep their reading contrast.
     val level by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 420 else 220, easing = FastOutSlowInEasing), label = "cell")
-    val shimmer = remember { Animatable(1.5f) }
-    var wasOn by remember { mutableStateOf(on) }
-    LaunchedEffect(on) {
-        if (on && !wasOn) {
-            shimmer.snapTo(-0.35f)
-            shimmer.animateTo(1.35f, tween(680, easing = FastOutSlowInEasing))
-        }
-        wasOn = on
-    }
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(12.dp)
     val empty = cs.surfaceContainerHighest.copy(alpha = 0.6f)
@@ -452,11 +442,7 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, modif
                 }
                 if (level > 0f) {
                     val w = size.width * level
-                    drawRect(Brush.horizontalGradient(listOf(charge.copy(alpha = 0.85f), charge), endX = w), size = Size(w, size.height))
-                    if (shimmer.value > -0.3f && shimmer.value < 1.3f) {
-                        val x = size.width * shimmer.value
-                        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.26f), Color.Transparent), startX = x - size.width * 0.20f, endX = x + size.width * 0.20f))
-                    }
+                    drawRect(cs.primaryContainer, size = Size(w, size.height))
                 }
             }
             .pointerInput(h.key) {
@@ -491,8 +477,8 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, modif
             .padding(start = 8.dp, end = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val fg = lerp(if (rest) cs.outline else cs.onSurface, Color.White, level)
-        Icon(h.iconVector, null, tint = lerp(if (rest) cs.outline else h.tint, Color.White, level), modifier = Modifier.size(15.dp))
+        val fg = lerp(if (rest) cs.onSurfaceVariant else cs.onSurface, cs.onPrimaryContainer, level)
+        Icon(h.iconVector, null, tint = lerp(if (rest) cs.onSurfaceVariant else h.tint, cs.onPrimaryContainer, level), modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))
         // Lines as tall as the text, so the name sits in the middle of the cell however short the
         // cell is: with the body's line height and font padding, a short cell (the unfolded
@@ -505,12 +491,12 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, charge: Color, modif
         }
         Box(
             Modifier.size(17.dp).clip(CircleShape)
-                .background(if (on) Color.White else Color.Transparent)
-                .border(1.5.dp, if (on) Color.White else cs.outline, CircleShape),
+                .background(if (on) cs.primary else Color.Transparent)
+                .border(1.5.dp, if (on) cs.primary else cs.outline, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             androidx.compose.animation.AnimatedVisibility(on, enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(), exit = scaleOut() + fadeOut()) {
-                Icon(Icons.Rounded.Check, null, tint = charge, modifier = Modifier.size(13.dp))
+                Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(13.dp))
             }
         }
     }

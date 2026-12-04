@@ -67,7 +67,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Write into the phone calendar**: a todo with a plan day gets 写入系统日历 in its detail page, and 今天's header has a calendar button that writes every todo planned for the day at once. The first use asks for the calendar permission and which writable calendar to use; a timed todo becomes a 30-minute block and the rest all-day entries. Writing again updates the same event instead of duplicating it, and the event can be removed from the detail page.
 - **Tidy a selection**: reschedule, move or delete it, make it the checklist of a new todo (named in place, undoable), or add it to an existing todo's checklist; a todo with a checklist can be dissolved back into separate todos.
 - **A radial dial**: the home screen puts views on a wheel with live counts, one tap to switch; today's daily habits sit beside it.
-- **Daily habits**: supplements, workout, diet, water and early sleep to start with; tap 每日 to rename, restyle, write a rubric (one condition a line), reorder, add (up to seven) or remove them. Tap to tick on the todo page, hold to float the rubric until you let go; shown read-only in the diary's day card, each day with the habits it had.
+- **Daily habits**: the defaults cover supplements, exercise, diet, water and sleep. Tap 每日 to rename, restyle, set criteria, reorder, add (up to seven) or remove habits. Tap a habit on the todo page to check it off, or hold to see its criteria. In the compact todo layout, tap 打卡. In today's diary, expand 每日指标 and tap 去打卡. Both open today's checklist. Past diary entries show the habits and check-ins for that date.
 - **Reminders that fire**: normal notifications, a strong reminder (full screen, ring, vibrate — still on time in deep doze), per-occurrence reminders for repeating todos, catch-up after reboot, and recovery after the permission is revoked. Choose an on-time reminder or 5, 15 or 30 minutes, 1 or 2 hours, or a day early in the todo details.
 - **Quick capture**: tap `+` on the widget, type, save — target under 5 seconds.
 - **Swipe actions**: swipe left to delete (the card breaks into dust; a small capsule at the bottom offers undo), right for complete, reschedule and the important flag; checklist items swipe away on their own. A swipe on a row works the row; the tabs turn from anywhere off the rows, or by sliding along the bottom bar. Pull the list down for a new todo, the assets page for a new bill.
@@ -123,7 +123,7 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 - **Ink green, mineral neutrals and champagne accents**, with dark mode, system theme, adjustable up/down colours and a two-pane layout on foldables.
 - **A clearer asset overview**: allocation available in the net worth card’s expandable breakdown, account details kept separate, with less repeated information and adaptive layouts for narrow screens, large text and large amounts.
 - **In-app updates**: Settings › 应用更新 downloads the latest GitHub release, checks its signature and hands it to the system installer, keeping your data; checks once a day by default, can be turned off.
-- **Launcher shortcuts** straight to stocktake, quick capture and the diary.
+- **Launcher shortcuts** open a new bill, stocktake, quick todo or today's diary.
 
 <details>
 <summary>More screenshots</summary>

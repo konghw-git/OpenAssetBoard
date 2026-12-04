@@ -155,8 +155,10 @@ interface NoteDao {
     )
     fun observeFromWeek(from: String, to: String): Flow<List<Note>>
 
-    @Query("SELECT * FROM notes WHERE deleted_at IS NULL AND body LIKE '%' || :q || '%' ESCAPE '\\' ORDER BY pinned DESC, updated_at DESC LIMIT 200")
-    suspend fun search(q: String): List<Note>
+    @Query("""SELECT * FROM notes WHERE deleted_at IS NULL AND body LIKE '%' || :q || '%' ESCAPE '\'
+        AND (:fromAt IS NULL OR updated_at >= :fromAt) AND (:untilAt IS NULL OR updated_at < :untilAt)
+        ORDER BY pinned DESC, updated_at DESC, id LIMIT :limit""")
+    fun search(q: String, fromAt: Long?, untilAt: Long?, limit: Int): Flow<List<Note>>
 
     @Query("SELECT COUNT(*) FROM notes WHERE topic_id = :topicId AND deleted_at IS NULL") suspend fun liveCountIn(topicId: String): Int
     @Query("SELECT id FROM notes WHERE topic_id = :topicId") suspend fun noteIdsInTopic(topicId: String): List<String>

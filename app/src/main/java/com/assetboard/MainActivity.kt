@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestOf(intent: Intent?): OpenRequest? = when (intent?.getStringExtra(EXTRA_OPEN)) {
         OPEN_STOCKTAKE -> OpenRequest.Stocktake
+        OPEN_BILL -> OpenRequest.Bill
         OPEN_TODO -> intent.getStringExtra(EXTRA_ID)?.let { OpenRequest.Todo(it) }
         OPEN_TODO_TODAY -> OpenRequest.TodoToday
         OPEN_DIARY -> OpenRequest.Diary
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN = "open"
         const val EXTRA_ID = "id"
         const val OPEN_STOCKTAKE = "stocktake"
+        const val OPEN_BILL = "bill"
         const val OPEN_TODO = "todo"
         const val OPEN_TODO_TODAY = "todo_today"
         const val OPEN_DIARY = "diary"

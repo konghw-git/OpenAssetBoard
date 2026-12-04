@@ -49,8 +49,13 @@ object NoteMarkdown {
         val tasks: List<Line>,
     ) {
         val doneTasks: Int = tasks.count { it.checked }
+        /** A diary with only ordinary paragraphs can use the text field's native rendering. */
+        val plainProse: Boolean by lazy {
+            lines.all { it.kind == Kind.PARAGRAPH || it.kind == Kind.BLANK } &&
+                '#' !in text && !hasInlineMarker(text, 0, text.length)
+        }
         /** Visible characters, so Markdown markers do not inflate the count. */
-        val wordCount: Int = lines.sumOf { line -> NoteMarkdown.displayText(line).count { !it.isWhitespace() } }
+        val wordCount: Int by lazy { lines.sumOf { line -> NoteMarkdown.displayText(line).count { !it.isWhitespace() } } }
 
         /** The line [offset] falls in; the empty line after a final newline is a line too. */
         fun lineAt(offset: Int): Line {
@@ -170,7 +175,7 @@ object NoteMarkdown {
         if (line.kind == Kind.CODE || line.kind == Kind.FENCE || line.kind == Kind.DIVIDER || line.kind == Kind.BLANK) return emptyList()
         val from = line.contentStart.coerceIn(0, text.length)
         val to = line.end.coerceIn(from, text.length)
-        if (from >= to) return emptyList()
+        if (!hasInlineMarker(text, from, to)) return emptyList()
         val body = text.substring(from, to)
         val marks = ArrayList<Mark>()
         fun overlaps(start: Int, end: Int): Boolean = marks.any { start < it.contentEnd && end > it.contentStart }
@@ -205,7 +210,7 @@ object NoteMarkdown {
 
     /** Removes inline markers and link targets for a title, an outline or a preview. */
     fun stripInline(text: String): String {
-        if (text.isEmpty()) return text
+        if (!hasInlineMarker(text, 0, text.length)) return text
         val edits = ArrayList<IntRange>()
         fun find(regex: Regex) {
             for (m in regex.findAll(text)) {
@@ -232,6 +237,16 @@ object NoteMarkdown {
         val out = StringBuilder(text)
         for (r in accepted.sortedByDescending { it.first }) out.delete(r.first, r.last + 1)
         return out.toString()
+    }
+
+    /** Most journal lines are prose. Avoid allocating substrings and regex matchers for them. */
+    private fun hasInlineMarker(text: String, from: Int, to: Int): Boolean {
+        for (i in from until to) {
+            when (text[i]) {
+                '*', '_', '~', '`', '[' -> return true
+            }
+        }
+        return false
     }
 
     private fun parseLine(index: Int, start: Int, end: Int, raw: String): Line {

@@ -21,9 +21,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +50,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -106,7 +106,7 @@ import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.heroSurface
 import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.glassBarColors
-import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.rememberSwipeGroup
 import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.theme.AppTheme
@@ -377,22 +377,27 @@ private fun DayHero(
                         color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                HeroAddButton(onRecord)
+                PrimaryActionButton(
+                    Icons.Outlined.Restaurant, "记一笔", onRecord,
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.onHero, contentColor = extra.heroStart),
+                )
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(Energy.kcal(intake), color = extra.onHero, style = MaterialTheme.typography.displaySmall, maxLines = 1)
                 Text("kcal", color = extra.onHero, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 6.dp, bottom = 5.dp))
             }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val deficit = day.deficitCal
                 if (deficit != null && day.entries.isNotEmpty()) {
-                    HeroChip(
+                    Text(
                         (if (deficit >= 0) "比基础代谢少 ${Energy.kcal(deficit)} kcal" else "比基础代谢多 ${Energy.kcal(-deficit)} kcal") +
                             if (isToday) " · 截至现在" else "",
+                        color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
-                if (!isToday) HeroChip("回到今天", outlined = true, onClick = onToday)
+                if (!isToday) TextButton(onClick = onToday, colors = ButtonDefaults.textButtonColors(contentColor = extra.onHero)) { Text("回到今天") }
             }
             Spacer(Modifier.height(18.dp))
             if (burn != null) {
@@ -417,50 +422,11 @@ private fun DayHero(
                     s.records.isEmpty() -> "称一次体重后估算基础代谢" to onWeigh
                     else -> "18 岁以下不估算基础代谢" to null
                 }
-                HeroChip(text, outlined = true, onClick = action)
+                if (action != null) TextButton(onClick = action, colors = ButtonDefaults.textButtonColors(contentColor = extra.onHero)) { Text(text) }
+                else Text(text, color = extra.onHeroMuted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
-}
-
-@Composable
-private fun HeroAddButton(onClick: () -> Unit) {
-    val extra = AppTheme.extra
-    val source = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .pressScale(source, 0.92f)
-            .shadow(6.dp, RoundedCornerShape(50), ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(50))
-            .background(extra.onHero)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(38.dp)
-            .padding(start = 10.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Outlined.Restaurant, null, tint = extra.heroStart, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("记一笔", color = extra.heroStart, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-/** A small pill on the hero: filled for a figure, outlined for something to tap. */
-@Composable
-private fun HeroChip(text: String, outlined: Boolean = false, onClick: (() -> Unit)? = null) {
-    val extra = AppTheme.extra
-    val shape = RoundedCornerShape(50)
-    Text(
-        text,
-        color = extra.onHero,
-        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clip(shape)
-            .then(if (outlined) Modifier.border(1.dp, extra.onHero.copy(alpha = 0.3f), shape) else Modifier.background(extra.onHero.copy(alpha = 0.14f)))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    )
 }
 
 /**
@@ -603,33 +569,27 @@ private fun NutrientsCard(day: Energy.Day) {
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 200, easing = FastOutSlowInEasing)) }
     SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-        Row(Modifier.padding(start = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("营养素", style = MaterialTheme.typography.titleMedium)
-            Text("  % 为供能占比", style = MaterialTheme.typography.labelSmall, color = cs.outline, modifier = Modifier.weight(1f))
-            if (t.sodiumMg > 0) Text("钠 ${Energy.milligrams(t.sodiumMg)} mg", style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant)
-        }
+        Text("营养素", style = MaterialTheme.typography.titleMedium)
+        Text("摄入量与供能占比", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
         Row(Modifier.fillMaxWidth(reveal.value).height(6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             parts.filter { it.first.third > 0 }.forEach { (p, color) ->
                 Box(Modifier.weight(p.third.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color))
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            parts.forEach { (p, color) ->
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHigh).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Dot(color, 6.dp)
-                        Spacer(Modifier.width(5.dp))
-                        Text(p.first, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Text("${(p.third * 100 + energy / 2) / energy}%", style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.outline)
-                    }
-                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
-                        Text(Energy.grams(p.second), style = MaterialTheme.typography.titleMedium.merge(NumberStyle))
-                        Text("g", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp))
-                    }
-                }
+        parts.forEach { (p, color) ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Dot(color, 6.dp)
+                Text(p.first, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(Energy.grams(p.second) + " g", style = MaterialTheme.typography.titleSmall.merge(NumberStyle))
+                Text(
+                    "${(p.third * 100 + energy / 2) / energy}%",
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant,
+                    textAlign = TextAlign.End, modifier = Modifier.width(44.dp * LocalDensity.current.fontScale),
+                )
             }
         }
+        if (t.sodiumMg > 0) Text("钠 ${Energy.milligrams(t.sodiumMg)} mg", style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
         if (t.partial) {
             Text(
                 "有几笔没填全营养素，这里只算填了的",

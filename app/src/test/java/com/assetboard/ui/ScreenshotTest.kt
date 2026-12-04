@@ -29,6 +29,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
@@ -300,6 +302,11 @@ class ScreenshotTest {
         compose.onNode(hasScrollAction()).performTouchInput { up() }
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithContentDescription("再记").assertExists()
+        compose.onNodeWithText("交通").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("2").performClick()
+        compose.onNodeWithContentDescription("8").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onAllNodes(isRoot()).onLast().captureRoboImage("screenshots/01m-bill-entry.png", roborazziOptions = SHOT_OPTIONS)
         assert(added == 0) { "pull opened the new account page $added times" }
     }
 
@@ -369,6 +376,10 @@ class ScreenshotTest {
     @Test fun trend() {
         val c = demoContainer()
         shot("05-trend", c) { TrendScreen(noop, {}, noop) }
+        compose.onNode(hasScrollAction()).performScrollToIndex(2)
+        compose.onNodeWithContentDescription("下一次盘点").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("上一次盘点").performClick()
+        compose.onNodeWithContentDescription("下一次盘点").assertIsEnabled().performClick().assertIsNotEnabled()
     }
 
     /** Mid-switch from 1年 to 3月: the thumb sliding and the line morphing, its ticks never stacked. */
@@ -447,6 +458,9 @@ class ScreenshotTest {
         val c = demoContainer()
         val id = runBlocking { c.repository.loadOnce().accounts.first { it.name == "招商产业债券A" }.id }
         shot("09-flow-buy", c) { FlowEditScreen(id, null, "BUY", noop) }
+        compose.onNodeWithText("流水类型").performClick()
+        compose.onNodeWithText("赎回").performClick()
+        compose.onNodeWithText("记一笔赎回").assertExists()
     }
 
     @Test fun settings() {
@@ -541,7 +555,15 @@ class ScreenshotTest {
             c.health.saveProfile(Sex.MALE, LocalDate.of(2001, 8, 2), 1820, null)
             c.health.save(MeasurementDraft(null, AppClock.today(), 92_100, null, null))
         }
-        shot("01e-overview-one-weigh-in", c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
+        showOverviewHealthTiles(c, "01e-overview-one-weigh-in")
+    }
+
+    private fun showOverviewHealthTiles(c: AppContainer, name: String) {
+        show(c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
+        compose.onNode(hasScrollAction()).performScrollToKey("tiles")
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("BMI ", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.onRoot().captureRoboImage("screenshots/$name.png", roborazziOptions = SHOT_OPTIONS)
     }
 
     /** A week of eating: labels and portions most days, one day not recorded at all. */
@@ -654,7 +676,8 @@ class ScreenshotTest {
 
     @Test fun overviewCashAndHealth() {
         val c = withFood(withHealth(demoContainer()))
-        shot("01a-overview-health", c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
+        showOverviewHealthTiles(c, "01a-overview-health")
+        compose.onNode(hasScrollAction()).performScrollToIndex(0)
         compose.onNodeWithText("资产明细").performClick()
         compose.onNodeWithText("可用现金").performClick()
         compose.mainClock.advanceTimeBy(2_000)

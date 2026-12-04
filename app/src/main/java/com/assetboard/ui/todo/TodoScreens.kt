@@ -5,6 +5,7 @@ import com.assetboard.domain.AppClock
 import androidx.compose.foundation.gestures.scrollBy
 
 import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.HabitCheckInSheet
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.ReorderState
@@ -407,10 +408,14 @@ fun TodoHomeScreen(
     )
     // The lists in the order on screen; a drag rearranges them here and saves the order on release.
     val shownLists = remember(d) { d?.lists?.filter { it.archivedAt == null }.orEmpty() }
+    // Reordering changes positions, not which open todos can receive a checklist item.
+    val checklistTargets = remember(lines) {
+        lines.mapNotNullTo(mutableSetOf()) { (it as? Line.Item)?.row?.todo?.takeIf(TodoViews::isOpen)?.id }
+    }
     val checklistDrag = rememberChecklistDragState(
         d?.checklist.orEmpty(),
         allowed = if (editingId != null || selection.isNotEmpty() || reorder.dragging != null) emptySet()
-            else order.mapNotNull { (it as? Line.Item)?.row?.todo?.takeIf(TodoViews::isOpen)?.id }.toSet(),
+            else checklistTargets,
         scroll = { listState.scrollBy(it) },
         onStart = { swipe.closeAll() },
         onMove = vm::moveChecklist,
@@ -483,11 +488,13 @@ fun TodoHomeScreen(
         openComposer()
     }
     val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
-    val checkedHabits by remember(today) { vm.habitsOn(today) }.collectAsStateWithLifecycle(emptySet())
-    // Rest days are no longer taken, but one taken today before that still shows as one.
-    val restingHabits by remember(today) { vm.habitsSkippedOn(today) }.collectAsStateWithLifecycle(emptySet())
+    val habitDay by remember(today) { vm.habitsOn(today) }.collectAsStateWithLifecycle(null)
     val habits by vm.activeHabits.collectAsStateWithLifecycle(emptyList())
     var customizing by rememberSaveable { mutableStateOf(false) }
+    var checking by rememberSaveable(today) { mutableStateOf(false) }
+    if (checking) habitDay?.let { day ->
+        HabitCheckInSheet(today, day, onToggle = { vm.toggleHabit(it, today) }, onDismiss = { checking = false })
+    }
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
     val dial: @Composable (Modifier) -> Unit = { m ->
         if (compact) {
@@ -498,13 +505,13 @@ fun TodoHomeScreen(
                 }
             }
         } else ViewsAndHabits(
-            d, today, selected, doneToday, todayRows.size, composer, habits, checkedHabits,
+            d, today, selected, doneToday, todayRows.size, composer, habits, habitDay?.checked.orEmpty(),
             onSelect = { selected = it },
             onHub = { if (composer) closeComposer() else openComposer() },
-            onHabit = vm::toggleHabit,
+            onHabit = { vm.toggleHabit(it, today) },
             onCustomize = { customizing = true },
             modifier = m,
-            skipped = restingHabits,
+            skipped = habitDay?.skipped.orEmpty(),
         )
     }
     val composerField: @Composable () -> Unit = {
@@ -577,7 +584,7 @@ fun TodoHomeScreen(
     val cs = MaterialTheme.colorScheme
 
     val title: @Composable () -> Unit = {
-        HomeTitle(today, doneToday, todayRows.size, onSettings, onSearch, compact) {
+        HomeTitle(today, doneToday, todayRows.size, onSettings, onSearch, compact, onCheckIn = { checking = true }) {
             displaySettings.setBool(displaySettings.compactTodos, !compact)
         }
     }
@@ -801,13 +808,14 @@ fun TodoHomeScreen(
 }
 
 @Composable
-private fun HomeTitle(today: LocalDate, done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, toggleLayout: () -> Unit) {
+private fun HomeTitle(today: LocalDate, done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, onCheckIn: () -> Unit, toggleLayout: () -> Unit) {
     val progress = when {
         total == 0 -> "今天没有安排"
         done == total -> "今天的事都做完了"
         else -> "今天完成 $done/$total"
     }
     TabHeader("待办", dayTitle(today, today).removePrefix("今天 · ") + " · " + progress, statusBar = false) {
+        if (compact) TextButton(onClick = onCheckIn) { Text("打卡") }
         HeaderAction(
             if (compact) Icons.Outlined.DonutLarge else Icons.Outlined.FormatListBulleted,
             if (compact) "显示转盘和习惯" else "切换为紧凑列表", toggleLayout,

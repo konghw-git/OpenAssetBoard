@@ -66,6 +66,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -212,6 +213,7 @@ object Routes {
 
 /** Something outside asked for a page: a shortcut, a notification, the widget. */
 sealed interface OpenRequest {
+    data object Bill : OpenRequest
     data object Stocktake : OpenRequest
     data class Todo(val id: String) : OpenRequest
     data object TodoToday : OpenRequest
@@ -298,6 +300,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
     val nav = rememberNavController()
     // Todo requests are handed to the todo tab, which shows them in place (sheet, view, composer).
     var todoRequest by remember { mutableStateOf<OpenRequest?>(null) }
+    var billRequested by rememberSaveable { mutableStateOf(false) }
     val pager = rememberPagerState { Tab.entries.size }
     val scope = rememberCoroutineScope()
     // Swiping is off while the diary is being typed in, so a sideways stroke never leaves the page.
@@ -318,6 +321,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
         if (open != null && nav.currentBackStackEntry == null) nav.currentBackStackEntryFlow.first()
         when (open) {
             null -> return@LaunchedEffect
+            OpenRequest.Bill -> { showTab(Tab.ASSETS); billRequested = true }
             OpenRequest.Stocktake -> { showTab(Tab.ASSETS); nav.navigate(Routes.stocktake()) { launchSingleTop = true } }
             is OpenRequest.Todo, OpenRequest.TodoToday, OpenRequest.QuickAdd -> {
                 showTab(Tab.TODO)
@@ -395,6 +399,8 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                     HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !(diaryEditing && pager.currentPage == Tab.DIARY.ordinal), key = { it }) { page ->
                         when (Tab.entries[page]) {
                             Tab.ASSETS -> OverviewScreen(
+                                billRequested = billRequested,
+                                onBillHandled = { billRequested = false },
                                 onOpenAccount = { nav.navigate(Routes.account(it)) },
                                 onStocktake = { nav.navigate(Routes.stocktake()) },
                                 onEditStocktake = { nav.navigate(Routes.stocktake(it)) },
@@ -443,13 +449,24 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                     }
                 }
                 val pickDate: (java.time.LocalDate) -> Unit = { d ->
-                    nav.getBackStackEntry(Routes.HOME).savedStateHandle[PICKED_DATE] = d.toString()
-                    nav.popBackStack(Routes.HOME, inclusive = false)
+                    nav.previousBackStackEntry?.savedStateHandle?.set(PICKED_DATE, d.toString())
+                    nav.popBackStack()
                 }
                 composable("diary_calendar?date={date}", arguments = listOf(optional("date"))) {
                     DiaryCalendarScreen(initial = it.arg("date"), onBack = back, onPick = pickDate, onWeek = openWeek)
                 }
-                composable(Routes.DIARY_SEARCH) { DiarySearchScreen(onBack = back, onPick = pickDate) }
+                composable(Routes.DIARY_SEARCH) {
+                    DiarySearchScreen(onBack = back, onPick = { nav.navigate("diary_result/$it") })
+                }
+                composable("diary_result/{date}") { e ->
+                    val date by e.savedStateHandle.getStateFlow<String?>(PICKED_DATE, e.arg("date")).collectAsStateWithLifecycle()
+                    DiaryScreen(date, {},
+                        onCalendar = { nav.navigate(Routes.diaryCalendar(it.toString())) },
+                        onSearch = back, onSettings = settings, onStocktake = { nav.navigate(Routes.stocktake()) },
+                        onOpenStocktake = { nav.navigate(Routes.stocktake(it)) },
+                        onOpenNote = openNote, onOpenWeek = openWeek,
+                        onBackToResults = { if (nav.currentBackStackEntry == e) nav.popBackStack() })
+                }
                 composable(Routes.TODO_SEARCH) { TodoSearchScreen(onBack = back) }
                 composable("note?id={id}&topic={topic}", arguments = listOf(optional("id"), optional("topic"))) {
                     NoteScreen(onBack = back, onOpenDiary = openDiary, onOpenWeek = openWeek)

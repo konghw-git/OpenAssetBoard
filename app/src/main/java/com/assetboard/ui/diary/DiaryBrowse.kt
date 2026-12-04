@@ -24,7 +24,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import com.assetboard.ui.components.verticalScrollWithIndicator
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +65,7 @@ import com.assetboard.domain.Mood
 import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.EntrySearch
+import com.assetboard.ui.notes.SearchEntryReader
 import com.assetboard.ui.components.AmbientPage
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.highlight
@@ -114,13 +119,14 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).verticalScrollWithIndicator(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Summary(written.size, ym, today, streak)
             SectionCard(
                 Modifier.pointerInput(month) {
                     var total = 0f
                     detectHorizontalDragGestures(onDragStart = { total = 0f }, onDragEnd = {
-                        if (total > 80f) go(-1) else if (total < -80f) go(1)
+                        if (total > 32.dp.toPx()) go(-1) else if (total < -32.dp.toPx()) go(1)
                     }) { _, dx -> total += dx }
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
@@ -151,14 +157,14 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
                         cells.chunked(7).forEach { week ->
                             Row(Modifier.fillMaxWidth()) {
                                 week.forEach { d ->
-                                    Box(Modifier.weight(1f).aspectRatio(0.8f).padding(2.dp)) {
+                                    Box(Modifier.weight(1f).padding(2.dp)) {
                                         if (d != null) DayCell(d, d == today, d.toString() in writtenSet, holidays.mark(d), enabled = !d.isAfter(today), mood = Mood.of(moods[d.toString()])) { onPick(d) }
                                     }
                                 }
                                 repeat(7 - week.size) { Spacer(Modifier.weight(1f)) }
                                 val start = Weeks.start(week.first { it != null }!!)
                                 Box(Modifier.width(WEEK_COLUMN).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
-                                    if (!start.isAfter(today)) WeekMark(start.toString() in reviewed) { onWeek(start) }
+                                    if (!start.isAfter(today)) WeekMark(start, start.toString() in reviewed) { onWeek(start) }
                                 }
                             }
                         }
@@ -172,7 +178,6 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
                 Box(Modifier.size(14.dp).border(1.5.dp, cs.primary, MaterialTheme.shapes.extraSmall))
                 Text("  今天", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Spacer(Modifier.width(16.dp))
-                Spacer(Modifier.width(16.dp))
                 Box(Modifier.size(14.dp).clip(CircleShape).background(cs.secondary))
                 Text("  周复盘", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
@@ -182,20 +187,20 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
 }
 
 private const val MONTHS_AHEAD = 12L
-private val WEEK_COLUMN = 30.dp
+private val WEEK_COLUMN = 42.dp
 
 /** A week's review in the calendar's last column: filled once written; tap to open the week. */
 @Composable
-private fun WeekMark(written: Boolean, onClick: () -> Unit) {
+private fun WeekMark(start: LocalDate, written: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Box(
-        Modifier.size(24.dp).clip(CircleShape)
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+        .clickable(onClick = onClick).semantics { contentDescription = Weeks.title(start) + if (written) "，已写复盘" else "，写复盘" },
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp).clip(CircleShape)
             .background(if (written) cs.secondary else Color.Transparent)
-            .border(1.5.dp, if (written) Color.Transparent else cs.secondary.copy(alpha = 0.5f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("复", style = MaterialTheme.typography.labelSmall, color = if (written) cs.onSecondary else cs.secondary)
+            .border(1.dp, if (written) Color.Transparent else cs.outlineVariant, CircleShape), contentAlignment = Alignment.Center) {
+            Text("复", style = MaterialTheme.typography.labelSmall, color = if (written) cs.onSecondary else cs.secondary)
+        }
     }
 }
 
@@ -256,12 +261,12 @@ private fun DayCell(
     }
     Column(
         Modifier
-            .fillMaxSize()
+            .fillMaxWidth().heightIn(min = 48.dp)
             .clip(shape)
             .background(if (written) Brush.verticalGradient(listOf(cs.primary, AppTheme.extra.heroStart)) else SolidColor(Color.Transparent))
             .then(if (isToday) Modifier.border(2.dp, if (written) cs.onPrimary.copy(alpha = 0.7f) else cs.primary, shape) else Modifier)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(top = 5.dp),
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth()) {
@@ -304,9 +309,13 @@ fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
     val cs = MaterialTheme.colorScheme
     EntrySearch(
         title = "搜索日记", prompt = "搜索日记正文", countLabel = { "$it 篇日记" },
-        search = diary::search, rowKey = { it.id }, onBack = onBack,
-    ) { entry, term ->
-        SectionCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), onClick = { onPick(LocalDate.parse(entry.date)) }) {
+        dateLabel = "日记日期", search = diary::searchResults, rowKey = { it.id }, onBack = onBack,
+        reader = { entry, term, close ->
+            SearchEntryReader(entry.date, entry.body, term, isNote = false, onBack = close,
+                onOpen = { close(); onPick(LocalDate.parse(entry.date)) })
+        },
+    ) { entry, term, read ->
+        SectionCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), onClick = read) {
             Text(entry.date, style = MaterialTheme.typography.labelLarge, color = cs.primary)
             Text(highlight(snippet(entry.body, term), term, cs.primary), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }

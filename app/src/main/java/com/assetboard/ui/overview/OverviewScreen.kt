@@ -379,6 +379,8 @@ fun OverviewScreen(
     onBills: () -> Unit = {},
     onGroups: () -> Unit = {},
     onRestoreBackup: () -> Unit = onSettings,
+    billRequested: Boolean = false,
+    onBillHandled: () -> Unit = {},
 ) {
     val container = LocalContainer.current
     val vm: OverviewViewModel = viewModel { OverviewViewModel(container) }
@@ -400,6 +402,14 @@ fun OverviewScreen(
     // 记一笔: a new bill (true), or the bill being edited from the card.
     var recording by rememberSaveable { mutableStateOf(false) }
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(billRequested) {
+        if (billRequested) {
+            billEditing = null
+            editing = null
+            recording = true
+            onBillHandled()
+        }
+    }
     if (recording) BillSheet(null, billVm, onDismiss = { recording = false }, onAddAccount = { onAddAccount(null) })
     billEditing?.let { id ->
         val f = ledger?.flows?.firstOrNull { it.id == id }
@@ -1167,45 +1177,43 @@ private val AccountRowAvatar = 34.dp
 @Composable
 fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 20.dp) {
     val extra = AppTheme.extra
-    val muted = !r.counted
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = horizontalPadding, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AccountAvatar(r.account, extra.group(r.colorIndex), muted = muted, size = AccountRowAvatar)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                r.account.name,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            )
-            val sub = r.account.purpose
-            val hasBadges = r.lockDays != null || !r.counted
-            if (!sub.isNullOrBlank() || hasBadges) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 1.dp)) {
-                    if (!sub.isNullOrBlank()) {
-                        Text(sub, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    }
-                    r.lockDays?.let { Pill("锁定 $it 天", MaterialTheme.colorScheme.secondary) }
-                    if (!r.counted && !r.account.isDisabled) Pill("不计入", MaterialTheme.colorScheme.onSurfaceVariant)
+    val cs = MaterialTheme.colorScheme
+    val foreground = if (r.counted) cs.onSurface else cs.onSurfaceVariant
+    val metadata = listOfNotNull(
+        r.lockDays?.let { "锁定 $it 天" },
+        "不计入".takeIf { !r.counted && !r.account.isDisabled },
+        r.account.purpose?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    BoxWithConstraints(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp)
+        .padding(horizontal = horizontalPadding, vertical = AppTheme.spacing.sm)) {
+        val stacked = maxWidth / LocalDensity.current.fontScale < 296.dp
+        Row(verticalAlignment = if (stacked) Alignment.Top else Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
+            AccountAvatar(r.account, extra.group(r.colorIndex), muted = !r.counted, size = AccountRowAvatar)
+            Column(Modifier.weight(1f)) {
+                Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                    maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, color = foreground)
+                if (metadata.isNotEmpty()) {
+                    Text(metadata, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
+                        maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (stacked) {
+                    Spacer(Modifier.height(AppTheme.spacing.xs))
+                    AccountFigures(r, foreground, Alignment.Start)
                 }
             }
+            if (!stacked) AccountFigures(r, foreground, Alignment.End)
         }
-        Spacer(Modifier.width(12.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            MoneyText(
-                r.display,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            )
-            r.pnl?.takeIf { it != 0L }?.let {
-                MoneyText(it, style = MaterialTheme.typography.labelMedium, color = extra.signed(it), signed = true)
-            }
+    }
+}
+
+@Composable
+private fun AccountFigures(r: AccountRowUi, foreground: Color, alignment: Alignment.Horizontal) {
+    Column(horizontalAlignment = alignment) {
+        MoneyText(r.display, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = foreground)
+        r.pnl?.takeIf { it != 0L }?.let {
+            MoneyText(it, style = MaterialTheme.typography.labelMedium,
+                color = if (LocalHideAmounts.current) foreground else AppTheme.extra.signed(it), signed = true)
         }
     }
 }

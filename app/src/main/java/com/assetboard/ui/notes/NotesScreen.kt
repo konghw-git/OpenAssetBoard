@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -414,13 +412,9 @@ fun NotesScreen(
                     }
                     when {
                         list == null -> Unit
-                        notes.isEmpty() -> item(key = "empty") { EmptyNotes(Modifier.appear(1)) }
+                        notes.isEmpty() -> item(key = "empty") { EmptyNotes("还没有笔记", newNote, Modifier.appear(1)) }
                         shown.isEmpty() -> item(key = "emptyTopic") {
-                            Text(
-                                if (filter == NotesViewModel.UNSORTED) "所有笔记都有主题了" else "这个主题下还没有笔记，点右上角的加号写第一篇",
-                                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
-                            )
+                            EmptyNotes(if (filter == NotesViewModel.UNSORTED) "所有笔记都有主题了" else "这个主题下还没有笔记", newNote)
                         }
                         else -> {
                             val pinned = order.filter { it.pinned }
@@ -742,45 +736,24 @@ private fun DraftBanner(count: Int, modifier: Modifier = Modifier, onClick: () -
 }
 
 @Composable
-private fun EmptyNotes(modifier: Modifier = Modifier) {
+private fun EmptyNotes(title: String, onNew: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
-    Column(modifier.fillMaxWidth().padding(top = 36.dp, start = 12.dp, end = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(88.dp).clip(CircleShape).background(Brush.linearGradient(listOf(extra.heroEnd, extra.heroStart))),
+            Modifier.size(56.dp).background(cs.surfaceContainerHigh, MaterialTheme.shapes.large),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.AutoStories, null, tint = extra.onHero, modifier = Modifier.size(40.dp))
+            Icon(Icons.Outlined.AutoStories, null, tint = cs.primary, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text("还没有笔记", style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
         Text(
-            "日记按天记，笔记按主题攒。一个想法一篇，越改越厚。",
+            "写下一个想法，或从日记里提炼一段文字。",
             style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(22.dp))
-        Surface(color = cs.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Hint(Icons.Outlined.Lightbulb, "从日记提炼", "在日记页点右上角的灯泡，勾选值得留下的段落")
-                Hint(Icons.Outlined.Edit, "直接写", "点右上角的加号，或在列表顶部下拉。第一行就是标题")
-            }
-        }
-    }
-}
-
-@Composable
-private fun Hint(icon: ImageVector, title: String, text: String) {
-    val cs = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(text, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        }
+        Spacer(Modifier.height(16.dp))
+        com.assetboard.ui.components.PrimaryActionButton(Icons.Outlined.Edit, "写笔记", onNew)
     }
 }
 

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,12 +14,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.setValue
@@ -49,8 +55,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -270,6 +280,11 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     val vm: StocktakeViewModel = viewModel(key = "stocktake-$snapshotId") { StocktakeViewModel(container, snapshotId) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val invalid = ui.rows.firstOrNull { it.parsed == null }
+    val invalidField = remember { FocusRequester() }
+    val invalidBounds = remember { BringIntoViewRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -290,14 +305,20 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             if (ui.loaded && ui.rows.isNotEmpty()) {
                 Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) {
                     Button(
-                        onClick = { vm.save(onSaved) },
-                        enabled = ui.valid && !ui.saving,
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
+                        onClick = {
+                            if (invalid == null) vm.save(onSaved) else {
+                                invalidField.requestFocus()
+                                keyboard?.show()
+                                scope.launch { invalidBounds.bringIntoView() }
+                            }
+                        },
+                        enabled = !ui.saving,
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
                     ) {
                         Text(
                             when {
                                 ui.saving -> "正在保存…"
-                                !ui.valid -> "检查 ${ui.invalidCount} 项金额后保存"
+                                invalid != null -> "检查「${invalid.account.name}」的金额"
                                 ui.changedCount == 0 -> "确认无变化，保存"
                                 else -> "保存盘点 · 改了 ${ui.changedCount} 项"
                             },
@@ -342,7 +363,10 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                 TextButton(onClick = { confirmDiscard = true }, enabled = !ui.saving) { Text("舍弃草稿") }
             }
             ui.rows.groupBy { it.group?.id }.forEach { (_, rows) ->
-                GroupBlock(rows, onInput = vm::onInput)
+                GroupBlock(rows, onInput = vm::onInput, fieldModifier = { row ->
+                    if (row.account.id == invalid?.account?.id) Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
+                    else Modifier
+                })
             }
         }
     }
@@ -403,14 +427,14 @@ private fun SummaryCard(ui: StocktakeUi, onPickDate: () -> Unit) {
         } else {
             Text("待核对", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs), modifier = Modifier.padding(top = AppTheme.spacing.xs)) {
             Text(
                 if (ui.editing) "原 " + amount(Money.format(ui.netBefore)) else "盘点前 " + amount(Money.format(ui.netBefore)),
                 style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (ui.valid && diff != 0L) {
-                Spacer(Modifier.width(8.dp))
                 Pill(amount(Money.format(diff, signed = true)), extra.signed(diff))
             }
         }
@@ -426,7 +450,7 @@ private fun SummaryCard(ui: StocktakeUi, onPickDate: () -> Unit) {
 }
 
 @Composable
-private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit) {
+private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit, fieldModifier: (StockRow) -> Modifier) {
     val extra = AppTheme.extra
     val group = rows.first().group
     SectionCard {
@@ -441,13 +465,13 @@ private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit) 
         }
         rows.forEachIndexed { i, r ->
             if (i > 0) HorizontalDivider(Modifier.padding(start = 62.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            StockRowItem(r, onInput)
+            StockRowItem(r, onInput, fieldModifier(r))
         }
     }
 }
 
 @Composable
-private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
+private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldModifier: Modifier) {
     val extra = AppTheme.extra
     val focus = LocalFocusManager.current
     val cs = MaterialTheme.colorScheme
@@ -455,32 +479,35 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
     val hidden = LocalHideAmounts.current
     // The + − × ÷ keys show under the field being typed in.
     var focused by remember { mutableStateOf(false) }
-    Column(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .background(if (r.changed) cs.primary.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 34.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = if (r.changed) "原 " + amount(Money.format(r.original)) else r.account.purpose.orEmpty()
-                if (sub.isNotEmpty() || !r.included) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        sub,
-                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!r.included) Pill("不计入", cs.onSurfaceVariant)
+        val stacked = maxWidth / LocalDensity.current.fontScale < 310.dp
+        val identity: @Composable (Modifier) -> Unit = { modifier ->
+            Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
+                AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 34.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val sub = if (r.changed) "原 " + amount(Money.format(r.original)) else r.account.purpose.orEmpty()
+                    if (sub.isNotEmpty() || !r.included) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!r.included) Pill("不计入", cs.onSurfaceVariant)
+                    }
                 }
             }
-            Spacer(Modifier.width(10.dp))
-            Column(horizontalAlignment = Alignment.End) {
+        }
+        val editor: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier, horizontalAlignment = Alignment.End) {
                 BasicTextField(
                     value = r.input,
                     onValueChange = { onInput(r.account.id, it) },
@@ -490,14 +517,18 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                     visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
-                    modifier = Modifier
-                        .widthIn(min = 120.dp, max = 160.dp)
+                    modifier = fieldModifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .semantics { contentDescription = "${r.account.name}金额" }
                         .onFocusChanged { focused = it.isFocused }
                         .clip(MaterialTheme.shapes.small)
                         .background(if (focused || r.changed) cs.primary.copy(alpha = 0.08f) else cs.onSurface.copy(alpha = 0.06f))
                         .border(1.dp, if (invalid) cs.error else if (r.changed || focused) cs.primary else cs.outlineVariant.copy(alpha = 0.6f), MaterialTheme.shapes.small)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .padding(horizontal = AppTheme.spacing.md),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { inner() }
+                    },
                 )
                 if (r.changed) {
                     val d = r.stored(r.parsed!!) - r.stored(r.original)
@@ -510,10 +541,22 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit) {
                 }
             }
         }
-        if (focused) CalcKeys(r.input, { onInput(r.account.id, it) }, Modifier.align(Alignment.End).padding(top = 6.dp))
-        if (invalid && !(focused && Money.isExpression(r.input))) {
-            Text("请输入有效金额或算式", style = MaterialTheme.typography.labelMedium, color = cs.error,
-                modifier = Modifier.align(Alignment.End).padding(top = 4.dp))
+        Column(Modifier.fillMaxWidth()) {
+            if (stacked) {
+                identity(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(AppTheme.spacing.sm))
+                editor(Modifier.fillMaxWidth())
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
+                    identity(Modifier.weight(1f))
+                    editor(Modifier.width(144.dp))
+                }
+            }
+            if (focused) CalcKeys(r.input, { onInput(r.account.id, it) }, Modifier.align(Alignment.End).padding(top = 6.dp))
+            if (invalid && !(focused && Money.isExpression(r.input))) {
+                Text("请输入有效金额或算式", style = MaterialTheme.typography.labelMedium, color = cs.error,
+                    modifier = Modifier.align(Alignment.End).padding(top = 4.dp))
+            }
         }
     }
 }

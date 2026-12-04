@@ -130,16 +130,21 @@ class RoundThreeShotTest {
         compose.onNodeWithText("已选 2 条").assertExists()
         // Picked up by the first of the two, dragged down past the other two rows.
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("回邮件").performTouchInput { down(center) }
+        val grip = compose.onNodeWithText("回邮件", useUnmergedTree = true)
+        grip.performTouchInput { down(center) }
         compose.mainClock.advanceTimeBy(1_000)
+        // Folding the second selection changes the distance to the last card. Drag to its
+        // measured title after the fold; the checklist above it can have any row height.
+        val target = compose.onNodeWithText("整理桌面", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val travel = target.bottom - grip.fetchSemanticsNode().boundsInRoot.center.y
         repeat(18) {
-            compose.onNodeWithText("回邮件").performTouchInput { moveBy(Offset(0f, 30f)) }
+            grip.performTouchInput { moveBy(Offset(0f, travel / 18)) }
             compose.mainClock.advanceTimeByFrame()
         }
         compose.mainClock.advanceTimeBy(300)
         compose.onRoot().captureRoboImage("screenshots/70-todo-drag-together.png", roborazziOptions = SHOT_OPTIONS)
         compose.onNodeWithText("2 条").assertExists()
-        compose.onNodeWithText("回邮件").performTouchInput { up() }
+        grip.performTouchInput { up() }
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) { titlesInOrder(c) == listOf("采购清单", "整理桌面", "回邮件", "订机票") }
     }

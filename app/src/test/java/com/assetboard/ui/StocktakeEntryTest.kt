@@ -3,7 +3,9 @@ package com.assetboard.ui
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -39,11 +41,14 @@ class StocktakeEntryTest {
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(CloseTestContainers()).around(compose)
     private lateinit var vm: StocktakeViewModel
 
-    private fun open(): AppContainer {
+    private fun open(count: Int = 1): AppContainer {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         runBlocking(c.gate.bound()) {
             val group = c.repository.createGroup("现金", false, 0)
             c.repository.createAccount(AccountDraft(group, "测试账户"), AppClock.millis() - 86_400_000L, 0, null)
+            for (i in 2..count) {
+                c.repository.createAccount(AccountDraft(group, "账户$i"), AppClock.millis() - 86_400_000L, 0, null)
+            }
         }
         compose.setContent {
             CompositionLocalProvider(LocalContainer provides c) {
@@ -54,8 +59,8 @@ class StocktakeEntryTest {
             }
         }
         compose.waitUntil(10_000) { compose.runOnIdle { ::vm.isInitialized && vm.ui.value.loaded } }
-        assertEquals("The committed account must be eligible at the form date", "测试账户", vm.ui.value.rows.single().account.name)
-        compose.onAllNodes(hasSetTextAction()).assertCountEquals(1)
+        assertEquals(count, vm.ui.value.rows.size)
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(count)
         return c
     }
 
@@ -84,7 +89,8 @@ class StocktakeEntryTest {
     @Test fun invalidPasteCannotSilentlyBecomeAValidBalance() {
         open()
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("12元3")
-        compose.onNodeWithText("检查 1 项金额后保存").assertIsNotEnabled()
+        compose.onNodeWithText("检查「测试账户」的金额").performClick()
+        compose.onNodeWithContentDescription("测试账户金额").assertIsFocused()
         compose.onNodeWithText("请输入有效金额或算式").assertExists()
         compose.onNodeWithText("待核对").assertExists()
     }
@@ -94,6 +100,22 @@ class StocktakeEntryTest {
         compose.runOnIdle { vm.setDate(0L) }
         compose.onNodeWithText("更改盘点日期").performClick()
         compose.onNodeWithText("确定").assertExists()
+    }
+
+    @Test fun repairOffscreenAccountsInOrderWithoutChangingOtherInputs() {
+        val c = open(20)
+        val rows = vm.ui.value.rows
+        compose.runOnIdle {
+            vm.onInput(rows.first().account.id, "23.45")
+            for (i in listOf(16, 19)) vm.onInput(rows[i].account.id, "12元3")
+        }
+        for (i in listOf(16, 19)) {
+            val name = rows[i].account.name
+            compose.onNodeWithText("检查「$name」的金额").performClick()
+            compose.onNodeWithContentDescription("${name}金额").assertIsFocused().assertIsDisplayed().performTextReplacement("12.30")
+        }
+        assertEquals("23.45", vm.ui.value.rows.first().input)
+        assertEquals(0, runBlocking { c.repository.loadOnce() }.snapshots.size)
     }
 
     @Test fun temporarilyUnavailableAccountKeepsItsDraft() {

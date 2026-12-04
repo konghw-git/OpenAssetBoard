@@ -1,6 +1,7 @@
 package com.assetboard.ui.diary
 
 import com.assetboard.domain.AppClock
+import com.assetboard.domain.Habit
 import androidx.lifecycle.viewModelScope
 import com.assetboard.AppContainer
 import com.assetboard.data.ai.AiDayTools
@@ -233,6 +234,16 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     }
 
     /** Leaving the page or going to the background. */
+    fun leavePage(onSaved: () -> Unit, onUnsaved: () -> Unit) {
+        val current = _session.value ?: return onSaved()
+        leaving?.cancel()
+        leaving = viewModelScope.launch {
+            if (saveScope.async { current.saveBeforeLeaving() }.await()) onSaved()
+            else if (current.status.value == DiarySession.Status.UNSAVED) onUnsaved()
+            else messages.emit("正在保存，请稍后再返回")
+        }
+    }
+
     fun flush() {
         val s = _session.value ?: return
         saveScope.launch { s.saveNow() }
@@ -248,6 +259,9 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     }
 
     fun goToday() = open(AppClock.today())
+
+    fun toggleTodayHabit(habit: Habit, displayedDate: LocalDate) =
+        action { container.habits.toggle(habit, displayedDate) }
 
     fun delete(onDone: () -> Unit = {}) = action {
         val s = _session.value ?: return@action

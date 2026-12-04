@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -125,19 +128,22 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     Button(onClick = reminders::cancelTest, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                         Text(if (testRinging) "停止测试响铃" else "取消测试")
                     }
-                } else Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { reminders.scheduleTest(strong = false) }, modifier = Modifier.weight(1f)) { Text("测试普通提醒") }
-                    Button(onClick = { reminders.scheduleTest(strong = true) }, modifier = Modifier.weight(1f)) { Text("测试强提醒") }
+                } else BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    val columns = if (maxWidth >= 288.dp * LocalDensity.current.fontScale) 2 else 1
+                    FlowRow(maxItemsInEachRow = columns, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(onClick = { reminders.scheduleTest(strong = false) }, modifier = Modifier.weight(1f)) { Text("测试普通提醒") }
+                        Button(onClick = { reminders.scheduleTest(strong = true) }, modifier = Modifier.weight(1f)) { Text("测试强提醒") }
+                    }
                 }
             }
             Step("1. 通知权限", "没有它，任何提醒都无法显示。", notif) {
                 if (Build.VERSION.SDK_INT >= 33 && !ReminderScheduler.hasNotificationPermission(context)) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else context.openFirst(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
             }
-            Step("2. 精确闹钟", "让提醒在设定的那一分钟响，而不是被推迟。", exact) {
+            Step("2. 精确闹钟", "让提醒在设定的那一分钟响。", exact, canConfigure = Build.VERSION.SDK_INT >= 31) {
                 if (Build.VERSION.SDK_INT >= 31) context.openFirst(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$pkg")))
             }
-            Step("3. 全屏通知", "强提醒要在锁屏上全屏显示，需要这个权限。", fullScreen) {
+            Step("3. 全屏通知", "允许强提醒在锁屏上全屏显示。", fullScreen, canConfigure = Build.VERSION.SDK_INT >= 34) {
                 if (Build.VERSION.SDK_INT >= 34) context.openFirst(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$pkg")))
             }
             Step("4. 自启动", "i 管家 → 应用管理 → 自启动，打开「日盈」。重启后才能补发提醒。", Check.UNKNOWN) {
@@ -164,7 +170,7 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Step(title: String, body: String, check: Check, onFix: () -> Unit) {
+private fun Step(title: String, body: String, check: Check, canConfigure: Boolean = true, onFix: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val (icon: ImageVector, tint) = when (check) {
         Check.OK -> Icons.Default.CheckCircle to cs.primary
@@ -174,8 +180,15 @@ private fun Step(title: String, body: String, check: Check, onFix: () -> Unit) {
     SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 10.dp).weight(1f))
-            TextButton(onClick = onFix) { Text(if (check == Check.OK) "查看" else "去设置") }
+            Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(when (check) {
+                    Check.OK -> "已就绪"
+                    Check.MISSING -> "尚未开启"
+                    Check.UNKNOWN -> "需手动检查"
+                }, style = MaterialTheme.typography.labelMedium, color = tint)
+            }
+            if (canConfigure) TextButton(onClick = onFix) { Text(if (check == Check.OK) "查看" else "去设置") }
         }
         Text(body, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 30.dp, end = 12.dp, bottom = 6.dp))
     }

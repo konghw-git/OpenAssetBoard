@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +68,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.glassBarColors
@@ -439,16 +445,20 @@ private fun HeaderCard(d: AccountDetail) {
                 Text(d.account.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 d.account.purpose?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
             }
-        }
-        FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            d.group?.let { Pill(it.name, color) }
-            if (d.account.isDisabled) Pill("已停用", cs.onSurfaceVariant)
-            else if (!d.account.includeInTotal) Pill("不计入净资产", cs.onSurfaceVariant)
-            d.account.lockedUntil?.let { until ->
-                val days = Dates.daysBetween(AppClock.millis(), until)
-                Pill(if (days > 0) "锁定至 ${Dates.date(until)} · 还剩 $days 天" else "已于 ${Dates.date(until)} 解锁", cs.secondary)
+            if (d.account.isInvestment && d.pnl != null && d.invested != null) {
+                IconButton(onClick = { showInfo = !showInfo }) { Icon(Icons.Outlined.Info, "口径说明", tint = cs.onSurfaceVariant) }
             }
         }
+        val details = buildList {
+            d.group?.let { add(it.name) }
+            if (d.account.isDisabled) add("已停用") else if (!d.account.includeInTotal) add("不计入净资产")
+            d.account.lockedUntil?.let { until ->
+                val days = Dates.daysBetween(AppClock.millis(), until)
+                add(if (days > 0) "锁定至 ${Dates.date(until)} · 还剩 $days 天" else "已于 ${Dates.date(until)} 解锁")
+            }
+        }
+        if (details.isNotEmpty()) Text(details.joinToString(" · "), Modifier.padding(top = AppTheme.spacing.sm),
+            style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
         Text(
             when {
@@ -459,19 +469,20 @@ private fun HeaderCard(d: AccountDetail) {
             style = MaterialTheme.typography.labelLarge,
             color = cs.onSurfaceVariant,
         )
-        MoneyText(d.balance, style = MaterialTheme.typography.displaySmall)
+        Text(amount(Money.format(d.balance)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
+            maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize))
         if (d.account.isInvestment && d.pnl != null && d.invested != null) {
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.xl),
+                verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
+                Column(Modifier.widthIn(min = 100.dp)) {
                     Text("累计盈亏", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    MoneyText(d.pnl, style = MaterialTheme.typography.titleLarge, color = extra.signed(d.pnl), signed = true)
+                    MoneyText(d.pnl, style = MaterialTheme.typography.titleLarge, color = if (LocalHideAmounts.current) cs.onSurface else extra.signed(d.pnl), signed = true)
                 }
-                Column(Modifier.weight(1f)) {
+                Column {
                     Text("净投入", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     MoneyText(d.invested, style = MaterialTheme.typography.titleLarge)
                 }
-                IconButton(onClick = { showInfo = !showInfo }) { Icon(Icons.Outlined.Info, "口径说明", tint = cs.onSurfaceVariant) }
             }
             if (showInfo) {
                 Text(
@@ -489,18 +500,29 @@ private fun HeaderCard(d: AccountDetail) {
 @Composable
 private fun ActionsCard(actions: List<QuickAction>, onClick: (QuickAction) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    SectionCard(contentPadding = PaddingValues(vertical = 14.dp, horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            actions.forEach { a ->
-                Column(
-                    Modifier.clip(MaterialTheme.shapes.medium).clickable { onClick(a) }.padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.size(44.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
-                        Icon(a.icon, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+    SectionCard(contentPadding = PaddingValues(AppTheme.spacing.sm)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val gap = AppTheme.spacing.xs
+            val minWidth = maxOf(56.dp, 56.dp * LocalDensity.current.fontScale)
+            val columns = ((maxWidth + gap) / (minWidth + gap)).toInt().coerceIn(1, actions.size)
+            Column(verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
+                actions.chunked(columns).forEach { group ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        group.forEach { a ->
+                            val principal = a == actions.first()
+                            Column(
+                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
+                                    .background(if (principal) cs.primaryContainer else Color.Transparent)
+                                    .clickable { onClick(a) }.heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.sm),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(a.icon, null, tint = if (principal) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.height(gap))
+                                Text(a.label, style = MaterialTheme.typography.labelMedium, color = if (principal) cs.onPrimaryContainer else cs.onSurface)
+                            }
+                        }
+                        repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(a.label, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

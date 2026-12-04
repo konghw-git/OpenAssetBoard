@@ -11,6 +11,7 @@ import com.assetboard.data.TodoDraft
 import com.assetboard.data.TodoKind
 import com.assetboard.data.UndoOutcome
 import com.assetboard.domain.Habit
+import com.assetboard.domain.HabitDay
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.components.UndoEvent
@@ -44,16 +45,12 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
 
     fun toggle(t: Todo) = if (TodoViews.isOpen(t)) complete(t) else uncomplete(t)
 
-    /** The keys of the habits checked on [date]. */
-    fun habitsOn(date: LocalDate): Flow<Set<String>> = container.habits.observe(date)
+    fun habitsOn(date: LocalDate): Flow<HabitDay> = container.habits.observeDay(date)
 
     /** The habits checked off from today on, in order. */
     val activeHabits: Flow<List<Habit>> = container.habits.observeActive()
 
-    fun toggleHabit(h: Habit) = action { container.habits.toggle(h) }
-
-    /** The keys of the habits that have [date] off (rest days taken before they were retired). */
-    fun habitsSkippedOn(date: LocalDate): Flow<Set<String>> = container.habits.observeSkipped(date)
+    fun toggleHabit(h: Habit, date: LocalDate) = action { container.habits.toggle(h, date) }
 
     fun addHabit(label: String, icon: String, color: Long, rubric: String, onDone: () -> Unit = {}) =
         action(onDone) { container.habits.add(label, icon, color, rubric) }

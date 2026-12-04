@@ -36,6 +36,11 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.performTouchInput
 import com.assetboard.ui.components.DustHost
 import com.assetboard.ui.components.DustState
@@ -341,9 +346,58 @@ class ModuleScreenshotTest {
         shot("30-diary", d.c, until = weatherSettled) { DiaryScreen(null, {}, {}, {}, {}) }
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h880dp-xxhdpi")
+    fun narrowDiaryHabitDetails() {
+        val d = demo()
+        runBlocking(d.c.gate.bound()) { d.c.habits.add("读二十分钟", "book", 0xFF2A9D8F) }
+        show(d.c, until = weatherSettled) {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
+                DiaryScreen(null, {}, {}, {}, {})
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("已连续记录", substring = true, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        val last = layout.lineCount - 1
+        org.junit.Assert.assertFalse("The streak must be readable beside a full diary toolbar", layout.isLineEllipsized(last))
+        org.junit.Assert.assertEquals(layout.layoutInput.text.length, layout.getLineEnd(last, visibleEnd = true))
+        compose.onNodeWithText("吃补剂").assertDoesNotExist()
+        compose.onNodeWithText("3 / 6", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("每日指标").performClick()
+        compose.onNodeWithText("吃补剂", useUnmergedTree = true).assertExists()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onRoot().captureRoboImage("screenshots/diary-narrow-habits.png", roborazziOptions = SHOT_OPTIONS)
+        compose.onNodeWithText("每日指标").performClick()
+        compose.onNodeWithText("吃补剂").assertDoesNotExist()
+    }
+
     @Test fun diaryDark() {
         val d = demo()
         shot("32-diary-dark", d.c, dark = true, until = weatherSettled) { DiaryScreen(null, {}, {}, {}, {}) }
+    }
+
+    @Test fun diaryHabitRestDay() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val habits = com.assetboard.domain.Habit.DEFAULTS
+        runBlocking(c.gate.bound()) {
+            c.habits.add("阅读半小时", "book", 0xFF2A9D8F)
+            habits.take(3).forEach { c.habits.toggle(it) }
+            c.habits.toggleSkip(habits.last())
+            c.diary.setMood(today, com.assetboard.domain.Mood.CALM.value)
+        }
+        show(c, until = { compose.onAllNodes(hasText("3 / 5")).fetchSemanticsNodes().isNotEmpty() }) {
+            DiaryScreen(null, {}, {}, {}, {})
+        }
+        compose.onNodeWithText("每日指标").performClick()
+        compose.onNodeWithText("休", useUnmergedTree = true).assertExists()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onRoot().captureRoboImage("screenshots/diary-habit-details.png", roborazziOptions = SHOT_OPTIONS)
+        compose.onNodeWithText("去打卡").performScrollTo().performClick()
+        compose.onNodeWithText("今日打卡").assertExists()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onRoot().captureRoboImage("screenshots/diary-habit-check-in.png", roborazziOptions = SHOT_OPTIONS)
     }
 
     @Test fun diaryCalendar() {

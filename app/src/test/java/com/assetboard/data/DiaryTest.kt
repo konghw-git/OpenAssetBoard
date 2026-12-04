@@ -5,6 +5,7 @@ import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,6 +37,22 @@ class DiaryTest {
     }
 
     @After fun tearDown() = f.close()
+
+    @Test fun boundedSearchIncludesBothDatesAndCanReachOlderResultsAcrossBothLibraries() = f.run {
+        val start = date("2025-01-01")
+        repeat(250) { i ->
+            val day = start.plusDays(i.toLong())
+            f.now = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            repo.saveBody(day, null, null, "100%_目标 $i")
+            f.notes.create("100%_目标 $i", null)
+        }
+        val from = start.plusDays(3)
+        val to = start.plusDays(4)
+        assertEquals(listOf(to.toString(), from.toString()), repo.searchResults("%_", from, to, 3).first().map { it.date })
+        assertEquals(listOf("100%_目标 4", "100%_目标 3"), f.notes.searchResults("%_", from, to, 3).first().map { it.body })
+        assertEquals(51, f.notes.searchResults("%_", null, null, 51).first().size)
+        assertEquals("100%_目标 0", f.notes.searchResults("%_", null, null, 251).first().last().body)
+    }
 
     private fun CoroutineScope.session(day: String, onCreated: (String) -> Unit = {}): DiarySession {
         val d = date(day)

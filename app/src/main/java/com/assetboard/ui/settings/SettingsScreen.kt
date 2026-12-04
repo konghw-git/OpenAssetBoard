@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -67,9 +69,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -155,8 +158,8 @@ enum class ResetScope(
     ),
 }
 
-/** Where a divider starts under a row with an [IconTile]: the row's padding, the tile and the gap. */
-private val RowIndent = 58.dp
+/** Align the dividers with the text after the leading icon. */
+private val RowIndent = 60.dp
 
 /**
  * Streamlined settings organized into four focused sections:
@@ -250,7 +253,6 @@ fun SettingsScreen(
     }
 
     val cs = MaterialTheme.colorScheme
-    val palette = AppTheme.extra
 
     GlassScaffold(
         snackbarHost = { GlassSnackbarHost(snackbar) },
@@ -278,7 +280,7 @@ fun SettingsScreen(
                     ListRow(
                         title = account.username ?: "已登录账号",
                         subtitle = syncStatus(account, networkOn, interval, pendingSync),
-                        leading = { IconTile(Icons.Outlined.Person, palette.group(4)) },
+                        leading = { PreferenceIcon(Icons.Outlined.Person) },
                         trailing = {
                             if (account.busy) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -294,7 +296,7 @@ fun SettingsScreen(
                     ListRow(
                         title = "登录账号",
                         subtitle = "跨设备同步数据与 AI 密钥",
-                        leading = { IconTile(Icons.Outlined.Person, palette.group(4)) },
+                        leading = { PreferenceIcon(Icons.Outlined.Person) },
                         onClick = onSyncAccount,
                     )
                 }
@@ -310,7 +312,7 @@ fun SettingsScreen(
                 ListRow(
                     title = "AI 助手",
                     subtitle = aiSubtitle(aiKey, aiModel, account.signedIn),
-                    leading = { IconTile(Icons.Outlined.AutoAwesome, palette.group(5)) },
+                    leading = { PreferenceIcon(Icons.Outlined.AutoAwesome) },
                     onClick = { showAiSheet = true },
                 )
             }
@@ -354,74 +356,83 @@ fun SettingsScreen(
                         tree == null -> "$locationLabel · 固定目录自动备份"
                         else -> "$locationLabel · 同名覆盖"
                     },
-                    leading = { IconTile(Icons.Outlined.Folder, palette.group(1)) },
+                    leading = { PreferenceIcon(Icons.Outlined.Folder) },
                     onClick = { pickTree.launch(null) },
-                    subtitleMaxLines = 1,
+                    subtitleMaxLines = Int.MAX_VALUE,
                 )
                 RowDivider(startIndent = RowIndent)
                 ListRow(
                     title = "立即备份",
                     subtitle = lastBackup?.let { "上次备份 " + Dates.dateTime(it) } ?: "改动后自动实时写入，点此立即备份",
-                    leading = { IconTile(Icons.Outlined.Backup, palette.group(0)) },
+                    leading = { PreferenceIcon(Icons.Outlined.Backup) },
                     onClick = vm::backupNow,
                 )
                 RowDivider(startIndent = RowIndent)
                 ListRow(
                     title = "从备份恢复",
                     subtitle = "先预览内容，确认后替换本机数据",
-                    leading = { IconTile(Icons.Outlined.Restore, palette.group(2)) },
-                    trailing = { CompactAction("恢复前副本", onClick = onPreRestore) },
+                    leading = { PreferenceIcon(Icons.Outlined.Restore) },
                     onClick = openBackup,
                 )
                 RowDivider(startIndent = RowIndent)
                 ListRow(
-                    title = "回收站与重置",
+                    title = "恢复前副本",
+                    leading = { PreferenceIcon(Icons.Outlined.History) },
+                    onClick = onPreRestore,
+                )
+                RowDivider(startIndent = RowIndent)
+                ListRow(
+                    title = "回收站",
                     subtitle = "已删待办与日记保留 30 天",
-                    leading = { IconTile(Icons.Outlined.Delete, Color(0xFF8A8F98)) },
-                    trailing = { CompactAction("初始化", tint = cs.error) { showResetPicker = true } },
+                    leading = { PreferenceIcon(Icons.Outlined.Delete) },
                     onClick = onTrash,
+                )
+                RowDivider(startIndent = RowIndent)
+                ListRow(
+                    title = "初始化数据",
+                    leading = { PreferenceIcon(Icons.Outlined.RestartAlt) },
+                    onClick = { showResetPicker = true },
                 )
             }
 
             // 3. Appearance & preferences.
             SectionCard(Modifier.appear(2), contentPadding = PaddingValues(vertical = 4.dp)) {
                 SectionHeader("外观与偏好")
-                ChoiceRow(Icons.Outlined.Palette, palette.group(6), "主题", null, 192.dp) {
+                ChoiceRow(Icons.Outlined.Palette, "主题", 208.dp) {
                     SegmentedControl(
                         ThemeMode.entries,
                         theme,
                         { it.label },
                         settings::setThemeMode,
-                        height = 26.dp,
+                        height = 48.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
                 RowDivider(startIndent = RowIndent)
-                ChoiceRow(Icons.AutoMirrored.Outlined.TrendingUp, palette.group(3), "涨跌颜色", null, 148.dp) {
+                ChoiceRow(Icons.AutoMirrored.Outlined.TrendingUp, "涨跌颜色", 156.dp) {
                     SegmentedControl(
                         listOf(true, false),
                         upIsRed,
                         { if (it) "红涨绿跌" else "绿涨红跌" },
                         settings::setUpIsRed,
-                        height = 26.dp,
+                        height = 48.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
                 RowDivider(startIndent = RowIndent)
-                ChoiceRow(Icons.Outlined.BlurOn, palette.group(5), "卡片玻璃", null, 114.dp) {
+                ChoiceRow(Icons.Outlined.BlurOn, "卡片玻璃", 114.dp) {
                     SegmentedControl(
                         listOf(SettingsStore.GLASS_CLEAR, SettingsStore.GLASS_DEEP),
                         glassMode,
                         { if (it == SettingsStore.GLASS_DEEP) "深色" else "清透" },
                         settings::setGlass,
-                        height = 26.dp,
+                        height = 48.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
                 RowDivider(startIndent = RowIndent)
                 SwitchRow(
                     Icons.Outlined.Public,
-                    palette.group(1),
                     "允许联网",
                     if (networkOn) "用于云同步、AI 助手与节假日更新" else "纯离线模式，不发起任何网络请求",
                     networkOn,
@@ -430,7 +441,7 @@ fun SettingsScreen(
                 }
                 if (networkOn) {
                     RowDivider(startIndent = RowIndent)
-                    SwitchRow(Icons.Outlined.WbSunny, palette.group(2), "日记自动带入天气", null, weatherOn) {
+                    SwitchRow(Icons.Outlined.WbSunny, "日记自动带入天气", null, weatherOn) {
                         settings.setBool(settings.weatherEnabled, it)
                     }
                 }
@@ -442,48 +453,35 @@ fun SettingsScreen(
                 ListRow(
                     title = "提醒设置检查",
                     subtitle = "通知、精确闹钟与后台自启动自检",
-                    leading = { IconTile(Icons.Outlined.NotificationsActive, palette.group(3)) },
+                    leading = { PreferenceIcon(Icons.Outlined.NotificationsActive) },
                     onClick = onGuide,
                 )
                 RowDivider(startIndent = RowIndent)
-                SwitchRow(Icons.Outlined.Alarm, palette.group(2), "所有提醒走闹钟通道", "深度休眠时也准时响铃", allAlarms) {
+                SwitchRow(Icons.Outlined.Alarm, "所有提醒走闹钟通道", "深度休眠时也准时响铃", allAlarms) {
                     settings.setBool(settings.allRemindersAsAlarms, it)
                     container.appScope.launch { runCatching { container.reminders.syncAll(fromBoot = false) } }
                 }
                 RowDivider(startIndent = RowIndent)
-                ListRow(
-                    title = "每晚提醒写日记",
-                    subtitle = if (diaryOn) "已写过则免打扰" else "定时提醒记录当天日记",
-                    leading = { IconTile(Icons.Outlined.EditNote, palette.group(5)) },
-                    trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (diaryOn) {
-                                CompactAction("%02d:%02d".format(diaryAt / 60, diaryAt % 60)) { pickDiaryTime = true }
-                            }
-                            Switch(
-                                checked = diaryOn,
-                                onCheckedChange = {
-                                    settings.setBool(settings.diaryReminderEnabled, it)
-                                    container.reminders.scheduleDiaryReminder()
-                                },
-                            )
-                        }
-                    },
-                    onClick = {
-                        if (diaryOn) {
-                            pickDiaryTime = true
-                        } else {
-                            settings.setBool(settings.diaryReminderEnabled, true)
-                            container.reminders.scheduleDiaryReminder()
-                        }
-                    },
-                    chevron = false,
-                )
+                SwitchRow(
+                    Icons.Outlined.EditNote, "每晚提醒写日记",
+                    if (diaryOn) "当天写过日记就跳过提醒" else "定时提醒记录当天日记", diaryOn,
+                ) {
+                    settings.setBool(settings.diaryReminderEnabled, it)
+                    container.reminders.scheduleDiaryReminder()
+                }
+                if (diaryOn) {
+                    ListRow(
+                        title = "提醒时间",
+                        modifier = Modifier.padding(start = RowIndent - 16.dp),
+                        trailing = { Text("%02d:%02d".format(diaryAt / 60, diaryAt % 60), color = cs.primary) },
+                        onClick = { pickDiaryTime = true },
+                    )
+                }
                 RowDivider(startIndent = RowIndent)
                 ListRow(
                     title = "桌面小组件",
                     subtitle = "待办、笔记、资产看板与倒数日",
-                    leading = { IconTile(Icons.Outlined.Widgets, palette.group(0)) },
+                    leading = { PreferenceIcon(Icons.Outlined.Widgets) },
                     trailing = {
                         CompactAction("倒数日") {
                             context.startActivity(WidgetSheetActivity.intent(context, WidgetSheetActivity.COUNTDOWN_LIST))
@@ -495,21 +493,18 @@ fun SettingsScreen(
                 ListRow(
                     title = "检查更新",
                     subtitle = updateSummary(update, updater.currentVersion),
-                    leading = { IconTile(Icons.Outlined.SystemUpdate, palette.group(4)) },
-                    trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CompactAction("镜像") { editMirror = true }
-                            CompactAction("诊断") {
-                                scope.launch {
-                                    runCatching { shareDiagnostics(context, settings) }
-                                        .onFailure { snackbar.showSnackbar("无法生成诊断文件：${it.message ?: "写入失败"}") }
-                                }
-                            }
-                        }
-                    },
+                    leading = { PreferenceIcon(Icons.Outlined.SystemUpdate) },
                     onClick = updater::checkNow,
-                    chevron = false,
                 )
+                Row(Modifier.padding(start = RowIndent - 8.dp)) {
+                    CompactAction("下载镜像") { editMirror = true }
+                    CompactAction("导出诊断") {
+                        scope.launch {
+                            runCatching { shareDiagnostics(context, settings) }
+                                .onFailure { snackbar.showSnackbar("无法生成诊断文件：${it.message ?: "写入失败"}") }
+                        }
+                    }
+                }
             }
 
             AboutCard(BuildConfigInfo.versionName(context), Modifier.appear(4))
@@ -528,7 +523,7 @@ fun SettingsScreen(
             onDismissRequest = { showResetPicker = false },
             title = { Text("数据初始化") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         "执行前会自动另存一份当前数据，可在「恢复前副本」里一键找回。",
                         style = MaterialTheme.typography.bodySmall,
@@ -629,37 +624,48 @@ private suspend fun shareDiagnostics(context: android.content.Context, settings:
 }
 
 @Composable
-private fun SwitchRow(icon: ImageVector, color: Color, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun PreferenceIcon(icon: ImageVector) {
+    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+private fun SwitchRow(icon: ImageVector, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListRow(
         title = title,
+        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
         subtitle = subtitle,
-        leading = { IconTile(icon, color) },
-        trailing = { Switch(checked, onChange) },
-        onClick = { onChange(!checked) },
+        leading = { PreferenceIcon(icon) },
+        trailing = { Switch(checked, onCheckedChange = null) },
         chevron = false,
     )
 }
 
-/** A choice on one row: the icon and name at the start, the segmented [control] at the end, [controlWidth] wide. */
+/** Give the options their own line when the title and scaled labels cannot share a row. */
 @Composable
-private fun ChoiceRow(icon: ImageVector, color: Color, title: String, subtitle: String?, controlWidth: Dp, control: @Composable () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconTile(icon, color, size = 30.dp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun ChoiceRow(icon: ImageVector, title: String, controlWidth: Dp, control: @Composable () -> Unit) {
+    val space = AppTheme.spacing
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = space.lg, vertical = space.sm)) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val targetWidth = controlWidth * scale
+        val label: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(space.md)) {
+                PreferenceIcon(icon)
+                Text(title, style = MaterialTheme.typography.bodyLarge)
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.width(controlWidth)) { control() }
+        if (maxWidth < targetWidth + 52.dp + 16.dp * title.length * scale) {
+            Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                label()
+                control()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { label() }
+                Box(Modifier.width(targetWidth)) { control() }
+            }
+        }
     }
 }
 

@@ -4,6 +4,8 @@ import com.assetboard.domain.AppClock
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.ensure
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,11 +56,13 @@ class DiaryRepository(
     fun observeBetween(from: LocalDate, to: LocalDate) = dao.observeLiveBetween(from.toString(), to.toString())
     fun observeOnThisDay(date: LocalDate) = dao.observeOnThisDay(date.toString().substring(5), date.toString())
 
-    suspend fun search(query: String): List<DiaryEntry> {
+    suspend fun search(query: String): List<DiaryEntry> = searchResults(query, null, null, -1).first()
+
+    fun searchResults(query: String, fromDate: LocalDate?, toDate: LocalDate?, limit: Int): Flow<List<DiaryEntry>> {
         val q = query.trim()
-        if (q.isEmpty()) return emptyList()
+        if (q.isEmpty()) return flowOf(emptyList())
         val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return dao.search(escaped)
+        return dao.search(escaped, fromDate?.toString(), toDate?.toString(), limit)
     }
 
     /**

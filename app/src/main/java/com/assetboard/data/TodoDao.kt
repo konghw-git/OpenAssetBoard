@@ -128,8 +128,10 @@ interface DiaryDao {
     fun observeDatesWithText(from: String, to: String): Flow<List<String>>
     @Query("SELECT * FROM diary_entries WHERE deleted_at IS NULL AND body != '' AND substr(date, 6) = :monthDay AND date != :exclude ORDER BY date DESC")
     fun observeOnThisDay(monthDay: String, exclude: String): Flow<List<DiaryEntry>>
-    @Query("SELECT * FROM diary_entries WHERE deleted_at IS NULL AND body LIKE '%' || :q || '%' ESCAPE '\\' ORDER BY date DESC LIMIT 200")
-    suspend fun search(q: String): List<DiaryEntry>
+    @Query("""SELECT * FROM diary_entries WHERE deleted_at IS NULL AND body LIKE '%' || :q || '%' ESCAPE '\'
+        AND (:fromDate IS NULL OR date >= :fromDate) AND (:toDate IS NULL OR date <= :toDate)
+        ORDER BY date DESC, id LIMIT :limit""")
+    fun search(q: String, fromDate: String?, toDate: String?, limit: Int): Flow<List<DiaryEntry>>
     @Query("SELECT * FROM diary_entries WHERE deleted_at IS NOT NULL") fun observeDeleted(): Flow<List<DiaryEntry>>
     @Query("SELECT * FROM diary_entries WHERE delete_batch = :batch") suspend fun inBatch(batch: String): List<DiaryEntry>
     @Query("SELECT DISTINCT delete_batch FROM diary_entries WHERE deleted_at IS NOT NULL AND deleted_at < :before") suspend fun expiredBatches(before: Long): List<String>

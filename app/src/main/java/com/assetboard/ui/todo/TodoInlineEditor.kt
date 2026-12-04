@@ -157,7 +157,7 @@ fun TodoInlineEditor(
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
             // The box as it stands; ticking it waits until the edit is over.
-            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(TodoCheckWidth), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(22.dp).clip(CircleShape).border(1.8.dp, if (todo.important) cs.error else cs.outline, CircleShape))
             }
             val titleStyle = todoTitleStyle.copy(color = cs.onSurface)
@@ -183,7 +183,7 @@ fun TodoInlineEditor(
         }
         lines.forEachIndexed { i, line ->
             key(line.key) {
-                Row(Modifier.fillMaxWidth().padding(start = 13.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = (TodoCheckWidth - 14.dp) / 2), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(14.dp).clip(CircleShape)
                             .background(if (line.done) cs.primary else cs.surface.copy(alpha = 0f))
@@ -192,7 +192,7 @@ fun TodoInlineEditor(
                     ) {
                         if (line.done) Icon(Icons.Default.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
                     }
-                    Spacer(Modifier.width(13.dp))
+                    Spacer(Modifier.width((TodoCheckWidth - 14.dp) / 2))
                     // Straight on the card, as the items read when not being edited; a hairline under the text marks the field.
                     val rule = cs.outlineVariant
                     Box(
@@ -220,16 +220,8 @@ fun TodoInlineEditor(
                 if (lines.isEmpty()) "回车添加检查项" else "回车添加 · 空项回车结束 · 行首退格删除",
                 style = MaterialTheme.typography.labelSmall, color = cs.outline, modifier = Modifier.weight(1f),
             )
-            if (onUndo != null) {
-                Text(
-                    "撤销", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClickLabel = "撤销，拆回原来的待办", onClick = onUndo).padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-            Text(
-                "保存", style = MaterialTheme.typography.labelLarge, color = cs.primary,
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onDone).padding(horizontal = 12.dp, vertical = 6.dp),
-            )
+            if (onUndo != null) androidx.compose.material3.TextButton(onClick = onUndo) { Text("撤销") }
+            androidx.compose.material3.TextButton(onClick = onDone) { Text("保存") }
         }
     }
 }

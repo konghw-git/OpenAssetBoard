@@ -417,7 +417,8 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                 SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 12.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
                         CheckCircle(
-                            checked = done, important = t.important, repeat = t.kind == TodoKind.REPEAT_SOURCE,
+                            checked = done, important = t.important, label = t.title, repeat = t.kind == TodoKind.REPEAT_SOURCE,
+                            enabled = record || (t.kind == TodoKind.ORDINARY && done) || !ended,
                             onToggle = { if (record || (t.kind == TodoKind.ORDINARY && done)) vm.uncomplete() else if (!ended) vm.complete() },
                         )
                         var title by rememberSaveable(t.id) { mutableStateOf(t.title) }
@@ -434,7 +435,7 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                         )
                     }
                     var notes by rememberSaveable(t.id) { mutableStateOf(t.notes) }
-                    Box(Modifier.padding(start = 44.dp, top = 4.dp)) {
+                    Box(Modifier.padding(start = TodoCheckWidth, top = 4.dp)) {
                         if (notes.isEmpty() && editable) Text("备注", style = MaterialTheme.typography.bodyMedium, color = cs.outline)
                         BasicTextField(
                             value = notes,
@@ -727,7 +728,7 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, editable: Bool
         LocalChecklistDrag.current.preview(todoId, items).forEach { item ->
             key(item.id) {
             Row(Modifier.fillMaxWidth().checklistRow(item, handle = false).slideToPlace().dissolvable(checklistKey(item.id)).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CheckCircle(item.done, false, onToggle = { if (editable) vm.toggleItem(item.id) })
+                CheckCircle(item.done, false, item.text, onToggle = { vm.toggleItem(item.id) }, enabled = editable)
                 var text by remember(item.id) { mutableStateOf(item.text) }
                 var focused by remember(item.id) { mutableStateOf(false) }
                 // Emptied, the row falls back to the words the database has: a blank item would

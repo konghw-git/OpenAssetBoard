@@ -22,9 +22,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +37,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -89,6 +89,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -110,7 +118,6 @@ import com.assetboard.data.DiaryEntry
 import com.assetboard.data.WeekSession
 import com.assetboard.data.Weeks
 import com.assetboard.domain.AiAction
-import com.assetboard.domain.Habit
 import com.assetboard.domain.Money
 import com.assetboard.domain.Mood
 import com.assetboard.domain.WeekStats
@@ -134,7 +141,7 @@ import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.iconVector
 import com.assetboard.ui.components.rememberAmbient
-import com.assetboard.ui.components.tint
+import androidx.compose.ui.platform.LocalDensity
 import com.assetboard.ui.diary.ExtractSheet
 import com.assetboard.ui.notes.ExtractOrigin
 import com.assetboard.ui.notes.NoteCard
@@ -239,8 +246,8 @@ fun WeekScreen(
                     if (on) {
                         DoneButton(done)
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            HeaderAction(
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (text.isBlank()) HeaderAction(
                                 Icons.Outlined.AutoAwesome,
                                 if (text.isBlank()) "AI生成复盘" else "AI更新复盘",
                                 { if (aiBusy == null && status == WeekSession.Status.READY) chooseSources = true },
@@ -252,8 +259,26 @@ fun WeekScreen(
                                     runCatching { focus.requestFocus() }
                                 }
                             })
-                            if (text.isNotBlank()) HeaderAction(Icons.Outlined.Lightbulb, "提炼到笔记", { extracting = ExtractOrigin.week(start) to text })
-                            if (review != null && status != WeekSession.Status.UNSAVED) HeaderAction(Icons.Outlined.Delete, "删除这篇复盘", { askDelete = true })
+                            if (text.isNotBlank() || (review != null && status != WeekSession.Status.UNSAVED)) {
+                                var more by remember(start) { mutableStateOf(false) }
+                                Box {
+                                    HeaderAction(Icons.Outlined.MoreHoriz, "更多复盘操作", { more = true })
+                                    DropdownMenu(more, { more = false }) {
+                                        if (text.isNotBlank()) {
+                                            DropdownMenuItem(text = { Text("AI 更新复盘") }, leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
+                                                enabled = aiBusy == null && status == WeekSession.Status.READY,
+                                                onClick = { more = false; chooseSources = true })
+                                            DropdownMenuItem(text = { Text("提炼到笔记") }, leadingIcon = { Icon(Icons.Outlined.Lightbulb, null) },
+                                                onClick = { more = false; extracting = ExtractOrigin.week(start) to text })
+                                        }
+                                        if (review != null && status != WeekSession.Status.UNSAVED) {
+                                            DropdownMenuItem(text = { Text("删除这篇复盘", color = cs.error) },
+                                                leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                                                onClick = { more = false; askDelete = true })
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -303,10 +328,9 @@ fun WeekScreen(
             }
             Section("复盘") {
                 AiStreamPreview(aiBusy != null, aiPreview, aiStatus, vm::cancelAi)
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(
                         onClick = { chooseSources = true },
@@ -487,7 +511,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 private fun DoneButton(onClick: () -> Unit) {
     val extra = AppTheme.extra
     Row(
-        Modifier.height(42.dp).clip(RoundedCornerShape(50)).background(Brush.linearGradient(listOf(extra.heroEnd, extra.heroStart))).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(50)).background(extra.heroStart).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Default.Check, null, tint = extra.onHero, modifier = Modifier.size(18.dp))
@@ -532,25 +556,46 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
         }
         Spacer(Modifier.height(12.dp))
         val s = stats
-        Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile("日记", if (s == null) "…" else if (s.diaryOf == 0) "–" else "${s.diaryDays}/${s.diaryOf}", "天")
-            Tile("完成待办", s?.todosDone?.toString() ?: "…", "件")
-        }
-        if (s != null && (s.hasWeights || s.netWorthNow != null)) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (s.hasWeights) Tile("体重", s.weightChangeG?.let { Health.kgDelta(it) } ?: "记录不足", if (s.weightChangeG != null) "kg" else "")
-                s.netWorthChange?.let { change ->
-                    Tile("本周净资产变动", amount((if (change > 0) "+" else "") + Money.short(change)), "", onClick = { showAccounts = true })
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = AppTheme.spacing.sm)) {
+            val stack = maxWidth < 112.dp * LocalDensity.current.fontScale * 2 + AppTheme.spacing.sm
+            FlowRow(maxItemsInEachRow = if (stack) 1 else 2,
+                horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
+                val tile = Modifier.weight(1f)
+                Tile("日记", if (s == null) "…" else if (s.diaryOf == 0) "–" else "${s.diaryDays}/${s.diaryOf}", "天", tile)
+                Tile("完成待办", s?.todosDone?.toString() ?: "…", "件", tile)
+                if (s?.hasWeights == true) Tile("体重", s.weightChangeG?.let { Health.kgDelta(it) } ?: "记录不足", if (s.weightChangeG != null) "kg" else "", tile)
+                s?.netWorthChange?.let { change ->
+                    Tile("本周净资产变动", amount((if (change > 0) "+" else "") + Money.short(change)), "", tile, onClick = { showAccounts = true })
                 }
             }
         }
-        if (s != null) {
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                s.habits.forEach { (h, n) ->
-                    val rest = s.habitRestDays[h] ?: 0
-                    HabitCount(h, n, (s.diaryOf - rest).coerceAtLeast(1), rest, compact = s.habits.size > 6)
+        if (s != null && s.habits.isNotEmpty()) {
+            var expanded by rememberSaveable(start) { mutableStateOf(false) }
+            Spacer(Modifier.height(AppTheme.spacing.md))
+            HorizontalDivider(Modifier.padding(horizontal = AppTheme.spacing.sm), color = extra.onHero.copy(alpha = 0.2f))
+            Row(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                    .clickable(role = Role.Button, onClickLabel = if (expanded) "收起明细" else "展开明细") { expanded = !expanded }
+                    .heightIn(min = 48.dp).padding(horizontal = AppTheme.spacing.md),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
+            ) {
+                Text("每日指标", color = extra.onHero, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text("打卡 ${s.habits.values.sum()} 次", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+                    tint = extra.onHeroMuted, modifier = Modifier.size(18.dp))
+            }
+            if (expanded) {
+                s.habits.forEach { (habit, days) ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = AppTheme.spacing.md, vertical = AppTheme.spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
+                        Icon(habit.iconVector, null, tint = extra.onHeroMuted, modifier = Modifier.size(18.dp))
+                        Text(habit.label, style = MaterialTheme.typography.bodyMedium, color = extra.onHero, modifier = Modifier.weight(1f))
+                        val rest = s.habitRestDays[habit] ?: 0
+                        val count = if (rest > 0) "$days 天 · 休息 $rest 天" else "$days 天"
+                        Text(count, style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+                    }
                 }
             }
         }
@@ -559,10 +604,10 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
 }
 
 @Composable
-private fun RowScope.Tile(label: String, value: String, unit: String, onClick: (() -> Unit)? = null) {
+private fun Tile(label: String, value: String, unit: String, modifier: Modifier, onClick: (() -> Unit)? = null) {
     val extra = AppTheme.extra
     Column(
-        Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.12f))
+        modifier.clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.12f))
             .then(if (onClick == null) Modifier else Modifier.clickable(onClickLabel = "查看账户明细", onClick = onClick))
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
@@ -571,7 +616,9 @@ private fun RowScope.Tile(label: String, value: String, unit: String, onClick: (
             if (onClick != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(16.dp))
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(value, style = MaterialTheme.typography.titleLarge, color = extra.onHero, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(value, style = MaterialTheme.typography.titleLarge, color = extra.onHero, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, modifier = Modifier.weight(1f, fill = false),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 15.sp, maxFontSize = MaterialTheme.typography.titleLarge.fontSize))
             if (unit.isNotEmpty()) Text(" $unit", style = MaterialTheme.typography.bodySmall, color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 3.dp))
         }
     }
@@ -606,23 +653,6 @@ private fun WeekAccountsSheet(start: LocalDate, stats: WeekStats, onOpenAccount:
             }
             TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
-    }
-}
-
-/** A habit's icon over how many days it was ticked, and its rest days; a full week glows. */
-@Composable
-private fun HabitCount(h: Habit, n: Int, of: Int, rest: Int, compact: Boolean) {
-    val extra = AppTheme.extra
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(if (compact) 34.dp else 38.dp).clip(CircleShape).background(if (n > 0) h.tint.copy(alpha = 0.28f + 0.5f * (n.toFloat() / of).coerceAtMost(1f)) else Color.White.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(h.iconVector, h.label, tint = if (n > 0) Color.White else extra.onHeroMuted, modifier = Modifier.size(19.dp))
-        }
-        Spacer(Modifier.height(4.dp))
-        Text("$n 天", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted)
-        if (rest > 0) Text("休 $rest", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted.copy(alpha = 0.7f))
     }
 }
 

@@ -55,12 +55,17 @@ fun NoteSearchScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val tint = MaterialTheme.colorScheme.primary
     EntrySearch(
         title = "搜索笔记", prompt = "搜索标题和正文，包括 #标签", countLabel = { "$it 篇笔记" },
-        search = repo::search, rowKey = { it.id }, onBack = onBack,
-    ) { note, term ->
+        dateLabel = "更新日期", search = repo::searchResults, rowKey = { it.id }, onBack = onBack,
+        reader = { note, term, close ->
+            val titleEnd = note.body.indexOf(note.title).let { if (it < 0) 0 else it + note.title.length }
+            SearchEntryReader(note.title, note.body, term, isNote = true, onBack = close,
+                onOpen = { close(); onOpen(note.id) }, previewStart = titleEnd)
+        },
+    ) { note, term, read ->
         val body = remember(note.body, term, tint) {
             highlight(snippet(note.body.substringAfter(note.title, note.body).trim(), term), term, tint)
         }
-        NoteCard(note, topics, { onOpen(note.id) }, preview = body)
+        NoteCard(note, topics, read, preview = body)
     }
 }
 

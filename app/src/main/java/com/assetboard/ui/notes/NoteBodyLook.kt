@@ -185,7 +185,7 @@ class NoteBodyLook(
     private fun tags(source: String, line: Line, style: (Int, Int, SpanStyle) -> Unit) {
         val from = line.contentStart.coerceIn(0, source.length)
         val to = line.end.coerceIn(from, source.length)
-        if (from >= to) return
+        if (from >= to || '#' !in line.raw) return
         for (m in NoteText.TAG.findAll(source.substring(from, to))) {
             style(from + m.range.first, from + m.range.last + 1, SpanStyle(color = accent, fontWeight = FontWeight.Medium))
         }
