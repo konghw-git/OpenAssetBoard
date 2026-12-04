@@ -107,8 +107,13 @@ class WeekReadingTest {
         compose.waitUntil(8_000) { compose.onAllNodesWithText("0 字").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("上一周").performClick()
         compose.waitUntil(8_000) { compose.onAllNodesWithText(Weeks.title(current.minusWeeks(1))).fetchSemanticsNodes().isNotEmpty() }
+        // The week's statistics and its editor load separately and can move the button.
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithText("0/7").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("0 字").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("安排下周待办").performScrollTo().performClick()
-        compose.onNodeWithText(current.plusWeeks(1).toString()).assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(current.plusWeeks(1).toString()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("未确认的待办")
         compose.onNodeWithText("取消").performClick()
         runBlocking(c.gate.bound()) { assertTrue(c.todos.loadOnce().todos.isEmpty()) }

@@ -151,8 +151,7 @@ class TopicDeckManageTest {
         val c = show()
         val ids = runBlocking { c.db.noteDao().topics() }
         drag(ids.first { it.name == "读书" }.id, dx = 0f, dy = 260f)
-        compose.mainClock.advanceTimeBy(500)
-        assertEquals(listOf("健身", "读书", "投资"), topics(c))
+        compose.waitUntil(5_000) { topics(c) == listOf("健身", "读书", "投资") }
     }
 
     @Test fun theAllAndUnsortedRowsOnlyFilter() {
