@@ -15,13 +15,22 @@ import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.rememberAmbient
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.tint
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -455,8 +464,8 @@ fun DiaryScreen(
                         alpha = 1f - abs(shift.value) * 0.85f
                     }
                     .verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 16.dp)
-                    .padding(top = 12.dp + with(LocalDensity.current) { pull.pulled.toDp() }, bottom = if (editing) TabPageBottomInset + toolbarHeight + 16.dp else 48.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(top = 8.dp + with(LocalDensity.current) { pull.pulled.toDp() }, bottom = if (editing) TabPageBottomInset + toolbarHeight + 16.dp else 48.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Part of the page, above the text, so it scrolls away with it; put away while writing.
                 if (!editing) {
@@ -588,6 +597,9 @@ private fun DayCard(
     onOpenNote: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val settings = LocalContainer.current.settings
+    val collapsed by settings.compactDiaryCard.collectAsStateWithLifecycle()
     val stocktakes by vm.stocktakes.collectAsStateWithLifecycle()
     val review by vm.weekReview.collectAsStateWithLifecycle()
     val completed by vm.completed.collectAsStateWithLifecycle()
@@ -595,149 +607,295 @@ private fun DayCard(
     val fromDay by vm.fromDay.collectAsStateWithLifecycle()
     var open by rememberSaveable(date) { mutableStateOf<DayFold?>(null) }
     fun toggle(f: DayFold) { open = if (open == f) null else f }
-    val shape = RoundedCornerShape(24.dp)
-    Column(
+    val chosenMood = Mood.of(entry?.mood)
+    val canMood = !date.isAfter(today)
+    val shape = RoundedCornerShape(if (collapsed) 18.dp else 22.dp)
+    Box(
         Modifier
             .fillMaxWidth()
-            .glass(shape, glass, cs.surface.copy(alpha = 0.06f), elevation = AppTheme.elevation.card)
+            .glass(shape, glass, cs.surface.copy(alpha = 0.04f), elevation = AppTheme.elevation.card)
             .clip(shape)
-            .animateContentSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .drawBehind {
+                drawRect(
+                    Brush.horizontalGradient(
+                        listOf(
+                            cs.primary.copy(alpha = if (dark) 0.06f else 0.035f),
+                            Color.Transparent,
+                            cs.secondary.copy(alpha = if (dark) 0.05f else 0.03f),
+                        ),
+                    ),
+                )
+            }
+            .animateContentSize(tween(Motion.MEDIUM, easing = Motion.Emphasized)),
     ) {
-        val mood = !date.isAfter(today)
-        if (mood) MoodLine(Mood.of(entry?.mood), today = date == today) { vm.setMood(it) }
-        habits?.let {
-            if (mood) CardRule()
-            androidx.compose.runtime.key(date) {
-                DiaryHabits(date, it, if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null)
-            }
-        }
-        if (mood || habits != null) CardRule()
-        // Three figures side by side, parted by hairlines rather than boxed one by one.
-        DayFigures { tile, inline, rule ->
-            val last = stocktakes.lastOrNull()
-            DayTile(
-                Icons.Outlined.Checklist,
-                if (last != null && stocktakes.size > 1) "盘点 ${stocktakes.size} 次" else "当天盘点",
-                last?.let { amount("¥" + Money.short(it.point.netWorth)) } ?: if (date == today) "去盘点" else "没有盘点",
-                note = last?.let { s -> s.change?.takeIf { it != 0L }?.let { amount(Money.format(it, signed = true)) } ?: Dates.time(s.point.snapshot.at) },
-                tint = cs.primary,
-                muted = last == null,
-                modifier = tile, inline = inline,
-                active = open == DayFold.STOCKTAKES,
-                onClick = when {
-                    stocktakes.size > 1 -> ({ toggle(DayFold.STOCKTAKES) })
-                    last != null -> ({ onOpenStocktake(last.point.snapshot.id) })
-                    date == today -> onStocktake
-                    else -> null
-                },
+        if (collapsed) {
+            CollapsedDayStrip(
+                mood = chosenMood.takeIf { canMood },
+                canMood = canMood,
+                habits = habits,
+                stocktakes = stocktakes,
+                completedCount = completed.size,
+                notesCount = fromDay.size,
+                yearsCount = onThisDay.size,
+                onExpand = { settings.setBool(settings.compactDiaryCard, false) },
             )
-            rule()
-            val first = review?.body?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
-            DayTile(
-                Icons.Outlined.ViewWeek,
-                "周复盘",
-                if (first != null) "已写" else "去写",
-                note = first ?: Weeks.shortTitle(Weeks.start(date)),
-                tint = cs.secondary,
-                muted = first == null,
-                modifier = tile, inline = inline,
-                onClick = onOpenWeek,
-            )
-            rule()
-            DayTile(
-                Icons.Outlined.TaskAlt,
-                "完成待办",
-                "${completed.size} 项",
-                note = completed.firstOrNull()?.title,
-                tint = cs.tertiary,
-                muted = completed.isEmpty(),
-                active = open == DayFold.DONE,
-                modifier = tile, inline = inline,
-                onClick = if (completed.isNotEmpty()) ({ toggle(DayFold.DONE) }) else null,
-            )
+            return@Box
         }
-        if (fromDay.isNotEmpty() || onThisDay.isNotEmpty()) {
-            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (fromDay.isNotEmpty()) FoldChip(Icons.Outlined.AutoStories, "提炼的笔记 ${fromDay.size}", open == DayFold.NOTES) { toggle(DayFold.NOTES) }
-                if (onThisDay.isNotEmpty()) FoldChip(Icons.Outlined.History, "那年今日 ${onThisDay.size}", open == DayFold.YEARS) { toggle(DayFold.YEARS) }
-            }
-        }
-        when (open) {
-            DayFold.STOCKTAKES -> FoldList {
-                stocktakes.asReversed().forEach { record ->
-                    val point = record.point
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onOpenStocktake(point.snapshot.id) }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(Dates.time(point.snapshot.at) + " 盘点", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Text(amount(Money.format(point.netWorth)), style = MaterialTheme.typography.bodyMedium)
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
-                    }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (canMood) {
+                MoodLine(
+                    mood = chosenMood,
+                    today = date == today,
+                    onPick = { vm.setMood(it) },
+                    onCollapse = { settings.setBool(settings.compactDiaryCard, true) },
+                )
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("当日概览", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    CardFoldButton(collapsed = false) { settings.setBool(settings.compactDiaryCard, true) }
                 }
             }
-            DayFold.DONE -> FoldList {
-                completed.forEach { t ->
-                    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(18.dp).clip(CircleShape).background(cs.tertiary), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Check, null, tint = cs.onTertiary, modifier = Modifier.size(12.dp))
+            habits?.let {
+                androidx.compose.runtime.key(date) {
+                    DiaryHabits(date, it, if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null)
+                }
+            }
+            // Three compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
+            DayFigures { tile, inline ->
+                val last = stocktakes.lastOrNull()
+                DayTile(
+                    icon = Icons.Outlined.Checklist,
+                    label = if (last != null && stocktakes.size > 1) "盘点 ${stocktakes.size} 次" else "当天盘点",
+                    value = last?.let { amount("¥" + Money.short(it.point.netWorth)) } ?: if (date == today) "去盘点" else "未盘点",
+                    note = last?.let { s -> s.change?.takeIf { it != 0L }?.let { amount(Money.format(it, signed = true)) } ?: Dates.time(s.point.snapshot.at) },
+                    tint = cs.primary,
+                    muted = last == null,
+                    modifier = tile,
+                    inline = inline,
+                    expandable = stocktakes.size > 1,
+                    active = open == DayFold.STOCKTAKES,
+                    onClick = when {
+                        stocktakes.size > 1 -> ({ toggle(DayFold.STOCKTAKES) })
+                        last != null -> ({ onOpenStocktake(last.point.snapshot.id) })
+                        date == today -> onStocktake
+                        else -> null
+                    },
+                )
+                val first = review?.body?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+                DayTile(
+                    icon = Icons.Outlined.ViewWeek,
+                    label = "周复盘",
+                    value = if (first != null) "已写" else "去写",
+                    note = first ?: Weeks.shortTitle(Weeks.start(date)),
+                    tint = cs.secondary,
+                    muted = first == null,
+                    modifier = tile,
+                    inline = inline,
+                    onClick = onOpenWeek,
+                )
+                DayTile(
+                    icon = Icons.Outlined.TaskAlt,
+                    label = "完成待办",
+                    value = "${completed.size} 项",
+                    note = completed.firstOrNull()?.title,
+                    tint = cs.tertiary,
+                    muted = completed.isEmpty(),
+                    expandable = completed.isNotEmpty(),
+                    active = open == DayFold.DONE,
+                    modifier = tile,
+                    inline = inline,
+                    onClick = if (completed.isNotEmpty()) ({ toggle(DayFold.DONE) }) else null,
+                )
+            }
+            if (fromDay.isNotEmpty() || onThisDay.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (fromDay.isNotEmpty()) FoldChip(Icons.Outlined.AutoStories, "提炼的笔记 ${fromDay.size}", open == DayFold.NOTES) { toggle(DayFold.NOTES) }
+                    if (onThisDay.isNotEmpty()) FoldChip(Icons.Outlined.History, "那年今日 ${onThisDay.size}", open == DayFold.YEARS) { toggle(DayFold.YEARS) }
+                }
+            }
+            when (open) {
+                DayFold.STOCKTAKES -> FoldList {
+                    stocktakes.asReversed().forEachIndexed { idx, record ->
+                        if (idx > 0) FoldRule()
+                        val point = record.point
+                        Row(
+                            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall)
+                                .clickable { onOpenStocktake(point.snapshot.id) }.padding(horizontal = 4.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(Dates.time(point.snapshot.at) + " 盘点", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Text(amount(Money.format(point.netWorth)), style = MaterialTheme.typography.bodySmall.merge(com.assetboard.ui.theme.NumberStyle), fontWeight = FontWeight.Medium)
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(16.dp))
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(t.title, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                     }
                 }
-            }
-            DayFold.NOTES -> FoldList {
-                fromDay.forEach { n ->
-                    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { onOpenNote(n.id) }.padding(vertical = 6.dp)) {
-                        Text(n.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        NoteText.preview(n.body).takeIf { it.isNotEmpty() }?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DayFold.DONE -> FoldList {
+                    completed.forEachIndexed { idx, t ->
+                        if (idx > 0) FoldRule()
+                        Row(Modifier.padding(horizontal = 2.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Check, null, tint = cs.tertiary, modifier = Modifier.size(11.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(t.title, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
                         }
                     }
                 }
-            }
-            DayFold.YEARS -> FoldList {
-                onThisDay.forEach { e ->
-                    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { vm.open(LocalDate.parse(e.date)) }.padding(vertical = 6.dp)) {
-                        Text(e.date.take(4), style = MaterialTheme.typography.labelLarge, color = cs.primary, modifier = Modifier.width(48.dp))
-                        Text(e.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DayFold.NOTES -> FoldList {
+                    fromDay.forEachIndexed { idx, n ->
+                        if (idx > 0) FoldRule()
+                        Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).clickable { onOpenNote(n.id) }.padding(horizontal = 4.dp, vertical = 5.dp)) {
+                            Text(n.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            NoteText.preview(n.body).takeIf { it.isNotEmpty() }?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
+                DayFold.YEARS -> FoldList {
+                    onThisDay.forEachIndexed { idx, e ->
+                        if (idx > 0) FoldRule()
+                        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).clickable { vm.open(LocalDate.parse(e.date)) }.padding(horizontal = 4.dp, vertical = 5.dp)) {
+                            Text(e.date.take(4), style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle), color = cs.primary, modifier = Modifier.width(44.dp))
+                            Text(e.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                null -> Unit
             }
-            null -> Unit
         }
     }
 }
 
-/** A hairline between the day card's parts, fading out toward both ends. */
+/** Single-line summary ribbon when the user folds the day card out of the way for writing. */
 @Composable
-private fun CardRule() {
-    val color = MaterialTheme.colorScheme.outlineVariant
+private fun CollapsedDayStrip(
+    mood: Mood?,
+    canMood: Boolean,
+    habits: HabitDay?,
+    stocktakes: List<DayStocktake>,
+    completedCount: Int,
+    notesCount: Int,
+    yearsCount: Int,
+    onExpand: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val last = stocktakes.lastOrNull()
+    val netWorth = last?.let { amount("¥" + Money.short(it.point.netWorth)) }
+    val summary = buildAnnotatedString {
+        var any = false
+        fun sep() {
+            if (any) withStyle(SpanStyle(color = cs.outline)) { append(" · ") }
+            any = true
+        }
+        if (mood != null) {
+            sep()
+            withStyle(SpanStyle(color = cs.onSurface, fontWeight = FontWeight.SemiBold)) { append("${mood.emoji} ${mood.label}") }
+        } else if (canMood) {
+            sep()
+            withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("记录心情") }
+        }
+        habits?.let { h ->
+            sep()
+            withStyle(SpanStyle(color = cs.primary, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")) {
+                append(if (h.due == 0) "休息日" else "指标 ${h.done} / ${h.due}")
+            }
+        }
+        netWorth?.let { w ->
+            sep()
+            withStyle(SpanStyle(color = cs.onSurface, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")) { append(w) }
+        }
+        if (completedCount > 0) {
+            sep()
+            withStyle(SpanStyle(color = cs.tertiary, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")) { append("$completedCount 项") }
+        }
+        if (notesCount > 0) {
+            sep()
+            withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("笔记 $notesCount") }
+        }
+        if (yearsCount > 0) {
+            sep()
+            withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("往年 $yearsCount") }
+        }
+        if (!any) withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("当日概览") }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .pressScale(source, 0.99f)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClickLabel = "展开今日概览",
+                onClick = onExpand,
+            )
+            .heightIn(min = 42.dp)
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(summary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.size(24.dp).clip(CircleShape).background(cs.surfaceContainerHigh.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Default.ExpandMore, "展开今日概览", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun CardFoldButton(collapsed: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val desc = if (collapsed) "展开今日概览" else "收起今日概览"
     Box(
-        Modifier.padding(vertical = 8.dp).fillMaxWidth().height(1.dp).drawBehind {
-            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, color, color, Color.Transparent)))
-        },
-    )
+        Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = desc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(24.dp).clip(CircleShape).background(cs.surfaceContainerHigh.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (collapsed) Icons.Default.ExpandMore else Icons.Default.KeyboardArrowUp,
+                null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
 }
 
-/** Switch to ledger rows when three equal columns would split short Chinese labels. */
+/** Switch to compact inline rows only when three equal bento tiles would squeeze labels on narrow large-font screens. */
 @Composable
-private fun DayFigures(content: @Composable (Modifier, Boolean, @Composable () -> Unit) -> Unit) {
-    val divider = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+private fun DayFigures(content: @Composable (Modifier, Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth / LocalDensity.current.fontScale < 285.dp) {
-            Column { content(Modifier.fillMaxWidth(), true) {} }
+        if (maxWidth / LocalDensity.current.fontScale < 235.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) { content(Modifier.fillMaxWidth(), true) }
         } else {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                content(Modifier.weight(1f).fillMaxHeight(), false) {
-                    Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(28.dp).background(divider))
-                }
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                content(Modifier.weight(1f).fillMaxHeight(), false)
             }
         }
     }
 }
+
 @Composable
 private fun DayTile(
     icon: ImageVector,
@@ -748,38 +906,101 @@ private fun DayTile(
     modifier: Modifier,
     inline: Boolean,
     muted: Boolean = false,
+    expandable: Boolean = false,
     active: Boolean = false,
     onClick: (() -> Unit)?,
 ) {
     val cs = MaterialTheme.colorScheme
-    val bg by animateColorAsState(tint.copy(alpha = if (active) 0.14f else 0f), tween(200), label = "tile")
-    val surface = modifier.clip(MaterialTheme.shapes.small).background(bg)
-        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-        .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 4.dp)
-    val title = @Composable {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-        }
-    }
-    val figure = @Composable {
-        Text(value, style = MaterialTheme.typography.titleSmall.merge(com.assetboard.ui.theme.NumberStyle),
-            fontWeight = FontWeight.SemiBold, color = if (onClick != null && muted) cs.primary else cs.onSurface)
-    }
-    val detail = @Composable {
-        note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    val dark = cs.background.luminance() < 0.5f
+    val interactive = onClick != null
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(12.dp)
+    val bg by animateColorAsState(
+        when {
+            active -> tint.copy(alpha = if (dark) 0.22f else 0.13f)
+            interactive -> tint.copy(alpha = if (dark) 0.11f else 0.06f)
+            else -> cs.onSurface.copy(alpha = if (dark) 0.05f else 0.028f)
+        },
+        tween(Motion.SHORT),
+        label = "tileBg",
+    )
+    val border by animateColorAsState(
+        when {
+            active -> tint.copy(alpha = 0.42f)
+            interactive -> tint.copy(alpha = if (dark) 0.24f else 0.14f)
+            else -> cs.outlineVariant.copy(alpha = 0.36f)
+        },
+        tween(Motion.SHORT),
+        label = "tileBorder",
+    )
+    val chevronTurn by animateFloatAsState(if (active) 180f else 0f, tween(Motion.SHORT), label = "tileChevron")
+    val surface = modifier
+        .then(if (interactive) Modifier.pressScale(source, 0.97f) else Modifier)
+        .clip(shape)
+        .background(bg)
+        .border(0.6.dp, border, shape)
+        .then(
+            if (interactive) {
+                Modifier.clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            } else {
+                Modifier
+            },
+        )
+    val valueStyle = (if (value.length >= 9) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall)
+        .merge(com.assetboard.ui.theme.NumberStyle)
+    val valueColor = when {
+        interactive && muted -> tint
+        muted -> cs.onSurfaceVariant
+        else -> cs.onSurface
     }
     if (inline) {
-        Row(surface, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { title(); detail() }
-            figure()
+        Row(
+            surface.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                note?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(value, style = valueStyle, fontWeight = FontWeight.SemiBold, color = valueColor, maxLines = 1, softWrap = false)
+                if (interactive) {
+                    Icon(
+                        if (expandable) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        null,
+                        tint = tint.copy(alpha = 0.72f),
+                        modifier = Modifier.size(14.dp).rotate(if (expandable) chevronTurn else 0f),
+                    )
+                }
+            }
         }
     } else {
-        Column(surface, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            title()
-            figure()
-            detail()
+        Column(
+            surface.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (interactive) {
+                    Icon(
+                        if (expandable) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        null,
+                        tint = tint.copy(alpha = 0.68f),
+                        modifier = Modifier.size(12.dp).rotate(if (expandable) chevronTurn else 0f),
+                    )
+                }
+            }
+            Text(value, style = valueStyle, fontWeight = FontWeight.SemiBold, color = valueColor, maxLines = 1, softWrap = false)
+            note?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -788,25 +1009,42 @@ private fun DayTile(
 @Composable
 private fun FoldChip(icon: ImageVector, text: String, open: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(220), label = "foldChip")
+    val turn by animateFloatAsState(if (open) 180f else 0f, tween(Motion.SHORT), label = "foldChip")
+    val shape = RoundedCornerShape(50)
     Row(
         Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(shape)
             .background(cs.primary.copy(alpha = if (open) 0.16f else 0.07f))
+            .border(0.6.dp, cs.primary.copy(alpha = if (open) 0.35f else 0.16f), shape)
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(text, style = MaterialTheme.typography.labelMedium, color = cs.primary)
-        Icon(Icons.Default.ExpandMore, null, tint = cs.primary, modifier = Modifier.size(16.dp).rotate(turn))
+        Icon(icon, null, tint = cs.primary, modifier = Modifier.size(13.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text, style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.Medium)
+        Icon(Icons.Default.ExpandMore, null, tint = cs.primary, modifier = Modifier.size(15.dp).rotate(turn))
     }
 }
 
 @Composable
 private fun FoldList(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, start = 2.dp)) { content() }
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cs.onSurface.copy(alpha = if (dark) 0.055f else 0.03f))
+            .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.4f), shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) { content() }
+}
+
+@Composable
+private fun FoldRule() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(0.5.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)))
 }
 
 /** How long the 撤销 of an AI edit, or a note just extracted into, stays offered: long enough to read and reach. */
@@ -816,102 +1054,233 @@ private const val NOTICE_MS = 4_000L
 @Composable
 private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Unit)?) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val spacing = AppTheme.spacing
     var expanded by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.SHORT), label = "habitsTurn")
     if (checking && onCheck != null) HabitCheckInSheet(date, day, onCheck) { checking = false }
-    Column(Modifier.fillMaxWidth()) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cs.onSurface.copy(alpha = if (dark) 0.055f else 0.032f))
+            .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.42f), shape),
+    ) {
         Row(
-            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+            Modifier
+                .fillMaxWidth()
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "收起指标明细" else "展开指标明细") { expanded = !expanded }
                 .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                .heightIn(min = 48.dp).padding(horizontal = spacing.xs),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("每日指标", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-            if (day.due > 0) {
-                LinearProgressIndicator(
-                    progress = { (day.done.toFloat() / day.due).coerceIn(0f, 1f) },
-                    modifier = Modifier.width(48.dp).height(4.dp).clearAndSetSemantics { },
-                    color = cs.primary, trackColor = cs.surfaceContainerHighest,
-                    drawStopIndicator = {},
-                )
-            }
-            Text(if (day.due == 0) "休息日" else "${day.done} / ${day.due}",
-                style = MaterialTheme.typography.labelLarge.merge(com.assetboard.ui.theme.NumberStyle), color = cs.primary)
-            Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp).rotate(if (expanded) 180f else 0f), tint = cs.onSurfaceVariant)
-        }
-        if (expanded) BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = spacing.xs, vertical = spacing.xs)) {
-            val columns = if (maxWidth / LocalDensity.current.fontScale >= 260.dp) 2 else 1
-            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                day.shown.chunked(columns).forEach { items ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
-                        items.forEach { habit ->
-                            val done = habit.key in day.checked
-                            val rest = !done && habit.key in day.skipped
-                            val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
-                            Row(Modifier.weight(1f).semantics(mergeDescendants = true) { stateDescription = status },
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                                if (rest) {
-                                    Text("休", Modifier.width(16.dp), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                                } else {
-                                    Icon(if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                        null, Modifier.size(16.dp), tint = if (done) cs.primary else cs.outline)
-                                }
-                                Text(habit.label, style = MaterialTheme.typography.bodyMedium, color = if (done) cs.onSurface else cs.onSurfaceVariant)
-                            }
+            Text("每日指标", style = MaterialTheme.typography.labelLarge, color = cs.onSurface, maxLines = 1)
+            Box(Modifier.weight(1f).clearAndSetSemantics { }, contentAlignment = Alignment.CenterEnd) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val pillW = if (day.shown.size <= 5) 11.dp else 8.dp
+                    day.shown.forEach { habit ->
+                        val done = habit.key in day.checked
+                        val rest = !done && habit.key in day.skipped
+                        val fill = when {
+                            done -> habit.tint
+                            rest -> cs.outline.copy(alpha = 0.24f)
+                            dark -> cs.onSurface.copy(alpha = 0.14f)
+                            else -> cs.onSurface.copy(alpha = 0.11f)
                         }
-                        if (items.size < columns) Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier
+                                .width(pillW)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(fill),
+                        )
                     }
                 }
             }
+            Text(
+                if (day.due == 0) "休息日" else "${day.done} / ${day.due}",
+                style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                fontWeight = FontWeight.SemiBold,
+                color = cs.primary,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp).rotate(turn), tint = cs.onSurfaceVariant)
         }
-        if (expanded && onCheck != null) TextButton(onClick = { checking = true }, modifier = Modifier.align(Alignment.End)) {
-            Text("去打卡")
+        if (expanded) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(0.5.dp).background(cs.outlineVariant.copy(alpha = 0.45f)))
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                val columns = if (maxWidth / LocalDensity.current.fontScale >= 240.dp) 2 else 1
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    day.shown.chunked(columns).forEach { items ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
+                            items.forEach { habit ->
+                                val done = habit.key in day.checked
+                                val rest = !done && habit.key in day.skipped
+                                val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
+                                Row(
+                                    Modifier.weight(1f).semantics(mergeDescendants = true) { stateDescription = status },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (rest) {
+                                        Box(
+                                            Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(cs.surfaceContainerHighest.copy(alpha = 0.85f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text("休", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = cs.onSurfaceVariant)
+                                        }
+                                    } else {
+                                        Icon(
+                                            if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = if (done) habit.tint else cs.outline.copy(alpha = 0.72f),
+                                        )
+                                    }
+                                    Text(
+                                        habit.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (done) cs.onSurface else cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (items.size < columns) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    if (onCheck != null) {
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                            val pillShape = RoundedCornerShape(50)
+                            Row(
+                                Modifier
+                                    .clip(pillShape)
+                                    .background(cs.primary.copy(alpha = 0.11f))
+                                    .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
+                                    .clickable(role = Role.Button) { checking = true }
+                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("去打卡", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 /**
- * The day's mood as five faces on the day card's first line; tapping the chosen one again clears
- * it. Only shown here, in the calendar and on the week's page: nothing adds it up.
+ * The day's mood as a sleek segmented capsule rail on the day card's first line; tapping the
+ * chosen one again clears it. Only shown here, in the calendar and on the week's page.
  */
 @Composable
-private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit) {
+private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit, onCollapse: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val haptic = LocalHapticFeedback.current
-    FlowRow(Modifier.fillMaxWidth().padding(start = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
-        Column {
-            Text(if (today) "今天心情" else "这天心情", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-            AnimatedContent(mood, transitionSpec = { (fadeIn() + slideInVertically { it / 2 }) togetherWith fadeOut() }, label = "moodLabel") { m ->
-                Text(m?.label ?: "点一下记下来", style = MaterialTheme.typography.titleSmall, color = if (m == null) cs.outline else cs.onSurface, maxLines = 1)
+    val title: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(if (today) "今天心情" else "这天心情", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 1)
+            AnimatedContent(
+                mood,
+                transitionSpec = { (fadeIn(tween(Motion.SHORT)) + scaleIn(tween(Motion.SHORT), initialScale = 0.9f)) togetherWith fadeOut(tween(120)) },
+                label = "moodLabel",
+            ) { m ->
+                if (m != null) {
+                    Text(
+                        m.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = if (dark) 0.20f else 0.11f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
             }
         }
-        Row { Mood.entries.forEach { m ->
-            val chosen = m == mood
-            val scale by animateFloatAsState(if (chosen) 1.22f else 1f, spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMediumLow), label = "moodScale")
-            val fade by animateFloatAsState(if (mood == null || chosen) 1f else 0.4f, tween(220), label = "moodFade")
-            val ring by animateColorAsState(if (chosen) cs.primary.copy(alpha = 0.16f) else Color.Transparent, tween(220), label = "moodRing")
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(ring)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        onPick(if (chosen) null else m)
-                    }
-                    .semantics {
-                        contentDescription = "心情：" + m.label
-                        selected = chosen
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(m.emoji, fontSize = 20.sp, modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale; alpha = fade })
+    }
+    val rail: @Composable (Modifier) -> Unit = { railModifier ->
+        val railShape = RoundedCornerShape(50)
+        Row(
+            railModifier
+                .clip(railShape)
+                .background(cs.surfaceContainerHighest.copy(alpha = if (dark) 0.48f else 0.56f))
+                .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f), railShape)
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Mood.entries.forEach { m ->
+                val chosen = m == mood
+                val scale by animateFloatAsState(
+                    when { chosen -> 1.10f; mood != null -> 0.92f; else -> 1f },
+                    spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMediumLow),
+                    label = "moodScale",
+                )
+                val fade by animateFloatAsState(if (mood == null || chosen) 1f else 0.42f, tween(Motion.SHORT), label = "moodFade")
+                val pillFill by animateColorAsState(
+                    if (chosen) (if (dark) cs.primaryContainer else cs.surfaceContainerLowest) else Color.Transparent,
+                    tween(Motion.SHORT),
+                    label = "moodPill",
+                )
+                val pillBorder by animateColorAsState(
+                    if (chosen) cs.primary.copy(alpha = if (dark) 0.48f else 0.34f) else Color.Transparent,
+                    tween(Motion.SHORT),
+                    label = "moodBorder",
+                )
+                Box(
+                    Modifier
+                        .size(29.dp)
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(0.8.dp, pillBorder, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onPick(if (chosen) null else m)
+                        }
+                        .semantics {
+                            contentDescription = "心情：" + m.label
+                            selected = chosen
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(m.emoji, fontSize = 16.sp, modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale; alpha = fade })
+                }
             }
-        } }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        if (maxWidth / LocalDensity.current.fontScale < 262.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { title() }
+                    CardFoldButton(collapsed = false, onClick = onCollapse)
+                }
+                rail(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(Modifier.weight(1f)) { title() }
+                rail(Modifier)
+                CardFoldButton(collapsed = false, onClick = onCollapse)
+            }
+        }
     }
 }
 
@@ -1098,7 +1467,7 @@ private fun DayHeader(
             }
         }
         if (!compact) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
                 onWrite?.let { Chip(Icons.Outlined.EditNote, if (entry?.body.isNullOrBlank()) "写日记" else "继续写", cs.primary, it) }
                 info.solarTerm?.let { Tag(it, cs.tertiary) }
                 info.festivals.forEach { Tag(it, cs.secondary) }
@@ -1143,7 +1512,7 @@ private fun Chip(icon: ImageVector, text: String, color: Color, onClick: (() -> 
             .clip(RoundedCornerShape(50))
             .background(color.copy(alpha = 0.10f))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = color, modifier = Modifier.size(14.dp))
@@ -1158,7 +1527,7 @@ private fun Tag(text: String, color: Color) {
         text,
         style = MaterialTheme.typography.labelMedium,
         color = color,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.10f)).padding(horizontal = 10.dp, vertical = 5.dp),
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.10f)).padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
 

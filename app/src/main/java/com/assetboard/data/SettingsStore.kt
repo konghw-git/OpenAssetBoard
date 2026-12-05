@@ -82,6 +82,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     /** Amounts read **** on the overview, wherever an amount is shown as such, and on the widget. */
     val hideAmounts = bool(KEY_HIDE_AMOUNTS, false)
     val compactTodos = bool(KEY_COMPACT_TODOS, false)
+    val compactDiaryCard = bool(KEY_COMPACT_DIARY_CARD, false)
     val showAssetBreakdown = bool(KEY_ASSET_BREAKDOWN, false)
     val showHealthTiles = bool(KEY_SHOW_HEALTH_TILES, true)
 
@@ -262,6 +263,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
             autoUpdateCheck -> KEY_AUTO_UPDATE
             hideAmounts -> KEY_HIDE_AMOUNTS
             compactTodos -> KEY_COMPACT_TODOS
+            compactDiaryCard -> KEY_COMPACT_DIARY_CARD
             showAssetBreakdown -> KEY_ASSET_BREAKDOWN
             showHealthTiles -> KEY_SHOW_HEALTH_TILES
             else -> error("unknown setting")
@@ -384,6 +386,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_RESCHEDULE = "reschedule_needed"
         private const val KEY_HIDE_AMOUNTS = "hide_amounts"
         private const val KEY_COMPACT_TODOS = "compact_todos"
+        private const val KEY_COMPACT_DIARY_CARD = "compact_diary_card"
         private const val KEY_ASSET_BREAKDOWN = "asset_breakdown"
         private const val KEY_SHOW_HEALTH_TILES = "show_health_tiles"
         private const val KEY_SYNC_SERVER = "sync_server_url"
