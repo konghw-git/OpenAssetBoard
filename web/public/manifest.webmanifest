@@ -1,1 +1,12 @@
-{"name":"日盈 Gain","short_name":"日盈","lang":"zh-CN","start_url":"/","display":"standalone","background_color":"#f5f4ef","theme_color":"#1e5b4f","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{
+  "name": "日盈 · 资产看板",
+  "short_name": "日盈资产",
+  "description": "登录账号，清晰查看你的净资产、配置、趋势与账户明细。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eff3f1",
+  "theme_color": "#1b5e4e",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -80,6 +81,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -387,8 +389,8 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                 navController = nav,
                 startDestination = Routes.HOME,
                 modifier = Modifier.padding(bottom).consumeWindowInsets(bottom),
-                // A pushed page comes up from the right and grows the last few percent; the page
-                // under it only dims. Back runs the same movement in reverse.
+                // Symmetric spatial path: pushed pages arrive from the right and scale gently into
+                // place; pop exits along the same reverse trajectory.
                 enterTransition = {
                     slideInHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it / 6 } +
                         scaleIn(tween(Motion.LONG, easing = Motion.Emphasized), initialScale = 0.96f) +
@@ -397,7 +399,9 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                 exitTransition = { fadeOut(tween(Motion.MEDIUM)) },
                 popEnterTransition = { fadeIn(tween(Motion.MEDIUM, delayMillis = 40)) },
                 popExitTransition = {
-                    slideOutHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it / 6 } + fadeOut(tween(Motion.MEDIUM, easing = Motion.Accelerate))
+                    slideOutHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it / 6 } +
+                        scaleOut(tween(Motion.LONG, easing = Motion.Emphasized), targetScale = 0.96f) +
+                        fadeOut(tween(Motion.MEDIUM, easing = Motion.Accelerate))
                 },
             ) {
                 val settings = { nav.navigate(Routes.SETTINGS) }
@@ -592,6 +596,28 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                 }
             }
         }
+        // Soft scroll-edge feather behind the floating tab bar so scrolling content dissolves into
+        // the glass chrome instead of stopping behind a hard cut.
+        AnimatedVisibility(
+            showBar,
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = fadeIn(tween(Motion.MEDIUM)),
+            exit = fadeOut(tween(Motion.SHORT)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(BarHeight + BarMargin + 22.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.55f to cs.background.copy(alpha = 0.45f),
+                            1f to cs.background.copy(alpha = 0.82f),
+                        ),
+                    ),
+            )
+        }
         AnimatedVisibility(
             showBar,
             Modifier.align(Alignment.BottomCenter),
@@ -600,7 +626,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
         ) {
             TabBar(
                 pager, backdrop,
-                onSelect = { scope.launch { pager.animateScrollToPage(it, animationSpec = tween(Motion.LONG, easing = Motion.Emphasized)) } },
+                onSelect = { scope.launch { pager.animateScrollToPage(it, animationSpec = Motion.soft()) } },
                 modifier = Modifier
                     .navigationBarsPadding()
                     .padding(start = 16.dp, end = 16.dp, bottom = BarMargin)
@@ -619,7 +645,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                 v < -BAR_FLICK -> floor(at)
                                 else -> round(at)
                             }.toInt().coerceIn(0, Tab.entries.lastIndex)
-                            pager.animateScrollToPage(to)
+                            pager.animateScrollToPage(to, animationSpec = Motion.soft())
                         },
                     ),
             )
@@ -628,13 +654,13 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
 }
 
 /**
- * The tabs as a frosted pill floating over the pages. The highlight is not stepped: it sits
- * wherever the pager is, so it glides with a swipe of the page or a finger along the bar, and
- * each tab's icon lifts and its label warms as the highlight reaches it.
+ * The tabs as a frosted Liquid Glass pill floating over the pages. The highlight glides with the
+ * pager or a finger along the bar, with subtle optical lift and crisp monochrome/accent balance.
  */
 @Composable
 private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val shape = RoundedCornerShape(50)
     val haptic = LocalHapticFeedback.current
     fun position() = pager.currentPage + pager.currentPageOffsetFraction
@@ -642,19 +668,23 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
         modifier
             .fillMaxWidth()
             .height(BarHeight)
-            .frosted(backdrop, shape, glass, blur = 24.dp, elevation = 14.dp)
+            .frosted(backdrop, shape, glass, blur = 26.dp, elevation = 14.dp)
             .clip(shape)
             .padding(4.dp),
     ) {
         val w = maxWidth / Tab.entries.size
+        val pillTop = if (dark) cs.primary.copy(alpha = 0.24f) else cs.primary.copy(alpha = 0.14f)
+        val pillBottom = if (dark) cs.primary.copy(alpha = 0.13f) else cs.primary.copy(alpha = 0.08f)
+        val pillRimTop = if (dark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.85f)
+        val pillRimBottom = if (dark) cs.primary.copy(alpha = 0.14f) else cs.primary.copy(alpha = 0.12f)
         Box(
             Modifier
                 .offset { IntOffset((w.toPx() * position()).roundToInt(), 0) }
                 .width(w)
                 .fillMaxHeight()
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(cs.primary.copy(alpha = 0.20f), cs.primary.copy(alpha = 0.11f))))
-                .border(1.dp, Brush.verticalGradient(listOf(cs.primary.copy(alpha = 0.28f), cs.primary.copy(alpha = 0.06f))), shape),
+                .background(Brush.verticalGradient(listOf(pillTop, pillBottom)))
+                .border(0.75.dp, Brush.verticalGradient(listOf(pillRimTop, pillRimBottom)), shape),
         )
         Row(Modifier.fillMaxSize()) {
             Tab.entries.forEach { tab ->

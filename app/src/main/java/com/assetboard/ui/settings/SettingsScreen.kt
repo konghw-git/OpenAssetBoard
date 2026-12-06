@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -398,35 +399,35 @@ fun SettingsScreen(
             // 3. Appearance & preferences.
             SectionCard(Modifier.appear(2), contentPadding = PaddingValues(vertical = 4.dp)) {
                 SectionHeader("外观与偏好")
-                ChoiceRow(Icons.Outlined.Palette, "主题", 208.dp) {
+                ChoiceRow(Icons.Outlined.Palette, "主题", 204.dp) {
                     SegmentedControl(
                         ThemeMode.entries,
                         theme,
                         { it.label },
                         settings::setThemeMode,
-                        height = 48.dp,
+                        height = 34.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
                 RowDivider(startIndent = RowIndent)
-                ChoiceRow(Icons.AutoMirrored.Outlined.TrendingUp, "涨跌颜色", 156.dp) {
+                ChoiceRow(Icons.AutoMirrored.Outlined.TrendingUp, "涨跌颜色", 152.dp) {
                     SegmentedControl(
                         listOf(true, false),
                         upIsRed,
                         { if (it) "红涨绿跌" else "绿涨红跌" },
                         settings::setUpIsRed,
-                        height = 48.dp,
+                        height = 34.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
                 RowDivider(startIndent = RowIndent)
-                ChoiceRow(Icons.Outlined.BlurOn, "卡片玻璃", 114.dp) {
+                ChoiceRow(Icons.Outlined.BlurOn, "卡片玻璃", 112.dp) {
                     SegmentedControl(
                         listOf(SettingsStore.GLASS_CLEAR, SettingsStore.GLASS_DEEP),
                         glassMode,
                         { if (it == SettingsStore.GLASS_DEEP) "深色" else "清透" },
                         settings::setGlass,
-                        height = 48.dp,
+                        height = 34.dp,
                         textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -625,8 +626,16 @@ private suspend fun shareDiagnostics(context: android.content.Context, settings:
 
 @Composable
 private fun PreferenceIcon(icon: ImageVector) {
-    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    Box(
+        Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (dark) Color.White.copy(alpha = 0.07f) else cs.onSurface.copy(alpha = 0.05f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
     }
 }
 

@@ -41,7 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -102,10 +109,47 @@ fun TabHeader(
     }
 }
 
-/** A round icon button on a soft card background, the header's action style. [badge] adds a red dot. */
+/**
+ * Liquid Glass surface for compact header chips and action buttons: a translucent float fill,
+ * soft ambient shadow, and a directional bevel rim that separates controls from the ambient ground.
+ */
+fun Modifier.glassControlSurface(shape: Shape, style: GlassStyle): Modifier =
+    drawWithCache {
+        val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+        val shadowPaint = Paint().asFrameworkPaint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.WHITE
+            setShadowLayer(6.dp.toPx(), 0f, 2.dp.toPx(), style.shadow.copy(alpha = style.shadow.alpha * 0.72f).toArgb())
+        }
+        val edgeStroke = Stroke(0.65.dp.toPx())
+        val bevelStroke = Stroke(0.9.dp.toPx())
+        val bevelBrush = Brush.linearGradient(
+            0f to style.rimLight,
+            0.46f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.14f),
+            1f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.75f),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
+        onDrawBehind {
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.clipPath(path, ClipOp.Difference)
+                canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
+                canvas.restore()
+            }
+            drawPath(path, style.floatFill)
+            drawPath(path, style.edge, style = edgeStroke)
+            clipPath(path) {
+                drawPath(path, bevelBrush, style = bevelStroke)
+            }
+        }
+    }
+
+/** A round icon button on a Liquid Glass chip surface, the header's action style. [badge] adds a red dot. */
 @Composable
 fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface, badge: Boolean = false, enabled: Boolean = true) {
     val source = remember { MutableInteractionSource() }
+    val style = glass
     Box(
         modifier.size(48.dp).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
@@ -115,7 +159,7 @@ fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, mo
             Modifier
                 .size(36.dp)
                 .pressScale(source, 0.94f)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f), CircleShape),
+                .glassControlSurface(CircleShape, style),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, description, tint = if (enabled) tint else tint.copy(alpha = 0.38f), modifier = Modifier.size(20.dp))
@@ -155,7 +199,7 @@ fun SettingsAction(onClick: () -> Unit) {
     HeaderAction(Icons.Outlined.Settings, if (problem != null) "设置（备份需要处理）" else "设置", onClick, badge = problem != null)
 }
 
-/** A single prominent action on a page, with Material's ripple and a full touch target. */
+/** A single prominent action on a page, styled as a capsule with immediate press feedback. */
 @Composable
 fun PrimaryActionButton(
     icon: ImageVector, text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
@@ -165,9 +209,9 @@ fun PrimaryActionButton(
     androidx.compose.material3.Button(
         onClick = onClick,
         colors = colors,
-        modifier = modifier.pressScale(interaction, 0.98f),
+        modifier = modifier.pressScale(interaction, 0.97f),
         interactionSource = interaction,
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(50),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = AppTheme.spacing.lg, vertical = AppTheme.spacing.sm),
     ) {
         Icon(icon, null, modifier = Modifier.size(18.dp))
@@ -181,11 +225,23 @@ fun Modifier.heroSurface(shape: Shape, extra: ExtraColors, elevation: Dp = 4.dp)
     shadow(elevation, shape, ambientColor = extra.heroStart, spotColor = extra.heroStart)
         .clip(shape)
         .drawWithCache {
+            val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
             val fill = Brush.linearGradient(listOf(extra.heroStart, extra.heroMid), Offset.Zero, Offset(size.width, size.height))
-            onDrawBehind { drawRect(fill) }
+            val rim = Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.28f),
+                0.45f to Color.White.copy(alpha = 0.04f),
+                1f to Color.White.copy(alpha = 0.14f),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            )
+            val rimStroke = Stroke(0.85.dp.toPx())
+            onDrawBehind {
+                drawRect(fill)
+                drawPath(path, rim, style = rimStroke)
+            }
         }
 
-/** A static wash keeps the figures legible as soon as the page appears. */
+/** A static warm signature wash with directional bevel highlight keeps figures legible immediately. */
 fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 8.dp): Modifier =
     drawWithCache {
         val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
@@ -193,12 +249,19 @@ fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 8.dp): Modif
         val light = Offset(size.width * 0.95f, size.height * 0.15f)
         val radius = size.width.coerceAtLeast(1f) * 0.8f
         val accent = Brush.radialGradient(listOf(a.flame.first().copy(alpha = a.fieldAlpha), Color.Transparent), light, radius)
-        val rim = Stroke(1.dp.toPx())
+        val rimBrush = Brush.linearGradient(
+            0f to a.rim,
+            0.45f to a.rim.copy(alpha = a.rim.alpha * 0.25f),
+            1f to a.rim.copy(alpha = a.rim.alpha * 0.65f),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
+        val rimStroke = Stroke(1.dp.toPx())
         onDrawBehind {
             softShadow(path, a.shadow, elevation)
             drawPath(path, wash)
             drawPath(path, accent)
-            drawPath(path, a.rim, style = rim)
+            drawPath(path, rimBrush, style = rimStroke)
         }
     }
 

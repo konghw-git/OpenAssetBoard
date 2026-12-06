@@ -205,6 +205,7 @@ import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.SettingsAction
 import com.assetboard.ui.components.TabHeader
+import com.assetboard.ui.components.glassControlSurface
 import com.assetboard.ui.components.Sparkline
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
@@ -454,17 +455,33 @@ fun OverviewScreen(
                 val actions: @Composable RowScope.() -> Unit = {
                     HeaderAction(Icons.AutoMirrored.Filled.ShowChart, "净值趋势", onTrend)
                     if (state?.hasAccounts == true) {
-                        androidx.compose.material3.FilledTonalButton(
-                            onClick = { recording = true },
-                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
+                        val billSource = remember { MutableInteractionSource() }
+                        val chipStyle = glass
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 2.dp)
+                                .clickable(
+                                    interactionSource = billSource,
+                                    indication = null,
+                                    role = androidx.compose.ui.semantics.Role.Button,
+                                    onClick = { recording = true },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("记一笔", maxLines = 1)
+                            Row(
+                                Modifier
+                                    .height(36.dp)
+                                    .pressScale(billSource, 0.95f)
+                                    .glassControlSurface(RoundedCornerShape(50), chipStyle)
+                                    .clip(RoundedCornerShape(50))
+                                    .padding(horizontal = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("记一笔", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                            }
                         }
                     } else if (state != null) {
                         HeaderAction(Icons.Default.Add, "新建账户", { vm.startFirstAccount { onAddAccount(null) } })
@@ -621,14 +638,16 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
         s.changeSinceLast?.let { c ->
             val hidden = LocalHideAmounts.current
             val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
+            val changeSource = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .padding(top = 8.dp)
+                    .pressScale(changeSource, 0.97f)
                     .clip(RoundedCornerShape(50))
                     .background(aurora.pane)
-                    .border(1.dp, aurora.paneRim, RoundedCornerShape(50))
-                    .clickable(onClickLabel = "查看盘点后账户变化", onClick = onChange)
-                    .padding(start = 6.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+                    .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
+                    .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看盘点后账户变化", onClick = onChange)
+                    .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!hidden && c != 0L) {
@@ -773,8 +792,8 @@ private fun GaugeTile(
             .then(if (onClick != null) Modifier.pressScale(source) else Modifier)
             .clip(RoundedCornerShape(18.dp))
             // A pane of frosted glass on the warm card: a milky fill and a rim lit along its top.
-            .background(Brush.verticalGradient(listOf(extra.aurora.pane, extra.aurora.pane.copy(alpha = extra.aurora.pane.alpha * 0.6f))))
-            .border(1.dp, Brush.verticalGradient(listOf(extra.aurora.paneRim, extra.aurora.paneRim.copy(alpha = 0.1f))), RoundedCornerShape(18.dp))
+            .background(Brush.verticalGradient(listOf(extra.aurora.pane, extra.aurora.pane.copy(alpha = extra.aurora.pane.alpha * 0.65f))))
+            .border(0.75.dp, Brush.verticalGradient(listOf(extra.aurora.paneRim, extra.aurora.paneRim.copy(alpha = 0.14f))), RoundedCornerShape(18.dp))
             .then(if (onClick != null) Modifier.clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) {}
             .padding(horizontal = 11.dp, vertical = 9.dp),

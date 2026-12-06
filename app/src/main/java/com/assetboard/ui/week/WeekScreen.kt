@@ -573,7 +573,7 @@ private fun WeekHero(start: LocalDate, stats: WeekStats?, onPrev: () -> Unit, on
         if (s != null && s.habits.isNotEmpty()) {
             var expanded by rememberSaveable(start) { mutableStateOf(false) }
             Spacer(Modifier.height(AppTheme.spacing.md))
-            HorizontalDivider(Modifier.padding(horizontal = AppTheme.spacing.sm), color = extra.onHero.copy(alpha = 0.2f))
+            HorizontalDivider(Modifier.padding(horizontal = AppTheme.spacing.sm), thickness = 0.5.dp, color = extra.onHero.copy(alpha = 0.18f))
             Row(
                 Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                     .semantics { stateDescription = if (expanded) "已展开" else "已收起" }

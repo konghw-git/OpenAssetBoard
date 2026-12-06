@@ -61,7 +61,8 @@ fun GlassScaffold(
 fun glassBarColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
 
 /**
- * A modal form sits on a solid Material surface. The underlying page recedes behind the scrim.
+ * A modal form sits on a solid elevated surface with a generous top radius and quiet grabber.
+ * The underlying page recedes behind the scrim.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,15 +76,17 @@ fun GlassSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = cs.surfaceContainer,
         contentColor = cs.onSurface,
+        scrimColor = Color.Black.copy(alpha = 0.36f),
         tonalElevation = 0.dp,
         dragHandle = null,
     ) {
         CompositionLocalProvider(LocalAmbient provides null) {
             Column(Modifier.fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth().padding(top = space.md, bottom = space.lg), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 36.dp, height = space.xs).clip(RoundedCornerShape(50)).background(cs.outline))
+                Box(Modifier.fillMaxWidth().padding(top = space.md, bottom = space.md), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(cs.onSurface.copy(alpha = 0.20f)))
                 }
                 content()
             }
@@ -108,7 +111,7 @@ fun glassFieldColors(): TextFieldColors {
         unfocusedContainerColor = body,
         disabledContainerColor = body,
         errorContainerColor = body,
-        unfocusedBorderColor = cs.outline,
+        unfocusedBorderColor = cs.outline.copy(alpha = 0.45f),
         disabledBorderColor = cs.outlineVariant,
         focusedBorderColor = cs.primary,
     )

@@ -1,8 +1,12 @@
 package com.assetboard.ui.stocktake
 
 import com.assetboard.domain.AppClock
+import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.pressScale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +62,8 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
@@ -303,7 +309,18 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
         },
         bottomBar = {
             if (ui.loaded && ui.rows.isNotEmpty()) {
-                Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) {
+                val saveSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.35f to MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                1f to MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                            ),
+                        ),
+                ) {
                     Button(
                         onClick = {
                             if (invalid == null) vm.save(onSaved) else {
@@ -313,7 +330,15 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                             }
                         },
                         enabled = !ui.saving,
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                        interactionSource = saveSource,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .heightIn(min = 48.dp)
+                            .pressScale(saveSource, 0.98f),
                     ) {
                         Text(
                             when {
@@ -464,7 +489,7 @@ private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit, 
             }
         }
         rows.forEachIndexed { i, r ->
-            if (i > 0) HorizontalDivider(Modifier.padding(start = 62.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            if (i > 0) RowDivider(startIndent = 62.dp)
             StockRowItem(r, onInput, fieldModifier(r))
         }
     }

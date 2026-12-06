@@ -728,7 +728,7 @@ private fun RecordsCard(s: HealthState, onOpen: (BodyMeasurement) -> Unit, onDel
             Column {
                 shown.forEachIndexed { i, m ->
                     val prev = s.records.getOrNull(s.records.size - 2 - i)
-                    if (i > 0) androidx.compose.material3.HorizontalDivider(Modifier.padding(start = 72.dp), color = cs.outlineVariant)
+                    if (i > 0) com.assetboard.ui.components.RowDivider(startIndent = 72.dp)
                     RecordRow(m, prev, s.profile, onClick = { onOpen(m) }, onLongClick = { onDelete(m) })
                 }
                 if (!all && desc.size > shown.size) {

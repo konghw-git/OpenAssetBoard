@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -91,7 +92,7 @@ fun SectionCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, style.cardOutline),
+        border = BorderStroke(0.75.dp, style.cardOutline),
     ) {
         Column(click.padding(contentPadding), content = content)
     }
@@ -223,14 +224,23 @@ fun ListRow(
             trailing()
         }
         if (chevron) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = space.xs))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(start = space.xs).size(18.dp),
+            )
         }
     }
 }
 
+/** Hairline row separator inset past the leading icon, matching Apple's inset-grouped list rhythm. */
 @Composable
 fun RowDivider(startIndent: Dp = AppTheme.spacing.xl) {
-    HorizontalDivider(Modifier.padding(start = startIndent), color = MaterialTheme.colorScheme.outlineVariant)
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val hairline = if (dark) Color.White.copy(alpha = 0.09f) else cs.onSurface.copy(alpha = 0.07f)
+    HorizontalDivider(Modifier.padding(start = startIndent), thickness = 0.5.dp, color = hairline)
 }
 
 /** Looks like an outlined text field, opens something on tap. */

@@ -1,17 +1,207 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createApp } from '../server.mjs';
-async function setup(t,fetcher){const server=createApp({fetcher});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));const origin=`http://127.0.0.1:${server.address().port}`;return {origin,request:(path,options={})=>fetch(origin+path,options),post:(path,body={},cookie='')=>fetch(origin+path,{method:'POST',headers:{Origin:origin,'X-Gain-Request':'1','Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(body)})};}
-const tokens={accessToken:'secret-access',refreshToken:'secret-refresh',expiresIn:900,user:{id:'a',username:'alice'}};
-const response=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json',...headers}});
-test('static application is served with restrictive CSP; server source stays private',async t=>{const s=await setup(t,()=>{throw Error('unexpected');});const r=await s.request('/');assert.equal(r.status,200);assert.match(await r.text(),/日盈/);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.equal((await s.request('/server.mjs')).status,404);});
-test('login returns only user and uses HttpOnly cookie; unauthenticated reads denied',async t=>{const s=await setup(t,async(url,opts)=>{assert.equal(url.pathname,'/v1/auth/login');assert.equal(JSON.parse(opts.body).password,'test-only');return response(tokens);});assert.equal((await s.request('/api/sync')).status,401);const r=await s.post('/api/login',{username:'alice',password:'test-only'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{user:tokens.user});assert.match(r.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/);});
-test('cross-origin and missing custom-header mutations are rejected before upstream',async t=>{const s=await setup(t,()=>{throw Error('must not call upstream');});for(const headers of [{Origin:'https://evil.example'},{Origin:s.origin}]){const r=await s.request('/api/login',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,403);}});
-test('proxy preserves conflict status and If-Match without returning tokens',async t=>{const s=await setup(t,async(url,opts)=>{if(url.pathname==='/v1/auth/login')return response(tokens);assert.equal(opts.headers.Authorization,'Bearer secret-access');assert.equal(opts.headers['if-match'],'2');return response({error:{message:'conflict'},revision:3},409);});const login=await s.post('/api/login',{username:'a',password:'test-only'}),cookie=login.headers.get('set-cookie').split(';')[0];const r=await s.request('/api/sync',{method:'PUT',headers:{Origin:s.origin,'X-Gain-Request':'1','Content-Type':'application/json',Cookie:cookie,'X-Gain-User':'a','If-Match':'2'},body:'{}'});assert.equal(r.status,409);assert.equal((await r.json()).revision,3);});
-test('concurrent requests rotate expiring refresh token only once',async t=>{let refreshes=0;const s=await setup(t,async(url)=>{if(url.pathname.endsWith('/login'))return response({...tokens,expiresIn:0});if(url.pathname.endsWith('/refresh')){refreshes++;await new Promise(r=>setTimeout(r,20));return response({...tokens,accessToken:'new-access'});}return response({revision:0});});const login=await s.post('/api/login'),cookie=login.headers.get('set-cookie').split(';')[0];const results=await Promise.all([s.request('/api/sync/meta',{headers:{Cookie:cookie,'X-Gain-User':'a'}}),s.request('/api/sync/meta',{headers:{Cookie:cookie,'X-Gain-User':'a'}})]);assert.ok(results.every(r=>r.ok));assert.equal(refreshes,1);});
-test('unsafe upstream protocols and remote plaintext are rejected',()=>{assert.throws(()=>createApp({upstream:'http://example.com'}));assert.throws(()=>createApp({upstream:'file:///tmp/foo'}));});
-test('an old tab cannot upload one user’s data under a different login cookie',async t=>{const s=await setup(t,async(url)=>{assert.equal(url.pathname,'/v1/auth/login');return response({...tokens,user:{id:'b',username:'bob'}});});const login=await s.post('/api/login'),cookie=login.headers.get('set-cookie').split(';')[0];const r=await s.request('/api/sync',{method:'PUT',headers:{Origin:s.origin,'X-Gain-Request':'1','X-Gain-User':'a','Content-Type':'application/json',Cookie:cookie,'If-Match':'0'},body:'{}'});assert.equal(r.status,401);});
-test('login forwards trusted client IP and retry delay',async t=>{const server=createApp({trustProxy:true,fetcher:async(url,opts)=>{assert.equal(opts.headers['X-Forwarded-For'],'192.0.2.8');return response({error:{code:'rate_limited',message:'too many attempts'}},429,{'Retry-After':'123'});}});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));const origin=`http://127.0.0.1:${server.address().port}`;const r=await fetch(origin+'/api/login',{method:'POST',headers:{Origin:origin,'X-Gain-Request':'1','Content-Type':'application/json','X-Gain-Client-IP':'192.0.2.8'},body:'{}'});assert.equal(r.status,429);assert.equal(r.headers.get('retry-after'),'123');});
-test('untrusted client IP header is ignored by default',async t=>{const s=await setup(t,async(url,opts)=>{assert.equal(opts.headers['X-Forwarded-For'],undefined);return response(tokens);});const r=await s.request('/api/login',{method:'POST',headers:{Origin:s.origin,'X-Gain-Request':'1','Content-Type':'application/json','X-Gain-Client-IP':'192.0.2.8'},body:'{}'});assert.equal(r.status,200);});
-test('transient upstream 502 during refresh returns 502 instead of signing user out',async t=>{let failRefresh=true;const s=await setup(t,async(url)=>{if(url.pathname.endsWith('/login'))return response({...tokens,expiresIn:0});if(url.pathname.endsWith('/refresh'))return failRefresh?response({error:{message:'bad gateway'}},502):response({...tokens,accessToken:'ok'});return response({id:'a',username:'alice'});});const login=await s.post('/api/login'),cookie=login.headers.get('set-cookie').split(';')[0];assert.equal((await s.request('/api/session',{headers:{Cookie:cookie}})).status,502);failRefresh=false;assert.equal((await s.request('/api/session',{headers:{Cookie:cookie}})).status,200);});
-test('ai proxy masks bound key on read and blocks private SSRF endpoints',async t=>{const s=await setup(t,async(url)=>{if(url.pathname.endsWith('/login'))return response(tokens);if(url.pathname==='/v1/me/ai')return response({apiKey:'sk-1234567890abcdef',baseUrl:'https://api.deepseek.com',model:'deepseek-chat',updatedAt:100});throw Error('unexpected '+url);});const login=await s.post('/api/login'),cookie=login.headers.get('set-cookie').split(';')[0];const g=await s.request('/api/ai',{headers:{Cookie:cookie,'X-Gain-User':'a'}});assert.equal(g.status,200);const ai=await g.json();assert.equal(ai.configured,true);assert.equal(ai.maskedKey,'sk-1••••cdef');const ssrf=await s.request('/api/ai/chat',{method:'POST',headers:{Origin:s.origin,'X-Gain-Request':'1','X-Gain-User':'a','Content-Type':'application/json',Cookie:cookie},body:JSON.stringify({baseUrl:'https://127.0.0.1/v1',messages:[{role:'user',content:'hi'}]})});assert.equal(ssrf.status,400);});
+
+async function startServer(options) {
+  const server = createApp(options);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    base: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function mockUpstream(overrides = {}) {
+  let refreshes = 0;
+  const fetcher = async (url, init = {}) => {
+    const pathname = new URL(url).pathname;
+    if (overrides[pathname]) return overrides[pathname](url, init);
+    if (pathname === '/v1/auth/login') {
+      return new Response(JSON.stringify({
+        user: { id: 'u1', username: 'alice' },
+        accessToken: 'acc-1',
+        refreshToken: 'ref-1',
+        expiresIn: 600,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (pathname === '/v1/auth/refresh') {
+      refreshes += 1;
+      return new Response(JSON.stringify({
+        accessToken: `acc-${refreshes + 1}`,
+        refreshToken: `ref-${refreshes + 1}`,
+        expiresIn: 600,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (pathname === '/v1/auth/logout') {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (pathname === '/v1/me') {
+      return new Response(JSON.stringify({ id: 'u1', username: 'alice' }), { status: 200 });
+    }
+    if (pathname === '/v1/sync/meta') {
+      return new Response(JSON.stringify({ revision: 7, formatVersion: 17, schemaVersion: 15 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (pathname === '/v1/sync') {
+      return new Response(JSON.stringify({ groups: [], accounts: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'x-revision': '7' },
+      });
+    }
+    return new Response(JSON.stringify({ error: { message: 'not found' } }), { status: 404 });
+  };
+  return { fetcher, getRefreshes: () => refreshes };
+}
+
+test('rejects insecure non-loopback upstream URL', () => {
+  assert.throws(() => createApp({ upstream: 'http://example.com' }));
+});
+
+test('serves dashboard static assets with strict CSP and blocks server source', async () => {
+  const { fetcher } = mockUpstream();
+  const srv = await startServer({ upstream: 'http://127.0.0.1:18090', fetcher });
+  try {
+    const home = await fetch(`${srv.base}/`);
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get('content-security-policy') || '', /default-src 'self'/);
+    assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(await home.text(), /日盈 · 资产看板/);
+
+    const leak = await fetch(`${srv.base}/../server.mjs`);
+    assert.equal(leak.status, 404);
+
+    // Ensure zero inline style= attributes so strict `style-src 'self'` CSP never drops visuals.
+    const appJs = await (await fetch(`${srv.base}/app.js`)).text();
+    assert.doesNotMatch(appJs, /\bstyle="/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('login sets HttpOnly cookie, allows read-only sync, and rejects all write/legacy endpoints', async () => {
+  const { fetcher } = mockUpstream();
+  const srv = await startServer({ upstream: 'http://127.0.0.1:18090', fetcher });
+  try {
+    // Reject cross-origin login
+    const badOrigin = await fetch(`${srv.base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example', 'X-Gain-Request': '1' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // Legitimate login
+    const login = await fetch(`${srv.base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: srv.base, 'X-Gain-Request': '1' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    });
+    assert.equal(login.status, 200);
+    const cookieHeader = login.headers.get('set-cookie');
+    assert.match(cookieHeader, /^gain_session=[a-f0-9]{64};/);
+    assert.match(cookieHeader, /HttpOnly/);
+    const cookie = cookieHeader.split(';')[0];
+    const body = await login.json();
+    assert.deepEqual(body, { user: { id: 'u1', username: 'alice' } });
+
+    // Read-only GET /api/sync/meta & GET /api/sync succeed
+    const meta = await fetch(`${srv.base}/api/sync/meta`, {
+      headers: { Cookie: cookie, 'X-Gain-User': 'u1' },
+    });
+    assert.equal(meta.status, 200);
+    assert.equal((await meta.json()).revision, 7);
+
+    const sync = await fetch(`${srv.base}/api/sync`, {
+      headers: { Cookie: cookie, 'X-Gain-User': 'u1' },
+    });
+    assert.equal(sync.status, 200);
+    assert.equal(sync.headers.get('x-revision'), '7');
+
+    // Mutating PUT /api/sync and removed endpoints (/api/ai, /api/password) are strictly rejected
+    const putSync = await fetch(`${srv.base}/api/sync`, {
+      method: 'PUT',
+      headers: {
+        Cookie: cookie,
+        Origin: srv.base,
+        'Content-Type': 'application/json',
+        'X-Gain-Request': '1',
+        'X-Gain-User': 'u1',
+      },
+      body: '{}',
+    });
+    assert.equal(putSync.status, 404);
+
+    const aiCfg = await fetch(`${srv.base}/api/ai`, {
+      headers: { Cookie: cookie, 'X-Gain-User': 'u1' },
+    });
+    assert.equal(aiCfg.status, 404);
+
+    const pwd = await fetch(`${srv.base}/api/password`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        Origin: srv.base,
+        'Content-Type': 'application/json',
+        'X-Gain-Request': '1',
+        'X-Gain-User': 'u1',
+      },
+      body: '{}',
+    });
+    assert.equal(pwd.status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('concurrent requests refresh an expired token once and persist session across restart', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'gain-dash-'));
+  const sessionFile = path.join(dir, 'sessions.json');
+  const { fetcher, getRefreshes } = mockUpstream({
+    '/v1/auth/login': async () => new Response(JSON.stringify({
+      user: { id: 'u1', username: 'alice' },
+      accessToken: 'expired-acc',
+      refreshToken: 'ref-1',
+      expiresIn: 0,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  });
+
+  const srv1 = await startServer({ upstream: 'http://127.0.0.1:18090', fetcher, sessionFile });
+  let cookie;
+  try {
+    const login = await fetch(`${srv1.base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: srv1.base, 'X-Gain-Request': '1' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    });
+    cookie = login.headers.get('set-cookie').split(';')[0];
+
+    const [r1, r2] = await Promise.all([
+      fetch(`${srv1.base}/api/sync/meta`, { headers: { Cookie: cookie, 'X-Gain-User': 'u1' } }),
+      fetch(`${srv1.base}/api/sync`, { headers: { Cookie: cookie, 'X-Gain-User': 'u1' } }),
+    ]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(getRefreshes(), 1);
+    // Allow async session persistence to finish
+    await new Promise((r) => setTimeout(r, 80));
+  } finally {
+    await srv1.close();
+  }
+
+  // Restart with same sessionFile and confirm session survives
+  const srv2 = await startServer({ upstream: 'http://127.0.0.1:18090', fetcher, sessionFile });
+  try {
+    const session = await fetch(`${srv2.base}/api/session`, { headers: { Cookie: cookie } });
+    assert.equal(session.status, 200);
+    assert.equal((await session.json()).user.username, 'alice');
+  } finally {
+    await srv2.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

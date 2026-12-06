@@ -4,8 +4,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,11 +28,10 @@ import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
@@ -107,22 +109,26 @@ private fun GlassSnackbar(data: SnackbarData, backdrop: Backdrop?) {
     val millis = (visuals as? TimedVisuals)?.millis
     val left = remember(data) { Animatable(1f) }
     LaunchedEffect(data) { if (millis != null) left.animateTo(0f, tween(millis.toInt(), easing = LinearEasing)) }
-    var dx by remember(data) { mutableFloatStateOf(0f) }
+    val dx = remember(data) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
     val dismissAt = with(LocalDensity.current) { 72.dp.toPx() }
     Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
         Row(
             Modifier
                 .graphicsLayer {
-                    translationX = dx
-                    alpha = 1f - (abs(dx) / (dismissAt * 2)).coerceAtMost(0.8f)
+                    translationX = dx.value
+                    alpha = 1f - (abs(dx.value) / (dismissAt * 2)).coerceAtMost(0.8f)
                 }
                 .pointerInput(data) {
                     detectHorizontalDragGestures(
-                        onDragEnd = { if (abs(dx) > dismissAt) data.dismiss() else dx = 0f },
-                        onDragCancel = { dx = 0f },
+                        onDragEnd = {
+                            if (abs(dx.value) > dismissAt) data.dismiss()
+                            else scope.launch { dx.animateTo(0f, Motion.soft()) }
+                        },
+                        onDragCancel = { scope.launch { dx.animateTo(0f, Motion.soft()) } },
                     ) { change, amount ->
                         change.consume()
-                        dx += amount
+                        scope.launch { dx.snapTo(dx.value + amount) }
                     }
                 }
                 .widthIn(max = 380.dp)
@@ -142,11 +148,14 @@ private fun GlassSnackbar(data: SnackbarData, backdrop: Backdrop?) {
             val action = visuals.actionLabel
             if (action != null) {
                 Spacer(Modifier.width(10.dp))
+                val actionSource = remember { MutableInteractionSource() }
                 Row(
                     Modifier
                         .height(34.dp)
+                        .pressScale(actionSource, 0.95f)
                         .clip(RoundedCornerShape(50))
-                        .clickable { data.performAction() }
+                        .background(cs.primary.copy(alpha = 0.10f))
+                        .clickable(interactionSource = actionSource, indication = androidx.compose.foundation.LocalIndication.current) { data.performAction() }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

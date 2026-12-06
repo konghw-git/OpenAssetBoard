@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,21 +67,39 @@ object Motion {
     const val MEDIUM = 240
     const val LONG = 340
 
-    /** A spring with no overshoot, for sizes and positions that must land exactly. */
-    fun <T> soft(): SpringSpec<T> = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-    /** A spring with a little give, for things picked up and set down. */
-    fun <T> bouncy(): SpringSpec<T> = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
-    /** A quick spring for small controls. */
-    fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+    /** Critically damped spring (no overshoot) for state transitions, sizes, and settling. */
+    fun <T> soft(): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+    /** Under-damped spring (~0.78) reserved for gesture-driven releases that carry physical momentum. */
+    fun <T> bouncy(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+    /** Fast, nearly critically damped spring for small controls and press release. */
+    fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium)
+
+    /**
+     * Exponential deceleration projection from Apple's Designing Fluid Interfaces: predicts where
+     * a flick will rest so gestures snap toward intent rather than nearest static boundary.
+     */
+    fun project(velocityPxPerSec: Float, decelerationRate: Float = 0.996f): Float =
+        (velocityPxPerSec / 1000f) * decelerationRate / (1f - decelerationRate)
+}
+
+/** True when system animator duration scale is turned off (Reduced Motion accessibility setting). */
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
 }
 
 /**
- * Fades and lifts content in on first composition, [index] steps of 40 ms apart, so a page of
- * cards arrives as a cascade; it also grows the last two percent. Content composed later (while
- * scrolling) still appears, without the delay, and settles quickly.
+ * Fades and lifts content in on first composition, [index] steps of 26 ms apart, so a page of
+ * cards arrives as a cascade; it also grows the last two percent. Under Reduced Motion it renders
+ * immediately without spatial displacement.
  */
 fun Modifier.appear(index: Int, enabled: Boolean = true): Modifier = composed {
-    if (!enabled) return@composed this
+    if (!enabled || rememberReducedMotion()) return@composed this
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay((index.coerceIn(0, 6) * 26).toLong())
@@ -97,8 +117,8 @@ fun Modifier.appear(index: Int, enabled: Boolean = true): Modifier = composed {
 }
 
 /**
- * Shrinks a little while pressed and springs back with a touch of give on release; a pointer
- * hovering over it (a desktop, a stylus) lifts it a hair instead.
+ * Responds immediately on pointer-down and returns cleanly with a crisp spring on release;
+ * a pointer hovering over it lifts it a hair instead.
  */
 fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.97f): Modifier = composed {
     val isPressed by source.collectIsPressedAsState()
@@ -106,7 +126,7 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.97f
     val focused by source.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         when { isPressed -> pressed; hovered || focused -> 1.015f; else -> 1f },
-        if (isPressed) spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh) else Motion.bouncy(),
+        if (isPressed) spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh) else Motion.snappy(),
         label = "press",
     )
     hoverable(source).graphicsLayer { scaleX = scale; scaleY = scale }
@@ -114,9 +134,10 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.97f
 
 /**
  * A single band of light that crosses the content from the left once, [delayMs] after it
- * appears: the gloss on a hero card as the page settles. Draws nothing once it has passed.
+ * appears: the gloss on a hero card as the page settles. Skipped under Reduced Motion.
  */
 fun Modifier.shine(delayMs: Int = 350, durationMs: Int = 1200, alpha: Float = 0.16f): Modifier = composed {
+    if (rememberReducedMotion()) return@composed this
     val t = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(delayMs.toLong())

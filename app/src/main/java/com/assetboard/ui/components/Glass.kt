@@ -79,52 +79,54 @@ data class GlassStyle(
 // Written as ARGB literals on purpose. Built from Color.copy(alpha = …) chains, this file's
 // static initialiser came out of R8 with a wide-register move the ART verifier rejects
 // (VerifyError on GlassKt.<clinit>, the app dead before its first frame); plain constants do not.
+// Two-layer discipline: content cards stay clean and near-opaque with a hairline outline and subtle
+// specular top edge; floating chrome (`frosted`) carries the stronger Liquid Glass rim and blur.
 private val LightClear = GlassStyle(
-    fill = Color(0xC9FFFFFF),
-    cardOutline = Color(0x26536D61),
-    sheen = Color(0x42FFFFFF),      // white 26%
-    rimLight = Color(0xFFFFFFFF),
-    rimShade = Color(0xC7FFFFFF),   // white 78%
-    glow = Color(0xF2FFFFFF),       // white 95%
-    edge = Color(0x0D1E3A33),       // ink 5%
-    shadow = Color(0x121E3A33),     // ink 7%
-    floatFill = Color(0xCFFFFFFF),
+    fill = Color(0xE0FFFFFF),       // clean white 88% so content reads crisply over ambient colour
+    cardOutline = Color(0x1414201C), // hairline ink 8% instead of heavy grey frame
+    sheen = Color(0x3DFFFFFF),      // white 24%
+    rimLight = Color(0xF5FFFFFF),   // bright upper-left bevel 96%
+    rimShade = Color(0x8CFFFFFF),   // lower-right bounce 55%
+    glow = Color(0xE6FFFFFF),       // inner top highlight 90%
+    edge = Color(0x1214201C),       // faint outer definition 7%
+    shadow = Color(0x1414201C),     // soft ambient shadow 8%
+    floatFill = Color(0xD9FFFFFF),  // floating regular glass 85%
 )
 
 private val LightDeep = GlassStyle(
-    fill = Color(0xEEF6F8F5),
-    cardOutline = Color(0x34536D61),
-    sheen = Color(0x4DFFFFFF),      // white 30%
+    fill = Color(0xF7FAFDFB),       // near-solid elevated white 97%
+    cardOutline = Color(0x1A14201C), // hairline ink 10%
+    sheen = Color(0x42FFFFFF),      // white 26%
     rimLight = Color(0xFFFFFFFF),
-    rimShade = Color(0x4DFFFFFF),   // white 30%
-    glow = Color(0xF2FFFFFF),       // white 95%
-    edge = Color(0x141E3A33),       // ink 8%
-    shadow = Color(0x211E3A33),     // ink 13%
-    floatFill = Color(0xE8F7F9F6),
+    rimShade = Color(0x66FFFFFF),   // white 40%
+    glow = Color(0xF0FFFFFF),       // white 94%
+    edge = Color(0x1714201C),       // ink 9%
+    shadow = Color(0x1F14201C),     // ink 12%
+    floatFill = Color(0xEBFAFCFB),  // denser floating regular glass 92%
 )
 
 private val DarkClear = GlassStyle(
-    fill = Color(0xAD283A33),
-    cardOutline = Color(0x30AEC4B9),
-    sheen = Color(0x17FFFFFF),      // white 9%
-    rimLight = Color(0x57FFFFFF),   // white 34%
-    rimShade = Color(0x2EFFFFFF),   // white 18%
-    glow = Color(0x38FFFFFF),       // white 22%
-    edge = Color(0x47000000),       // black 28%
-    shadow = Color(0x73000000),     // black 45%
-    floatFill = Color(0xCF20332B),
+    fill = Color(0xC41A2923),       // elevated dark charcoal-emerald 77%
+    cardOutline = Color(0x1CFFFFFF), // quiet hairline white 11%
+    sheen = Color(0x14FFFFFF),      // white 8%
+    rimLight = Color(0x4DFFFFFF),   // upper-left specular 30%
+    rimShade = Color(0x1FFFFFFF),   // lower-right bounce 12%
+    glow = Color(0x2EFFFFFF),       // top edge catch 18%
+    edge = Color(0x4D000000),       // black 30%
+    shadow = Color(0x7A000000),     // black 48%
+    floatFill = Color(0xD4172620),  // floating dark regular glass 83%
 )
 
 private val DarkDeep = GlassStyle(
-    fill = Color(0xEE17241E),
-    cardOutline = Color(0x38A5BBAE),
+    fill = Color(0xF215211C),       // calm solid elevated dark 95%
+    cardOutline = Color(0x1FFFFFFF), // subtle hairline white 12%
     sheen = Color(0x0DFFFFFF),      // white 5%
     rimLight = Color(0x38FFFFFF),   // white 22%
-    rimShade = Color(0x0FFFFFFF),   // white 6%
-    glow = Color(0x21FFFFFF),       // white 13%
-    edge = Color(0x61000000),       // black 38%
-    shadow = Color(0x8C000000),     // black 55%
-    floatFill = Color(0xEA15211B),
+    rimShade = Color(0x14FFFFFF),   // white 8%
+    glow = Color(0x1FFFFFFF),       // white 12%
+    edge = Color(0x5E000000),       // black 37%
+    shadow = Color(0x8F000000),     // black 56%
+    floatFill = Color(0xEC131F1A),  // denser floating dark glass 93%
 )
 
 /** The glass for the current theme and the mode picked in settings. */
@@ -138,33 +140,44 @@ val glass: GlassStyle
     }
 
 /**
- * A quiet reading surface. A tint can mark selection and an explicit elevation can lift an
- * item while dragging. Neither adds a reflection to the text area.
+ * A quiet reading surface (content layer): clean high-legibility fill, soft ambient lift, a
+ * hairline outer border and a restrained directional specular catch along the upper edge so cards
+ * separate without heavy grey frames.
  */
 fun Modifier.glass(shape: Shape, style: GlassStyle, tint: Color = Color.Unspecified, elevation: Dp = AppTheme.elevation.card): Modifier =
     drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val path = Path().apply { addOutline(outline) }
-        val shadowPaint = if (elevation > 0.dp) {
-            Paint().asFrameworkPaint().apply {
-                isAntiAlias = true
-                color = android.graphics.Color.WHITE
-                setShadowLayer(elevation.toPx(), 0f, elevation.toPx() * 0.33f, style.shadow.copy(alpha = style.shadow.alpha * 0.45f).toArgb())
-            }
-        } else null
-        val outlineStroke = Stroke(1.dp.toPx())
+        val shadowRadius = if (elevation > 0.dp) elevation.toPx() else 5.dp.toPx()
+        val shadowDy = if (elevation > 0.dp) elevation.toPx() * 0.33f else 2.dp.toPx()
+        val shadowAlpha = if (elevation > 0.dp) style.shadow.alpha * 0.45f else style.shadow.alpha * 0.55f
+        val shadowPaint = Paint().asFrameworkPaint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.WHITE
+            setShadowLayer(shadowRadius, 0f, shadowDy, style.shadow.copy(alpha = shadowAlpha).toArgb())
+        }
+        val outlineStroke = Stroke(0.75.dp.toPx())
+        val topSpecStroke = Stroke(0.85.dp.toPx())
+        val topSpecBrush = Brush.linearGradient(
+            0f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.72f),
+            0.42f to Color.Transparent,
+            1f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.35f),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
         onDrawBehind {
-            if (shadowPaint != null) {
-                drawIntoCanvas { canvas ->
-                    canvas.save()
-                    canvas.clipPath(path, ClipOp.Difference)
-                    canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
-                    canvas.restore()
-                }
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.clipPath(path, ClipOp.Difference)
+                canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
+                canvas.restore()
             }
             drawPath(path, style.fill)
             if (tint != Color.Unspecified) drawPath(path, tint)
             drawPath(path, style.cardOutline, style = outlineStroke)
+            clipPath(path) {
+                drawPath(path, topSpecBrush, style = topSpecStroke)
+            }
         }
     }
 
@@ -184,28 +197,29 @@ internal fun DrawScope.softShadow(path: Path, color: Color, elevation: Dp) {
 }
 
 /**
- * The lit edges: a faint outer line for definition, a rim bright at the top left that dims
- * across and brightens a little again at the bottom right, and a glow just inside the top.
+ * Liquid Glass bevel rim for floating controls: crisp outer definition, an uneven directional
+ * highlight (brightest upper-left, quiet along the sides, catching again lower-right), and a
+ * delicate inner top reflection.
  */
 internal fun DrawScope.rim(path: Path, style: GlassStyle) {
-    drawPath(path, style.edge, style = Stroke(2.dp.toPx()))
+    drawPath(path, style.edge, style = Stroke(0.75.dp.toPx()))
     drawPath(
         path,
         Brush.linearGradient(
             0f to style.rimLight,
-            0.4f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.6f),
-            0.75f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.75f),
+            0.45f to style.rimLight.copy(alpha = style.rimLight.alpha * 0.16f),
+            0.82f to style.rimShade.copy(alpha = style.rimShade.alpha * 0.55f),
             1f to style.rimShade,
             start = Offset.Zero,
             end = Offset(size.width, size.height),
         ),
-        style = Stroke(1.2.dp.toPx()),
+        style = Stroke(1.dp.toPx()),
     )
     clipPath(path) {
         drawPath(
             path,
-            Brush.verticalGradient(listOf(style.glow, Color.Transparent), startY = 0f, endY = minOf(size.height * 0.45f, 26.dp.toPx())),
-            style = Stroke(3.dp.toPx()),
+            Brush.verticalGradient(listOf(style.glow.copy(alpha = style.glow.alpha * 0.65f), Color.Transparent), startY = 0f, endY = minOf(size.height * 0.38f, 18.dp.toPx())),
+            style = Stroke(1.5.dp.toPx()),
         )
     }
 }
@@ -240,11 +254,13 @@ private fun DrawScope.drawAmbient(a: Ambient, w: Float, h: Float) {
         r, Offset(x, y),
     )
     if (w <= 0f || h <= 0f) return
-    val strength = if (a.dark) 0.85f else 0.72f
-    orb(a.palette[0], 0.27f * strength, w * 0.10f, h * 0.05f, w * 0.80f)
-    orb(a.palette[2], 0.25f * strength, w, h * 0.26f, w * 0.62f)
-    orb(a.palette[1], 0.21f * strength, w * 0.02f, h * 0.58f, w * 0.72f)
-    orb(a.palette[5], 0.21f * strength, w * 0.92f, h * 0.88f, w * 0.68f)
+    // Keep the ambient wash calm so text on the page stays high-contrast and floating glass still
+    // has soft colour to refract.
+    val strength = if (a.dark) 0.66f else 0.48f
+    orb(a.palette[0], 0.24f * strength, w * 0.10f, h * 0.05f, w * 0.80f)
+    orb(a.palette[2], 0.20f * strength, w, h * 0.26f, w * 0.62f)
+    orb(a.palette[1], 0.18f * strength, w * 0.02f, h * 0.58f, w * 0.72f)
+    orb(a.palette[5], 0.18f * strength, w * 0.92f, h * 0.88f, w * 0.68f)
 }
 
 /** A page with [Ambient] colour behind [content], for the glass on it. */

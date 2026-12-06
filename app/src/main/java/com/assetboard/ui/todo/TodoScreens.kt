@@ -1172,8 +1172,8 @@ private fun ViewHeader(c: ViewContext) {
                 }
             } else {
                 Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(4.dp).height(22.dp).clip(RoundedCornerShape(50)).background(accent))
-                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                    Spacer(Modifier.width(9.dp))
                     AnimatedContent(c.title, transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() }, label = "title", modifier = Modifier.weight(1f)) { title ->
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -1189,10 +1189,11 @@ private fun ViewHeader(c: ViewContext) {
                         }
                     }
                     AnimatedVisibility(c.onAdd != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+                        val addSource = remember { MutableInteractionSource() }
                         Box(
-                            Modifier.padding(end = 4.dp).size(36.dp).clip(CircleShape)
+                            Modifier.padding(end = 4.dp).size(36.dp).pressScale(addSource, 0.92f).clip(CircleShape)
                                 .background(Brush.linearGradient(listOf(AppTheme.extra.heroEnd, AppTheme.extra.heroStart)))
-                                .clickable { c.onAdd?.invoke() },
+                                .clickable(interactionSource = addSource, indication = androidx.compose.foundation.LocalIndication.current) { c.onAdd?.invoke() },
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Rounded.Add, "新待办", tint = AppTheme.extra.onHero, modifier = Modifier.size(22.dp)) }
                     }

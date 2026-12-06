@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -82,62 +84,71 @@ fun <T> SegmentedControl(
     val index = options.indexOf(selected).coerceAtLeast(0)
     val pos by animateFloatAsState(
         index.toFloat(),
-        spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium),
         label = "thumb",
     )
-    // On glass the track is a faint well and the soft thumb a bright pane, not opaque card.
+    // On glass the track is a subtle quiet well and the soft thumb a crisp raised capsule.
     val onGlass = LocalAmbient.current != null
     val dark = cs.background.luminance() < 0.5f
     val track = when {
         style == SegmentStyle.TINT -> Color.Transparent
-        onGlass -> cs.onSurface.copy(alpha = if (dark) 0.08f else 0.06f)
+        onGlass -> if (dark) Color.White.copy(alpha = 0.08f) else cs.onSurface.copy(alpha = 0.055f)
         style == SegmentStyle.SOFT -> cs.surfaceContainerHigh
         else -> cs.surfaceContainer
     }
     val thumb = when (style) {
-        SegmentStyle.SOFT -> if (onGlass) (if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f)) else cs.surfaceContainer
+        SegmentStyle.SOFT -> if (onGlass) (if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.94f)) else cs.surfaceContainerLowest
         SegmentStyle.SOLID -> cs.primary
         SegmentStyle.TINT -> cs.primary.copy(alpha = 0.12f)
     }
+    val thumbBorder = when (style) {
+        SegmentStyle.SOFT -> if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f)
+        SegmentStyle.SOLID -> Color.White.copy(alpha = 0.22f)
+        SegmentStyle.TINT -> Color.Transparent
+    }
     val on = if (style == SegmentStyle.SOLID) cs.onPrimary else cs.primary
     val off = cs.onSurfaceVariant
-    val inset = if (style == SegmentStyle.TINT) 0.dp else 4.dp
-    BoxWithConstraints(
-        modifier
-            .fillMaxWidth()
-            .height(height + inset * 2)
-            .clip(RoundedCornerShape(50))
-            .background(track)
-            .padding(inset),
-    ) {
-        val w = maxWidth / options.size.coerceAtLeast(1)
-        Box(
+    val inset = if (style == SegmentStyle.TINT) 0.dp else 3.dp
+    // Keep at least a 48dp touch envelope while allowing the visible pill track to stay refined.
+    Box(modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(
             Modifier
-                .offset { IntOffset((w.toPx() * pos).roundToInt(), 0) }
-                .width(w)
-                .fillMaxHeight()
-                .then(
-                    when (style) {
-                        SegmentStyle.SOFT -> Modifier.shadow(3.dp, RoundedCornerShape(50), ambientColor = Color.Black.copy(alpha = 0.08f), spotColor = Color.Black.copy(alpha = 0.12f))
-                        // The solid thumb casts a little of its own colour, so it reads as lit rather than flat.
-                        SegmentStyle.SOLID -> Modifier.shadow(6.dp, RoundedCornerShape(50), ambientColor = cs.primary.copy(alpha = 0.45f), spotColor = cs.primary.copy(alpha = 0.55f))
-                        SegmentStyle.TINT -> Modifier
-                    },
-                )
+                .fillMaxWidth()
+                .height(height + inset * 2)
                 .clip(RoundedCornerShape(50))
-                .background(if (style == SegmentStyle.SOLID) Brush.verticalGradient(listOf(cs.primary.copy(alpha = 0.90f), cs.primary)) else SolidColor(thumb)),
-        )
-        // Labels twice: the unpicked colour outside the thumb, the picked colour inside it, each
-        // clipped to the thumb's live bounds, so text stays crisp wherever the thumb is mid-slide.
-        Labels(options, label, off, textStyle, Modifier.drawWithContent {
-            val l = w.toPx() * pos
-            clipRect(l, 0f, l + w.toPx(), size.height, ClipOp.Difference) { this@drawWithContent.drawContent() }
-        })
-        Labels(options, label, on, textStyle, Modifier.drawWithContent {
-            val l = w.toPx() * pos
-            clipRect(l, 0f, l + w.toPx(), size.height) { this@drawWithContent.drawContent() }
-        })
-        Row(Modifier.fillMaxSize()) {
+                .background(track)
+                .padding(inset),
+        ) {
+            val w = maxWidth / options.size.coerceAtLeast(1)
+            Box(
+                Modifier
+                    .offset { IntOffset((w.toPx() * pos).roundToInt(), 0) }
+                    .width(w)
+                    .fillMaxHeight()
+                    .then(
+                        when (style) {
+                            SegmentStyle.SOFT -> Modifier.shadow(2.dp, RoundedCornerShape(50), ambientColor = Color.Black.copy(alpha = 0.07f), spotColor = Color.Black.copy(alpha = 0.11f))
+                            // The solid thumb casts a little of its own colour, so it reads as lit rather than flat.
+                            SegmentStyle.SOLID -> Modifier.shadow(5.dp, RoundedCornerShape(50), ambientColor = cs.primary.copy(alpha = 0.35f), spotColor = cs.primary.copy(alpha = 0.45f))
+                            SegmentStyle.TINT -> Modifier
+                        },
+                    )
+                    .clip(RoundedCornerShape(50))
+                    .background(if (style == SegmentStyle.SOLID) Brush.verticalGradient(listOf(cs.primary.copy(alpha = 0.92f), cs.primary)) else SolidColor(thumb))
+                    .then(if (thumbBorder != Color.Transparent) Modifier.border(0.6.dp, thumbBorder, RoundedCornerShape(50)) else Modifier),
+            )
+            // Labels twice: the unpicked colour outside the thumb, the picked colour inside it, each
+            // clipped to the thumb's live bounds, so text stays crisp wherever the thumb is mid-slide.
+            Labels(options, label, off, textStyle, Modifier.drawWithContent {
+                val l = w.toPx() * pos
+                clipRect(l, 0f, l + w.toPx(), size.height, ClipOp.Difference) { this@drawWithContent.drawContent() }
+            })
+            Labels(options, label, on, textStyle, Modifier.drawWithContent {
+                val l = w.toPx() * pos
+                clipRect(l, 0f, l + w.toPx(), size.height) { this@drawWithContent.drawContent() }
+            })
+        }
+        Row(Modifier.matchParentSize()) {
             options.forEach { o ->
                 Box(
                     Modifier

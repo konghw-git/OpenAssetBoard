@@ -267,7 +267,7 @@ fun NoteFormatBar(
                 ) { expanded = !expanded }
             }
             if (!wide && expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { secondary() }
             }
         }
@@ -466,7 +466,7 @@ fun NoteOutlineSheet(
             }
             if (doc.tasks.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = cs.outline.copy(alpha = 0.18f))
+                HorizontalDivider(thickness = 0.5.dp, color = cs.outline.copy(alpha = 0.14f))
                 Spacer(Modifier.height(10.dp))
                 val first = doc.tasks.firstOrNull { !it.checked }
                 Row(

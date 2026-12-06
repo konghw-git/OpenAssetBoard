@@ -1,352 +1,1248 @@
-import * as D from './domain.js';
-import { Store, api } from './store.js';
-import { holidays } from './holidays.js';
-const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog');
-const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const attrs=o=>Object.entries(o).filter(([,v])=>v!==null&&v!==undefined&&v!==false).map(([k,v])=>`${k}="${esc(v===true?'':v)}"`).join(' ');
-const button=(label,action='',extra={},cls='')=>`<button ${attrs({'data-action':action,...extra,class:cls||null})}>${label}</button>`;
-const blank=(text='还没有记录',action='')=>`<div class="empty"><span class="empty-icon">◌</span>${esc(text)}${action}</div>`;
-const badge=(s,c='')=>`<span class="badge ${c}">${esc(s)}</span>`;
-const money=n=>hidden?'••••':D.money(n);
-const formatDate=n=>new Date(n).toLocaleDateString('zh-CN',{month:'short',day:'numeric'});
-const titleOf=n=>n.body.split('\n').find(x=>x.trim())?.replace(/^#+\s*/,'')||'无标题';
-const views={overview:['◈','资产总览','把每一份积累，看得清清楚楚。'],bills:['≋','账单','生活的收支，一笔一笔记下来。'],todos:['✓','待办','把心里的事，放在这里。'],diary:['▤','日记','记下今天，也留给以后的自己。'],notes:['▧','笔记','让零散的想法，慢慢长成知识。'],week:['◷','周复盘','停下来，看看这一周走过的路。'],health:['♡','健康','身体的变化，值得认真记录。'],food:['♧','饮食','记下吃了什么，不必追求完美。'],countdowns:['◴','倒数日','给期待的日子，留一个位置。'],settings:['⚙','设置','你的数据，由你掌握。']};
-let store=null,user=null,page='overview',selectedDate=D.today(),query='',todoView='today',noteTopic='',billMonth=D.today().slice(0,7),selected=new Set(),editor=null,saveTimer=null,maxTimer=null,savePromise=Promise.resolve(),modalSave=null,toastTimer,hidden=localStorage.getItem('gain-hidden')==='1';
-let theme=localStorage.getItem('gain-theme')||'system';
-function applyTheme(){document.documentElement.dataset.theme=theme==='system'?(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'):theme;}
-applyTheme();matchMedia('(prefers-color-scheme:dark)').addEventListener('change',applyTheme);
-function notify(text,undo){clearTimeout(toastTimer);$('#toast').innerHTML=`<span>${esc(text)}</span>${undo?button('撤销','undo'):''}`;$('#toast').classList.add('visible');if(undo)$('#toast button').onclick=()=>{undo().catch(fail);$('#toast').classList.remove('visible');};toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),undo?6000:4500);}
-function fail(e){notify(e.message||String(e));}
-const data=()=>store.data;
-const live=k=>D.live(data()[k]);
-const nameOf=id=>data().accounts.find(a=>a.id===id)?.name||'外部';
-const groupOf=a=>data().groups.find(g=>g.id===a.groupId);
-function download(text,name,type='application/json'){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
-async function mutate(fn,message='已保存',undo=false){let before;await store.change(d=>{before=structuredClone(d);fn(d);});const generation=store.state.generation;if(message)notify(message,undo?async()=>{await store.change((d,state)=>{D.ensure(state.generation===generation,'数据已发生新变化，请在回收站恢复记录');for(const k of Object.keys(d))delete d[k];Object.assign(d,before);});}:null);}
-function formField(key,label,value='',type='text',options=null,extra={}) {
-  if(type==='checkbox')return `<label class="field checkbox"><input ${attrs({type,name:key,checked:!!value,...extra})}>${esc(label)}</label>`;
-  let input;
-  if(type==='select')input=`<select name="${esc(key)}">${options.map(([v,n])=>`<option ${attrs({value:v,selected:String(value??'')===String(v)})}>${esc(n)}</option>`).join('')}</select>`;
-  else if(type==='textarea')input=`<textarea ${attrs({name:key,...extra})}>${esc(value)}</textarea>`;
-  else input=`<input ${attrs({type,name:key,value:value??'',...extra})}>`;
-  return `<label class="field ${type==='textarea'?'full':''}"><span>${esc(label)}</span>${input}</label>`;
+import {
+  buildAccountDetail,
+  buildDashboard,
+  filterHistoryByRange,
+  formatCompactMoney,
+  formatMoney,
+  formatPercent,
+  groupColor,
+} from './ledger.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const appEl = $('#app');
+const sheetEl = $('#sheet');
+const toastEl = $('#toast');
+
+const ICONS = {
+  eye: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+  refresh: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
+  sun: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></svg>',
+  auto: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor" stroke="none" opacity="0.28"/></svg>',
+  logout: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+  search: '<svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+  chevDown: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+  chevRight: '<svg class="row-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+  close: '<svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+};
+
+const state = {
+  user: null,
+  dashboard: null,
+  revision: 0,
+  syncedAt: null,
+  busy: false,
+  error: '',
+  // UI preferences (non-sensitive)
+  theme: localStorage.getItem('gain-dash-theme') || 'system',
+  hidden: localStorage.getItem('gain-dash-hidden') === '1',
+  upIsRed: localStorage.getItem('gain-dash-up-red') !== '0',
+  // View state
+  range: 'all',
+  metric: 'netWorth',
+  query: '',
+  allExpanded: true,
+  expandedGroups: new Set(),
+  pollTimer: null,
+};
+
+let toastTimer = null;
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
 }
-function openForm(title,fields,save,footer='') {
-  modalSave=save;const formGeneration=store.state.generation;dialog.innerHTML=`<form id="modal-form"><div class="dialog-head"><h2>${esc(title)}</h2>${button('✕','close-dialog',{'aria-label':'关闭'},'ghost')}</div><div class="form-grid">${fields}</div>${footer}<div class="form-error" role="alert"></div><div class="dialog-actions">${button('取消','close-dialog')}<button class="primary" type="submit">保存</button></div></form>`;
-  dialog.querySelectorAll('button[data-action]').forEach(b=>b.type='button');dialog.showModal();
-  $('#modal-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;const form=new FormData(e.target);const v=Object.fromEntries(form);e.target.querySelectorAll('input[type=checkbox]').forEach(x=>{v[x.name]=x.checked;});b.disabled=true;try{store.expectedGeneration=formGeneration;await modalSave(v);dialog.close();if(!$('#toast').classList.contains('visible'))notify('已保存');}catch(e){dialog.querySelector('.form-error').textContent=e.message;}finally{if(store)store.expectedGeneration=null;b.disabled=false;}};
+
+function isDarkActive() {
+  if (state.theme === 'dark') return true;
+  if (state.theme === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
 }
-async function confirmAction(title,description,action){openForm(title,`<p class="subtitle full">${esc(description)}</p>`,action);$('#modal-form button[type=submit]').textContent='确认';}
-function card(title,content,action=''){return `<section class="card"><div class="card-head"><h2>${esc(title)}</h2>${action}</div>${content}</section>`;}
-function chart(points,{format=money}={}) {
-  if(!points.length)return blank('记录后，这里会出现变化曲线');
-  const max=Math.max(...points.map(p=>p.value)),min=Math.min(...points.map(p=>p.value)),span=max-min||1;
-  const coords=points.map((p,i)=>`${points.length===1?300:15+i/(points.length-1)*570},${145-(p.value-min)/span*120}`);
-  const path=coords.join(' ');
-  return `<svg class="chart" viewBox="0 0 600 165" role="img" aria-label="${esc(`趋势，${points.length} 个记录点，最低 ${format(min)}，最高 ${format(max)}`)}" preserveAspectRatio="none"><path class="gridline" d="M0 25H600 M0 85H600 M0 145H600"/><polygon class="area" points="${coords[0].split(',')[0]},160 ${path} ${coords.at(-1).split(',')[0]},160"/><polyline class="line" points="${path}"/>${coords.map((p,i)=>`<circle cx="${p.split(',')[0]}" cy="${p.split(',')[1]}" r="3" fill="currentColor"><title>${esc(points[i].label||formatDate(points[i].at))}：${esc(format(points[i].value))}</title></circle>`).join('')}</svg><div class="chart-labels"><span>${esc(points[0].label||formatDate(points[0].at))}</span><span>${esc(format(max))}</span><span>${esc(points.at(-1).label||formatDate(points.at(-1).at))}</span></div><details class="chart-table"><summary>查看数据</summary><div class="table-wrap"><table><thead><tr><th>日期</th><th>数值</th></tr></thead><tbody>${points.map(p=>`<tr><td>${esc(p.label||new Date(p.at).toLocaleString('zh-CN'))}</td><td>${esc(format(p.value))}</td></tr>`).join('')}</tbody></table></div></details>`;
+
+function applyAppearance() {
+  document.documentElement.dataset.theme = isDarkActive() ? 'dark' : 'light';
+  document.documentElement.dataset.upRed = state.upIsRed ? '1' : '0';
+  const metaTheme = $('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', isDarkActive() ? '#0a110f' : '#eff3f1');
 }
-function login(message='') {
-  app.innerHTML=`<main class="login"><section class="login-story"><div class="brand"><img src="/icon.svg" alt=""><div>日盈<small>GAIN · EVERY DAY</small></div></div><div><div class="eyebrow">YOUR LIFE, GROWING.</div><h1>日日行动，<br>日日有盈。</h1><p>把资产、计划和生活的点滴，<br>收进一个安静的地方。</p></div><small>每一份积累，都有它的意义。</small></section><section class="login-panel"><form class="login-form" id="login-form"><div class="eyebrow">WELCOME BACK</div><h2>回到你的日盈</h2><p class="subtitle">使用手机端账号登录，继续你的记录。</p><br>${formField('username','账号','','text',null,{autocomplete:'username',required:true,maxlength:32})}${formField('password','密码','','password',null,{autocomplete:'current-password',required:true,maxlength:256})}<p id="login-error" class="form-error" role="alert">${esc(message)}</p><button class="primary" type="submit">登录日盈 →</button><p class="footnote">账号由你自己的日盈服务管理员创建。<br>与手机共用数据，实时同步；网页只把数据放在页面内存里。</p></form></section></main>`;
-  $('#login-form').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;$('#login-error').textContent='';try{const v=Object.fromEntries(new FormData(e.target));const {value}=await api('/login',{method:'POST',body:JSON.stringify(v)});e.target.reset();await start(value.user);}catch(e){$('#login-error').textContent=e.status===401?'账号或密码不正确':e.message;btn.disabled=false;}};
+
+applyAppearance();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  applyAppearance();
+  if (state.dashboard) renderDashboard();
+});
+
+function showToast(msg) {
+  clearTimeout(toastTimer);
+  toastEl.textContent = msg;
+  toastEl.classList.add('visible');
+  toastTimer = setTimeout(() => toastEl.classList.remove('visible'), 3000);
 }
-async function start(u){store?.close();user=u;store=new Store(u);await store.load();store.addEventListener('change',()=>{if(editor)updateStatus();else render();});render();store.startPolling(20000);try{await store.sync();}catch(e){store.fail(e);}render();}
-function status(){return store.busy?'同步中…':store.error?'未同步 · 将自动重试':store.state.dirty?'有改动待同步':'已与云端同步';}
-function render(){
-  if(!store)return;
-  const [icon,title,subtitle]=views[page];
-  app.innerHTML=`<div class="shell"><aside class="sidebar"><div class="brand"><img src="/icon.svg" alt="日盈"><div>日盈<small>GAIN · EVERY DAY</small></div></div><nav class="nav" aria-label="主导航">${Object.entries(views).map(([k,[icon,label]],i)=>`${i===2?'<div class="nav-separator"></div>':''}${button(`<span class="nav-icon">${icon}</span>${label}`,'navigate',{'data-page':k,'aria-current':page===k?'page':null},page===k?'active':'')}`).join('')}</nav><div class="sidebar-bottom"><span class="avatar">${esc(user.username.slice(0,1).toUpperCase())}</span>${esc(user.username)}<br><br>日日行动，日日有盈。</div></aside><main class="main"><header class="topbar"><span>${new Date().toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'})}</span><div class="actions"><span id="sync-status"><i class="dot"></i>${esc(status())}</span>${button('↻ 同步','sync',{},'small ghost')}</div></header><div id="sync-banner">${syncBanner()}</div><div class="page-head"><div><div class="eyebrow">GAIN / ${page.toUpperCase()}</div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div><div class="actions">${pageActions()}</div></div><div id="page-content">${pageContent()}</div></main></div>`;
-  bindPage();
+
+function money(cents, opts) {
+  if (state.hidden) return '••••';
+  return formatMoney(cents, opts);
 }
-function syncBanner(){if(store.error)return `<div class="banner error">${esc(store.error)} ${button('重试同步','sync',{},'small')}${button('重新登录','relogin',{},'small')}</div>`;if(store.state.dirty)return `<div class="banner">正在把改动保存到云端…</div>`;return '';}
-function updateStatus(){if($('#sync-status'))$('#sync-status').textContent=status();if($('#sync-banner'))$('#sync-banner').innerHTML=syncBanner();if($('.editor-status'))$('.editor-status').textContent=editor?.pending?'正在保存…':editor?.conflict?'内容冲突：当前文字已另存为草稿':store.error?'已保存在页面内，尚未上云':'已保存到云端';}
-function pageActions(){switch(page){case 'overview':return button('＋ 记一笔','flow',{},'')+button('盘点资产','stocktake',{},'primary');case 'bills':return button('＋ 记一笔','flow',{},'primary');case 'todos':return button('清单管理','lists')+button('＋ 新待办','todo',{},'primary');case 'notes':return button('主题管理','topics')+button('＋ 新笔记','new-note',{},'primary');case 'health':return button('健康档案','health-profile')+button('＋ 记录体重','measurement',{},'primary');case 'food':return button('＋ 记录饮食','food-edit',{},'primary');case 'countdowns':return button('＋ 新倒数日','countdown',{},'primary');case 'diary':return button('那年今日','memories')+button('写今天','today',{},'primary');default:return '';}}
-function pageContent(){return ({overview:overview,bills:bills,todos:todos,diary:diary,notes:notes,week:week,health:health,food:food,countdowns:countdowns,settings:settings})[page]();}
-function overview(){
-  const d=data(),t=D.totals(d),points=D.trend(d),goal=d.netWorthGoal;
-  if(!d.groups.length)return `<div class="grid"><section class="card hero"><div class="empty large"><span class="empty-icon">◈</span><h2>开始记录你的资产</h2><p class="subtitle">网页数据与手机端账号同步，随时接着写。</p>${button('开始使用','seed-groups',{},'primary')}<p class="footnote">会建好现金、储蓄、虚拟、负债、投资 5 个空分组，账户由你自己添加。</p></div></section></div>`;
-  const accountRows=D.sorted(d.groups).map(g=>{const accounts=D.sorted(d.accounts.filter(a=>a.groupId===g.id&&!a.isDisabled));return `<details open><summary class="group-head"><span><span class="color-dot g${(g.colorIndex%8)+1}"></span>${esc(g.name)} · ${accounts.length}</span><span>¥ ${money(D.accountAmount(accounts.reduce((n,a)=>n+(D.balance(d,a.id)??0),0),g.isLiability))}</span></summary>${accounts.map(a=>`<div class="row"><span class="account-icon">${a.kind==='INVESTMENT'?'↗':g.isLiability?'▱':'▰'}</span><button class="text-button grow" data-action="account-detail" data-id="${esc(a.id)}"><strong>${esc(a.name)}</strong><small>${esc(a.institution||a.purpose||(a.kind==='INVESTMENT'?'投资账户':'现金账户'))}${a.lockedUntil&&a.lockedUntil>Date.now()?' · 锁定中':''}${a.includeInTotal?'':' · 不计入净资产'}</small></button><button class="text-button amount" data-action="valuation" data-id="${esc(a.id)}">${money(D.accountAmount(D.balance(d,a.id),g.isLiability))}</button></div>`).join('')||blank('这个分组还没有账户')}</details>`;}).join('');
-  return `<div class="grid overview"><div class="stack"><section class="card hero"><div class="metric-row"><span class="eyebrow">MY NET WORTH / 净资产</span>${button(hidden?'显示金额':'隐藏金额','privacy',{},'small')}</div><div class="big-number"><span class="currency">¥</span>${money(t.netWorth)}</div><small>${points.length?`最近盘点 · ${formatDate(points.at(-1).at)}`:'从第一笔资产开始，记录你的积累'}</small><div class="hero-bottom"><div><small>总资产</small><strong>¥ ${money(t.assets)}</strong></div><div><small>总负债</small><strong>¥ ${money(-t.liabilities)}</strong></div><div><small>负债率</small><strong>${t.assets?Math.round(-t.liabilities/t.assets*100):0}%</strong></div></div></section>${card('我的账户',accountRows||blank('添加第一个账户，开始资产记录'),button('分组','groups',{},'small ghost')+button('＋ 添加账户','account',{},'small'))}${card('净资产趋势',`<div class="toolbar">${['3','6','12','all'].map((v,i)=>button(['3 个月','半年','1 年','全部'][i],'trend-range',{'data-range':v},'small')).join('')}${button('盘点历史','snapshots',{},'small ghost')}</div><div id="trend-chart">${chart(points)}</div>`)}</div><div class="stack">${card('攒钱目标',goal?`<div class="metric">¥ ${money(goal)}</div><div class="progress"><progress value="${Math.max(0,t.netWorth)}" max="${goal}"></progress></div><div class="metric-row"><small>已完成 ${Math.max(0,Math.min(100,t.netWorth/goal*100)).toFixed(1)}%</small><small>还差 ¥ ${money(Math.max(0,goal-t.netWorth))}</small></div>`:blank('给每一份努力，一个方向'),button(goal?'调整':'设定','goal',{},'small ghost'))}${card('可用现金',`<div class="metric">¥ ${money(t.cash)}</div><small>可随时动用的现金类资产</small><div class="row"><span class="grow muted">锁定资金</span><span>¥ ${money(t.locked)}</span></div><div class="row"><span class="grow muted">投资资产</span><span>¥ ${money(t.investment)}</span></div>`)}${card('今天的事',todoRows(live('todos').filter(t=>!t.completedAt&&!t.repeatEndedAt&&t.planDate&&t.planDate<=D.today()).slice(0,4)),button('全部 →','navigate',{'data-page':'todos'},'small ghost'))}${card('每日积累',habitView(D.today()))}${card('本月收支',billSummary(D.today().slice(0,7)))}</div></div>`;
+
+function compact(cents) {
+  if (state.hidden) return '••••';
+  return formatCompactMoney(cents);
 }
-const categories={food:'餐饮',shopping:'购物',transport:'交通',housing:'居住',health:'医疗',entertainment:'娱乐',education:'学习',salary:'工资',bonus:'奖金',gift:'人情',other:'其他'};
-function billSummary(month){const rows=data().flows.filter(f=>new Date(f.at).getFullYear()+'-'+String(new Date(f.at).getMonth()+1).padStart(2,'0')===month);const expense=rows.filter(f=>f.kind==='EXPENSE').reduce((n,f)=>n+f.amount,0),income=rows.filter(f=>f.kind==='INCOME').reduce((n,f)=>n+f.amount,0);return `<div class="metric-row"><div><small>支出</small><div class="metric">${money(expense)}</div></div><div><small>收入</small><div class="metric">${money(income)}</div></div></div><small>本月结余 ¥ ${money(income-expense)}</small>`;}
-function flowRows(rows){return rows.map(f=>`<div class="row"><span class="account-icon">${f.kind==='INCOME'?'↙':f.kind==='EXPENSE'?'↗':'⇄'}</span><button class="text-button grow" data-action="flow" data-id="${esc(f.id)}"><strong>${esc(f.note||categories[f.category]||D.flowKinds[f.kind])}</strong><small>${formatDate(f.at)} · ${esc(nameOf(f.fromAccountId))} → ${esc(nameOf(f.toAccountId))}${f.fee?` · 手续费 ${money(f.fee)}`:''}</small></button><span class="amount">${f.kind==='EXPENSE'?'−':f.kind==='INCOME'?'+':''}${money(f.amount)}</span>${button('删除','delete',{'data-table':'flows','data-id':f.id},'small ghost')}</div>`).join('')||blank('还没有流水，记下第一笔吧');}
-function bills(){const rows=data().flows.filter(f=>['EXPENSE','INCOME'].includes(f.kind)&&D.dateString(new Date(f.at)).startsWith(billMonth)).sort((a,b)=>b.at-a.at);const sums={};rows.filter(f=>f.kind==='EXPENSE').forEach(f=>sums[f.category]=(sums[f.category]||0)+f.amount);const total=Object.values(sums).reduce((a,b)=>a+b,0);return `<div class="toolbar"><input aria-label="账单月份" type="month" id="bill-month" value="${billMonth}">${button('全部流水','all-flows',{},'small')}</div><div class="grid overview"><div class="stack">${card('本月账单',billSummary(billMonth))}${card('收支明细',flowRows(rows))}</div>${card('支出分类',Object.entries(sums).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<div class="row"><div class="grow"><strong>${esc(categories[k]||'其他')}</strong><small>${(v/total*100).toFixed(1)}%</small></div><span>${money(v)}</span></div>`).join('')||blank('本月还没有支出'))}</div>`;}
-function habitView(date){const d=data(),habits=(d.habits.length?d.habits:D.defaultHabits).filter(h=>(!h.addedOn||h.addedOn<=date)&&(!h.removedOn||h.removedOn>date)||d.habitChecks.some(c=>c.date===date&&c.habit===h.key));return `<div class="habits">${D.sorted(habits).map((h,i)=>{const c=d.habitChecks.find(c=>c.date===date&&c.habit===h.key);return button(`<span>${c?.skipped?'−':c?'✓':['✦','↗','♧','◉','☾'][i%5]}</span>${esc(h.label)}`,'habit',{'data-key':h.key,'data-date':date,title:h.rubric||h.label,'aria-pressed':!!c},`habit ${c&&!c.skipped?'checked':''}`);}).join('')}</div>`;}
-function todoRows(rows){return D.sorted(rows).map(t=>`<div class="todo-item"><div class="row" draggable="true" data-drag-table="todos" data-id="${esc(t.id)}"><input aria-label="选择 ${esc(t.title)}" type="checkbox" data-select="${esc(t.id)}" ${selected.has(t.id)?'checked':''}><button class="todo-check ${t.completedAt?'done':''}" data-action="complete" data-id="${esc(t.id)}" aria-label="${t.completedAt?'撤销完成':'完成'} ${esc(t.title)}">${t.completedAt?'✓':''}</button><button class="text-button grow" data-action="todo" data-id="${esc(t.id)}"><strong class="${t.completedAt?'done-text':''}">${esc(t.title)}</strong><small>${t.important?badge('重要','warm'):''}${t.planDate?badge(t.planDate<tD()&&!t.completedAt?'已逾期 · '+t.planDate:t.planDate,t.planDate<tD()?'error':''):''}${t.remindTime?esc(t.remindTime):''}${t.kind==='REPEAT_SOURCE'?badge('重复'):''}${t.deadline?` 截止 ${esc(t.deadline)}`:''}</small></button>${button('删除','delete',{'data-table':'todos','data-id':t.id},'small ghost')}</div>${data().checklistItems.some(c=>c.todoId===t.id)?`<div class="checklist">${D.sorted(data().checklistItems.filter(c=>c.todoId===t.id)).map(c=>`<label class="row"><input type="checkbox" data-check="${esc(c.id)}" ${c.done?'checked':''}><span class="${c.done?'done-text':''}">${esc(c.text)}</span></label>`).join('')}</div>`:''}</div>`).join('')||blank('这里已经清空了，留一点时间给自己。');}
-const tD=()=>D.today();
-function todos(){const d=data();let rows=live('todos');if(todoView==='log')rows=rows.filter(t=>t.completedAt);else {rows=rows.filter(t=>!t.completedAt&&!t.repeatEndedAt&&!d.todoLists.some(l=>l.id===t.listId&&(l.archivedAt||l.deletedAt)));if(todoView==='today')rows=rows.filter(t=>t.planDate&&t.planDate<=D.today());if(todoView==='inbox')rows=rows.filter(t=>!t.planDate&&!t.someday&&!t.listId);if(todoView==='planned')rows=rows.filter(t=>t.planDate&&t.planDate>D.today());if(todoView==='someday')rows=rows.filter(t=>t.someday);if(todoView.startsWith('list:'))rows=rows.filter(t=>t.listId===todoView.slice(5));}rows=rows.filter(t=>(t.title+' '+t.notes).toLowerCase().includes(query.toLowerCase()));return `<div class="tabs">${Object.entries({today:'今天',inbox:'收件箱',planned:'计划',someday:'以后再说',all:'全部',log:'日志'}).map(([k,n])=>button(n,'todo-view',{'data-view':k},todoView===k?'active':'')).join('')}</div><div class="toolbar"><input type="search" id="search" placeholder="搜索待办与备注" value="${esc(query)}" aria-label="搜索待办"><select id="list-filter" aria-label="清单"><option value="">我的清单</option>${live('todoLists').filter(l=>!l.archivedAt).map(l=>`<option value="${esc(l.id)}" ${todoView==='list:'+l.id?'selected':''}>${esc(l.name)}</option>`).join('')}</select>${button('导出日历','calendar',{},'small')}${button('每日习惯','habits',{},'small')}</div>${selected.size?`<div class="selection">已选 ${selected.size} 项 ${button('完成','batch-complete',{},'small')}${button('改期 / 移动','batch-move',{},'small')}${button('合成检查清单','batch-nest',{},'small')}${button('删除','batch-delete',{},'small')}${button('取消选择','clear-selection',{},'small')}</div>`:''}<div class="grid overview"><section class="card">${todoRows(rows)}</section><div class="stack">${card('每日积累',habitView(D.today()))}${card('温柔提醒',`<p class="subtitle">拖动条目可以排序，也可以多选后批量整理。<br><br>网页打开时可发送浏览器通知。关闭页面后的准时提醒，请继续使用手机版。</p>${button('启用浏览器通知','notifications',{},'small')}`)}</div></div>`;}
-function notes(){let rows=live('notes').filter(n=>(!noteTopic||n.topicId===noteTopic)&&n.body.toLowerCase().includes(query.toLowerCase())).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||a.position-b.position);const review=[...live('notes')].filter(n=>!n.pinned&&D.dateString(new Date(Math.max(n.updatedAt,n.reviewedAt??0)))<D.today()).sort((a,b)=>Math.max(a.updatedAt,a.reviewedAt??0)-Math.max(b.updatedAt,b.reviewedAt??0))[0];return `<div class="toolbar"><input type="search" id="search" placeholder="搜索笔记、内容或 #标签" value="${esc(query)}" aria-label="搜索笔记"><select id="topic-filter" aria-label="主题"><option value="">所有主题</option>${data().noteTopics.map(t=>`<option value="${esc(t.id)}" ${noteTopic===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select><select id="note-sort" aria-label="排序"><option value="position">手动排序</option><option value="updatedAt">最近更新</option><option value="createdAt">最近创建</option></select></div>${review&&!query?`<div class="banner">今日回顾 · ${esc(titleOf(review))} ${button('重新读读','open-note',{'data-id':review.id},'small')}${button('今天略过','review-note',{'data-id':review.id},'small')}</div>`:''}<div class="note-grid" id="note-grid">${noteCards(rows)}</div>`;}
-function noteCards(rows){return rows.map(n=>`<article class="card note" draggable="true" data-drag-table="notes" data-id="${esc(n.id)}"><div class="card-head"><button class="text-button" data-action="open-note" data-id="${esc(n.id)}"><h3>${n.pinned?'⌑ ':''}${esc(titleOf(n))}</h3></button>${button('⋯','note-options',{'data-id':n.id,'aria-label':'笔记操作'},'small ghost')}</div><button class="text-button grow" data-action="open-note" data-id="${esc(n.id)}"><p>${esc(n.body.split('\n').slice(1).join('\n').slice(0,200)||'继续写下你的想法…')}</p></button><footer><small>${esc(data().noteTopics.find(t=>t.id===n.topicId)?.name||'未归类')}</small><small>${formatDate(n.updatedAt)}</small></footer></article>`).join('')||blank('新建一篇笔记，让想法留下来。');}
-function calendar(){const first=selectedDate.slice(0,7)+'-01',start=(D.day(first).getDay()+6)%7,last=new Date(D.day(first).getFullYear(),D.day(first).getMonth()+1,0).getDate();return `<div class="metric-row">${button('‹','calendar-month',{'data-direction':-1},'small ghost')}<strong>${esc(first.slice(0,7))}</strong>${button('›','calendar-month',{'data-direction':1},'small ghost')}</div><div class="calendar">${'一二三四五六日'.split('').map(x=>`<small>${x}</small>`).join('')}${'<span></span>'.repeat(start)}${Array.from({length:last},(_,i)=>{const date=first.slice(0,8)+String(i+1).padStart(2,'0');return button(String(i+1),'select-date',{'data-date':date},`${date===selectedDate?'active ':''}${live('diaryEntries').some(e=>e.date===date&&e.body)?'has-entry':''}`);}).join('')}</div>`;}
-function diary(){const entry=live('diaryEntries').find(e=>e.date===selectedDate);let lunar='';try{lunar=new Intl.DateTimeFormat('zh-CN-u-ca-chinese',{month:'long',day:'numeric'}).format(D.day(selectedDate));}catch{}return `<div class="editor-layout"><aside class="card editor-sidebar">${calendar()}<input type="search" id="search" aria-label="搜索日记" placeholder="搜索日记" value="${esc(query)}"><div class="entry-list">${live('diaryEntries').filter(e=>e.body.includes(query)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,40).map(e=>`<div class="row"><button class="text-button grow" data-action="select-date" data-date="${e.date}"><strong>${esc(e.date)}</strong><small>${esc(e.body.slice(0,30))}</small></button></div>`).join('')}</div></aside><section class="card"><div class="editor-meta"><input type="date" id="editor-date" value="${selectedDate}" aria-label="日记日期"><small>${esc(lunar)} ${esc(holidays[selectedDate]?.name||'')}${entry?.city?` · ${esc(entry.city)} ${entry.tempMin??''}–${entry.tempMax??''}℃`:''}</small><select id="mood" aria-label="心情"><option value="">今天的心情</option>${['😣 难受','😔 低落','🙂 平静','😊 开心','🥰 超开心'].map((m,i)=>`<option value="${i+1}" ${entry?.mood===i+1?'selected':''}>${m}</option>`).join('')}</select></div>${habitView(selectedDate)}<textarea class="editor-body" id="text-editor" aria-label="日记正文" placeholder="今天，有什么想记下的？">${esc(entry?.body||'')}</textarea><div class="editor-status">自动保存在本机</div><div class="toolbar">${button('✨ AI 生成','ai-run',{'data-mode':'diary-gen'},'small primary')}${button('AI 润色','ai-run',{'data-mode':'polish'},'small')}${button('AI 排版','ai-run',{'data-mode':'format'},'small')}${button('提炼到笔记','extract',{},'small')}${button('本周复盘','open-week',{},'small')}${entry?button('删除这篇','delete',{'data-table':'diaryEntries','data-id':entry.id},'small ghost'):''}</div><details><summary class="muted">这一天完成的事</summary>${todoRows(live('todos').filter(t=>t.completedAt&&D.dateString(new Date(t.completedAt))===selectedDate))}</details></section></div>`;}
-function week(){const start=D.monday(selectedDate),end=D.addDays(start,6),entries=live('diaryEntries').filter(e=>e.date>=start&&e.date<=end),review=live('weeklyReviews').find(r=>r.weekStart===start),done=live('todos').filter(t=>t.completedAt&&D.dateString(new Date(t.completedAt))>=start&&D.dateString(new Date(t.completedAt))<=end),checks=data().habitChecks.filter(h=>h.date>=start&&h.date<=end&&!h.skipped),weights=data().bodyMeasurements.filter(m=>m.date>=start&&m.date<=end),previous=data().bodyMeasurements.filter(m=>m.date>=D.addDays(start,-7)&&m.date<start),avg=a=>a.reduce((n,m)=>n+m.weightG,0)/a.length;return `<div class="toolbar">${button('← 上周','week-step',{'data-direction':-7},'small')}<input id="editor-date" type="date" value="${start}" aria-label="选择一周">${button('下周 →','week-step',{'data-direction':7},'small')}<small>${start} — ${end}</small></div><div class="grid three">${card('写下的日子',`<div class="metric">${entries.filter(e=>e.body).length}<small> / 7 天</small></div>`)}${card('完成与积累',`<div class="metric">${done.length}<small> 项待办 · ${checks.length} 次打卡</small></div>`)}${card('身体的变化',`<div class="metric">${weights.length&&previous.length?((avg(weights)-avg(previous))/1000).toFixed(2):'—'}<small> kg · 周均变化</small></div>`)}</div><br><div class="grid overview"><section class="card"><h2>这一周，我想说</h2><textarea id="text-editor" class="editor-body" aria-label="周复盘正文" placeholder="哪些事做得不错？下周想做些什么？">${esc(review?.body||'')}</textarea><div class="editor-status">自动保存在本机</div><div class="toolbar">${button('✨ AI 生成复盘','ai-run',{'data-mode':'week-gen'},'small primary')}${button('AI 润色','ai-run',{'data-mode':'polish'},'small')}${button('提炼到笔记','extract',{},'small')}${review?button('删除复盘','delete',{'data-table':'weeklyReviews','data-id':review.id},'small ghost'):''}</div></section><div class="stack">${card('七天的片段',entries.map(e=>`<div class="row"><button class="text-button grow" data-action="select-date" data-date="${e.date}"><strong>${e.date}</strong><p class="prose">${esc(e.body.slice(0,180))}</p></button></div>`).join('')||blank('本周还没有日记'))}${card('从这一周提炼',data().noteSources.filter(s=>s.kind==='WEEK'&&s.ref===start||s.kind==='DAY'&&s.ref>=start&&s.ref<=end).map(s=>data().notes.find(n=>n.id===s.noteId&&!n.deletedAt)).filter(Boolean).map(n=>button(esc(titleOf(n)),'open-note',{'data-id':n.id},'small')).join('')||blank('提炼日记，让收获留下来'))}</div></div>`;}
-function health(){const rows=[...data().bodyMeasurements].sort((a,b)=>a.date.localeCompare(b.date)),latest=rows.at(-1),p=data().healthProfile,bmi=latest&&p?latest.weightG/1000/(p.heightMm/1000)**2:null,seven=rows.filter(m=>m.date>=D.addDays(D.today(),-6)&&m.date<=D.today());return `<div class="grid three">${card('最近体重',`<div class="metric">${latest?(latest.weightG/1000).toFixed(2):'—'}<small> kg</small></div><small>${latest?.date||'开始记录身体的变化'}</small>`)}${card('BMI',`<div class="metric">${bmi?.toFixed(1)||'—'}</div><small>${p?'根据健康档案中的身高计算':'填写健康档案后显示'}</small>`)}${card('7 天平均',`<div class="metric">${seven.length?(seven.reduce((n,m)=>n+m.weightG,0)/seven.length/1000).toFixed(2):'—'}<small> kg</small></div><small>只计算实际称重的日子</small>`)}</div><br><div class="grid overview"><div class="stack">${card('体重趋势',chart(rows.map(m=>({label:m.date,value:m.weightG/1000})),{format:n=>n.toFixed(2)+' kg'}))}${card('体脂率趋势',chart(rows.filter(m=>m.bodyFatBp!=null).map(m=>({label:m.date,value:m.bodyFatBp/100})),{format:n=>n.toFixed(1)+'%'}))}</div>${card('称重记录',[...rows].reverse().map(m=>`<div class="row"><button class="grow text-button" data-action="measurement" data-id="${m.id}"><strong>${m.date}</strong><small>${m.bodyFatBp!=null?'体脂 '+m.bodyFatBp/100+'%':''} ${esc(m.note||'')}</small></button><span>${m.weightG/1000} kg</span>${button('删除','delete',{'data-table':'bodyMeasurements','data-id':m.id},'small ghost')}</div>`).join('')||blank('记录一次称重，从今天开始'))}</div>`;}
-function food() {
-  const entries = data().foodEntries.filter(f => f.date === selectedDate).sort((a, b) => a.eatenAt - b.eatenAt);
-  const total = entries.reduce((n, f) => n + D.energy(f), 0);
-  const profile = data().healthProfile;
-  const weights = [...data().bodyMeasurements].sort((a, b) => a.date.localeCompare(b.date));
-  const weight = weights.filter(m => m.date <= selectedDate).at(-1) || weights[0];
-  let burn = null;
-  if (profile && weight) {
-    const date = D.day(selectedDate), birth = D.day(profile.birthDate);
-    const age = date.getFullYear() - birth.getFullYear() - (selectedDate.slice(5) < profile.birthDate.slice(5) ? 1 : 0);
-    const estimate = 10 * weight.weightG + 625 * profile.heightMm - 5000 * age + (profile.sex === 'MALE' ? 5000 : -161000);
-    if (age >= 18 && estimate > 0) burn = estimate;
+
+function signClass(cents) {
+  if (state.hidden || cents == null || cents === 0) return '';
+  return cents > 0 ? 'gain-up' : 'gain-down';
+}
+
+function formatDateYMD(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatDateShort(ms) {
+  const d = new Date(ms);
+  return `${String(d.getFullYear()).slice(2)}/${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function formatRelativeDay(ms, now = Date.now()) {
+  const diffDays = Math.floor((new Date(now).setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (diffDays < 30) return `${diffDays} 天前`;
+  if (diffDays < 365) return `${Math.floor(diffDays / 30)} 个月前`;
+  return `${Math.floor(diffDays / 365)} 年前`;
+}
+
+function formatMonths(months) {
+  if (months < 12) return `${months} 个月`;
+  const y = Math.floor(months / 12);
+  const m = months % 12;
+  return m ? `${y} 年 ${m} 个月` : `${y} 年`;
+}
+
+async function api(route, options = {}) {
+  const res = await fetch(`/api${route}`, {
+    ...options,
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Gain-Request': '1',
+      ...(state.user ? { 'X-Gain-User': state.user.id } : {}),
+      ...options.headers,
+    },
+  });
+  const text = await res.text();
+  let value = null;
+  try { value = text ? JSON.parse(text) : null; } catch {
+    throw Error('服务器返回格式异常');
   }
-  return `<div class="toolbar"><input type="date" id="food-date" aria-label="饮食日期" value="${selectedDate}">${button('最近吃过','recent-food',{},'small')}</div><div class="grid three">${card('已记摄入',`<div class="metric">${entries.length ? Math.round(total/1000) : '—'}<small> kcal</small></div>`)}${card('估算基础代谢',`<div class="metric">${burn?Math.round(burn/1000):'—'}<small> kcal</small></div>`)}${card('基础代谢减已记摄入',`<div class="metric">${burn && entries.length ? Math.round((burn-total)/1000):'—'}<small> kcal</small></div>`)}</div><br>${card('吃过的食物',entries.map(f=>`<div class="row"><span class="account-icon">♧</span><button class="grow text-button" data-action="food-edit" data-id="${f.id}"><strong>${esc(f.name||'一次饮食记录')}</strong><small>${f.per?`${f.amount} ${f.unit==='SERVING'?'半份':f.unit==='G'?'g':'ml'} · `:''}${new Date(f.eatenAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}${f.proteinMg!=null?` · 蛋白质 ${((f.per?f.proteinMg*f.amount/f.per:f.proteinMg)/1000).toFixed(1)} g`:''}</small></button><span>${Math.round(D.energy(f)/1000)} kcal</span>${button('删除','delete',{'data-table':'foodEntries','data-id':f.id},'small ghost')}</div>`).join('')||blank('估个大概，也是一份有用的记录'))}<br>${card('近七天摄入',chart(Array.from({length:7},(_,i)=>D.addDays(selectedDate,i-6)).filter(date=>data().foodEntries.some(f=>f.date===date)).map(date=>({label:date,value:data().foodEntries.filter(f=>f.date===date).reduce((n,f)=>n+D.energy(f),0)/1000})),{format:n=>Math.round(n)+' kcal'}))}<p class="footnote">基础代谢根据档案与体重估算。差值只比较已记摄入与基础代谢，全天消耗还受活动等因素影响。</p>`;
+  if (!res.ok) {
+    const retry = Number(res.headers.get('retry-after'));
+    const message = res.status === 429
+      ? (retry > 0 ? `尝试过于频繁，请在 ${Math.ceil(retry / 60)} 分钟后重试` : '请求过于频繁，请稍后重试')
+      : value?.error?.message || '请求失败';
+    throw Object.assign(Error(message), { status: res.status });
+  }
+  return { value, revision: Number(res.headers.get('x-revision')) || 0 };
 }
-function countdowns(){return `<div class="note-grid">${data().countdowns.map(c=>{let target=D.day(c.date),now=D.day(D.today());if(c.yearly){const m=target.getMonth(),date=target.getDate(),y=now.getFullYear();target=new Date(y,m,Math.min(date,new Date(y,m+1,0).getDate()),12);if(target<now)target=new Date(y+1,m,Math.min(date,new Date(y+1,m+1,0).getDate()),12);}const days=Math.round((target-now)/86400000);return `<section class="card"><div class="card-head"><h3>${c.pinned?'⌑ ':''}${esc(c.title)}</h3>${button('编辑','countdown',{'data-id':c.id},'small ghost')}</div><div class="metric">${Math.abs(days)}<small> 天${days<0?'前':'后'}</small></div><small>${esc(c.date)}${c.yearly?' · 每年重复':''}</small><div class="dialog-actions">${button('删除','delete',{'data-table':'countdowns','data-id':c.id},'small ghost')}</div></section>`;}).join('')||blank('记下下一个值得期待的日子。')}</div>`;}
-function settings(){return `<div class="grid"><div class="stack">${card('账号与同步',`<div class="row"><span class="avatar">${esc(user.username[0].toUpperCase())}</span><div class="grow"><strong>${esc(user.username)}</strong><small>与手机共用的日盈账号（长效免重复登录）</small></div>${button('退出登录','logout',{},'small')}</div><div class="row"><span class="grow">${esc(status())}</span>${button('立即同步','sync',{},'small primary')}</div><div class="row"><span class="grow">云端版本 ${store.state.revision}</span>${button('历史版本','revisions',{},'small')}</div><div class="row"><span class="grow">账号安全</span>${button('修改密码','password',{},'small')}</div><div class="row"><span class="grow">AI 助手（密钥随账号绑定同步）</span>${button('配置 AI','ai-config',{},'small')}</div><p class="footnote">网页不把数据保存在浏览器：刷新、关闭标签页后重新从云端读取。未上云的改动会随页面关闭而丢失，状态栏显示「已与云端同步」才算保存完成。</p>`)}${card('数据与备份',`<div class="row"><span class="grow">兼容手机版的 JSON 备份</span>${button('导出备份','export',{},'small')}</div><div class="row"><span class="grow">从手机备份恢复</span>${button('导入备份','import',{},'small')}</div><div class="row"><span class="grow">本次打开期间导入前的数据</span>${button('下载副本','previous',{},'small')}</div><div class="row"><span class="grow">已删除的内容</span>${button('回收站','trash',{},'small')}</div><div class="row"><span class="grow">未解决的文字草稿</span>${button('查看草稿','drafts',{},'small')}</div>`)}${card('账户管理',button('分组管理','groups',{},'small')+' '+button('已停用账户','disabled-accounts',{},'small'))}</div><div class="stack">${card('外观',`<label class="field"><span>主题</span><select id="theme">${[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([v,n])=>`<option value="${v}" ${theme===v?'selected':''}>${n}</option>`).join('')}</select></label>${button(hidden?'显示资产金额':'隐藏资产金额','privacy',{},'small')}`)}${card('网页提醒与日历',`<p class="subtitle">浏览器通知需要页面保持打开。系统休眠或关闭网页后，仍请用手机接收提醒。</p><br>${button('启用通知','notifications',{},'small')} ${button('导出待办日历','calendar',{},'small')}<p class="footnote">日历文件可导入系统日历。相同待办使用固定标识，导入是否更新现有事件由日历应用决定。</p>`)}${card('关于日盈 Web',`<p class="subtitle">日日行动，日日有盈。<br>网页版 · v1.5.0<br><br>网页版与手机共用备份格式 17 / 数据结构 15，按记录合并。<br>桌面小组件以网页卡片呈现，手机端的强提醒仍由 Android 提供。</p>`)}</div></div>`;}
-const datetime = D.dateTimeInput;
-const instant = D.formInstant;
-const nullable=v=>v?.trim()||null;
-function editAccount(id) {
-  const old = data().accounts.find(a => a.id === id);
-  const a = old || D.row('accounts', {groupId:data().groups[0]?.id, baselineAt:instant(D.today()+'T00:00:00')});
-  const liability = groupOf(a)?.isLiability ?? false;
-  const groups = old ? data().groups.filter(g => g.isLiability === liability) : data().groups;
-  openForm(old ? '编辑账户' : '新建账户',
-    formField('name','账户名称',a.name,'text',null,{required:true,maxlength:80})
-    +formField('groupId','分组',a.groupId,'select',groups.map(g=>[g.id,g.name]))
-    +formField('kind','账户类型',a.kind,'select',[['NORMAL','普通账户'],['INVESTMENT','投资账户']])
-    +formField('institution','机构',a.institution)
-    +formField('balance','期初余额（负债填正数）',D.inputMoney(D.accountAmount(old ? D.balance(data(),a.id,a.baselineAt) ?? 0 : 0, liability)),'text',null,{inputmode:'decimal',required:true})
-    +formField('baselineAt','期初时间',datetime(a.baselineAt),'datetime-local',null,{required:true})
-    +formField('baselineCost','期初成本（投资账户）',D.inputMoney(D.accountAmount(a.baselineCost, liability)),'text',null,{inputmode:'decimal'})
-    +formField('lockedUntil','锁定至',a.lockedUntil?D.dateString(new Date(a.lockedUntil)):'','date')
-    +formField('purpose','用途',a.purpose)
-    +formField('cardTail','卡号尾号',a.cardTail)
-    +formField('code','基金代码',a.code)
-    +formField('icon','图标键（留空自动匹配）',a.icon)
-    +formField('includeInTotal','计入净资产',a.includeInTotal,'checkbox')
-    +formField('isDisabled','停用账户',a.isDisabled,'checkbox')
-    +formField('note','备注',a.note,'textarea'), async v => store.change(d => {
-      const lockDate = a.lockedUntil == null ? '' : D.dateString(new Date(a.lockedUntil));
-      const next = {...a, name:v.name.trim(), groupId:v.groupId, kind:v.kind,
-        institution:nullable(v.institution), purpose:nullable(v.purpose), cardTail:nullable(v.cardTail),
-        code:nullable(v.code), icon:nullable(v.icon), note:nullable(v.note),
-        lockedUntil:v.lockedUntil === lockDate ? a.lockedUntil : v.lockedUntil ? instant(v.lockedUntil+'T00:00:00') : null,
-        includeInTotal:v.includeInTotal, isDisabled:v.isDisabled, baselineAt:instant(v.baselineAt,a.baselineAt)};
-      D.saveAccount(d, next, D.scaled(v.balance), v.baselineCost.trim() ? D.scaled(v.baselineCost) : null);
-    }));
-}
-function editGroup(id){const g=data().groups.find(g=>g.id===id)||D.row('groups',{sortOrder:data().groups.length,colorIndex:data().groups.length%8});openForm(id?'编辑分组':'新建分组',formField('name','分组名称',g.name,'text',null,{required:true})+formField('isLiability','负债分组',g.isLiability,'checkbox')+`<label class="field full"><span>颜色</span><div class="swatches">${Array.from({length:8},(_,i)=>`<label><input type="radio" name="colorIndex" value="${i}" ${g.colorIndex===i?'checked':''}><span class="swatch g${i+1}"></span></label>`).join('')}</div></label>`+formField('sortOrder','显示顺序',g.sortOrder,'number'),async v=>store.change(d=>{const next={...g,name:v.name.trim(),isLiability:v.isLiability,colorIndex:Number(v.colorIndex),sortOrder:Number(v.sortOrder)};if(id){D.ensure(next.isLiability===g.isLiability||!d.accounts.some(a=>a.groupId===id),'已有账户的分组不能更改负债属性');Object.assign(d.groups.find(x=>x.id===id),next);}else d.groups.push(next);}));}
-function listDialog(title,content){modalSave=null;dialog.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2>${button('✕','close-dialog',{'aria-label':'关闭'},'ghost')}</div>${content}`;if(!dialog.open)dialog.showModal();}
-function accountDetail(id){const a=data().accounts.find(a=>a.id===id);if(!a)return;const b=D.balance(data(),id),invested=D.invested(data(),a);listDialog(a.name,`<div class="detail-number">¥ ${money(D.accountAmount(b,groupOf(a)?.isLiability))}</div>${a.kind==='INVESTMENT'?`<div class="metric-row"><span>净投入 ${money(invested)}</span><span>累计盈亏 ${money(b-invested)}</span></div>`:''}<div class="toolbar">${button('编辑账户','account',{'data-id':id},'small')}${button('更新余额','valuation',{'data-id':id},'small')}${button('记录流水','flow',{'data-account':id},'small')}${button(a.isDisabled?'重新启用':'停用','toggle-account',{'data-id':id},'small')}${button('彻底删除','delete-account',{'data-id':id},'small danger')}</div><h3>流水</h3>${flowRows(data().flows.filter(f=>f.fromAccountId===id||f.toAccountId===id).sort((a,b)=>b.at-a.at))}<br><h3>估值历史</h3>${data().valuations.filter(v=>v.accountId===id).sort((a,b)=>b.at-a.at).map(v=>`<div class="row"><span class="grow">${new Date(v.at).toLocaleString('zh-CN')}<small>${esc(v.note||'估值')}</small></span><span>${money(D.accountAmount(v.value,groupOf(a)?.isLiability))}</span>${v.at!==a.baselineAt?button('删除','delete',{'data-table':'valuations','data-id':v.id},'small ghost'):''}</div>`).join('')}`);}
-function editValuation(id){const a=data().accounts.find(a=>a.id===id),liability=groupOf(a)?.isLiability,suggestedAt=Date.now();openForm(`更新 ${a.name} 的余额`,formField('value','当前余额',D.inputMoney(D.accountAmount(D.balance(data(),id),liability)),'text',null,{required:true,inputmode:'decimal'})+formField('at','估值时间',datetime(suggestedAt),'datetime-local',null,{required:true})+formField('note','备注','','textarea'),async v=>store.change(d=>{D.ensure(!a.isDisabled,'请先启用账户');const at=instant(v.at,suggestedAt);const old=d.valuations.find(x=>x.accountId===id&&x.at===at);D.ensure(!old || (!old.snapshotId && !d.snapshotItems.some(i=>i.valuationId===old.id)),'此时刻属于盘点，请选择另一时刻');const value=D.scaled(v.value)*(liability?-1:1);if(old)Object.assign(old,{value,note:nullable(v.note)});else d.valuations.push(D.row('valuations',{accountId:id,at,value,note:nullable(v.note)}));}));}
-function editStocktake() {
-  const suggestedAt = Date.now(), accounts = data().accounts.filter(a => !a.isDisabled);
-  D.ensure(accounts.length, '请先添加账户');
-  const fieldName = a => 'account-' + a.id;
-  const opening = (a, at) => D.inputMoney(D.accountAmount(D.balance(data(), a.id, at), groupOf(a)?.isLiability));
-  let displayedAt = suggestedAt;
-  const drafts = new Map();
-  openForm('盘点资产', formField('at','盘点时间',datetime(suggestedAt),'datetime-local',null,{required:true})
-    + formField('note','盘点备注','','textarea')
-    + accounts.map(a => formField(fieldName(a), a.name + (groupOf(a)?.isLiability ? '（欠款）' : ''),
-      opening(a, suggestedAt), 'text', null, {inputmode:'decimal', required:true, disabled:a.baselineAt>suggestedAt})).join(''),
-    async v => store.change(d => {
-      const at = instant(v.at, suggestedAt);
-      const amounts = Object.fromEntries(accounts.filter(a => a.baselineAt <= at)
-        .map(a => [a.id, D.accountAmount(D.scaled(v[fieldName(a)]), groupOf(a)?.isLiability)]));
-      D.stocktake(d, amounts, at, v.note);
-    }));
-  const fields = $('#modal-form').elements;
-  const timeField = fields.namedItem('at');
-  timeField.onchange = () => {
-    if (!timeField.validity.valid) return;
-    const at = instant(timeField.value, suggestedAt);
-    if (at === displayedAt) return;
-    drafts.set(displayedAt, new Map(accounts.map(a => [a.id, fields.namedItem(fieldName(a)).value])));
-    for (const a of accounts) {
-      const field = fields.namedItem(fieldName(a));
-      field.disabled = a.baselineAt > at;
-      field.value = drafts.get(at)?.get(a.id) ?? opening(a, at);
+
+async function fetchAssets({ force = false, silent = false } = {}) {
+  if (!state.user || state.busy) return;
+  state.busy = true;
+  if (!silent) renderNavStatus();
+  try {
+    const meta = await api('/sync/meta');
+    const rev = Number(meta.value?.revision) || 0;
+    if (rev === 0) {
+      state.dashboard = buildDashboard({});
+      state.revision = 0;
+      state.syncedAt = Date.now();
+      state.error = '';
+      renderDashboard();
+      return;
     }
-    displayedAt = at;
-  };
+    if (!force && state.dashboard && rev === state.revision) {
+      state.syncedAt = Date.now();
+      state.error = '';
+      renderNavStatus();
+      return;
+    }
+    const snap = await api('/sync');
+    const firstLoad = !state.dashboard;
+    state.dashboard = buildDashboard(snap.value);
+    state.revision = snap.revision || rev;
+    state.syncedAt = Date.now();
+    state.error = '';
+    if (firstLoad) {
+      state.expandedGroups = new Set(state.dashboard.groups.map((g) => g.group.id));
+    }
+    renderDashboard();
+  } catch (e) {
+    if (e.status === 401) {
+      stopPolling();
+      state.user = null;
+      state.dashboard = null;
+      renderLogin('登录状态已过期，请重新登录');
+      return;
+    }
+    state.error = e.message || '暂时无法获取云端资产';
+    if (state.dashboard) renderDashboard();
+    else renderLogin(state.error);
+  } finally {
+    state.busy = false;
+    renderNavStatus();
+  }
 }
-function editFlow(id,account){const old=data().flows.find(f=>f.id===id),f=old||D.row('flows',{fromAccountId:account||data().accounts.find(a=>!a.isDisabled)?.id});D.ensure(data().accounts.length,'请先添加账户');const accounts=[['','外部 / 无账户'],...data().accounts.filter(a=>!a.isDisabled||a.id===f.fromAccountId||a.id===f.toAccountId).map(a=>[a.id,a.name])];openForm(id?'编辑流水':'记一笔',formField('kind','类型',f.kind,'select',Object.entries(D.flowKinds))+formField('amount','金额（元）',D.inputMoney(f.amount),'text',null,{required:true,inputmode:'decimal'})+formField('fromAccountId','转出账户',f.fromAccountId,'select',accounts)+formField('toAccountId','转入账户',f.toAccountId,'select',accounts)+formField('category','收支分类',f.category||'other','select',Object.entries(categories))+formField('at','发生时间',datetime(f.at),'datetime-local',null,{required:true})+formField('fee','手续费',D.inputMoney(f.fee),'text',null,{inputmode:'decimal'})+formField('feeOn','手续费承担方',f.feeOn,'select',[['FROM','转出方'],['TO','转入方']])+formField('note','备注',f.note,'textarea'),async v=>store.change(d=>{let from=nullable(v.fromAccountId),to=nullable(v.toAccountId);if(v.kind==='EXPENSE')to=null;if(v.kind==='INCOME'){to=to||from;from=null;}const bill=['EXPENSE','INCOME'].includes(v.kind);const next={...f,kind:v.kind,fromAccountId:from,toAccountId:to,amount:D.scaled(v.amount),fee:bill?0:D.scaled(v.fee||'0'),feeOn:v.feeOn,at:instant(v.at,f.at),category:bill?v.category:null,note:nullable(v.note)};for(const key of [from,to].filter(Boolean))D.ensure(!d.accounts.find(a=>a.id===key)?.isDisabled,'停用账户不能新增流水');if (!old || old.at!==next.at || old.fromAccountId!==from || old.toAccountId!==to) D.ensure(!d.valuations.some(x=>x.at===next.at && (x.accountId===from || x.accountId===to)), '同一时刻已有估值，请调整流水时间');if(old)Object.assign(d.flows.find(x=>x.id===id),next);else d.flows.push(next);}));}
-function editTodo(id){const old=data().todos.find(t=>t.id===id),t=old||D.row('todos',{planDate:todoView==='today'?D.today():null,listId:todoView.startsWith('list:')?todoView.slice(5):null,someday:todoView==='someday',sortOrder:D.nextTodoOrder(data().todos)}),rule=t.repeatRule?JSON.parse(t.repeatRule):{type:'',interval:1,unit:'DAY',weekdays:[D.day(D.today()).getDay()||7],month:1,day:1,untilDate:null,count:null,countBase:t.occurrenceCount};const checklist=data().checklistItems.filter(c=>c.todoId===id);openForm(old?'编辑待办':'新建待办',formField('title','要做的事',t.title,'text',null,{required:true,maxlength:500})+formField('listId','所属清单',t.listId,'select',[['','无清单'],...live('todoLists').map(l=>[l.id,l.name])])+formField('planDate','计划日期',t.planDate,'date')+formField('deadline','截止日期',t.deadline,'date')+formField('remindTime','提醒时间',t.remindTime,'time')+formField('remindBefore','提前提醒',t.remindBefore,'select',[[0,'准时'],[5,'5 分钟'],[15,'15 分钟'],[30,'30 分钟'],[60,'1 小时'],[120,'2 小时'],[1440,'1 天']])+formField('sectionId','分区',t.sectionId,'select',[['','无分区'],...live('todoSections').map(s=>[s.id,(data().todoLists.find(l=>l.id===s.listId)?.name||'')+' / '+s.name])])+formField('repeat','重复规则',rule.type,'select',[['','不重复'],...Object.entries(D.repeatNames)])+formField('interval','间隔数',rule.interval,'number',null,{min:1,max:999})+formField('unit','完成后间隔单位',rule.unit,'select',[['DAY','天'],['WEEK','周'],['MONTH','月']])+formField('weekdays','每周星期（1–7，逗号分隔）',rule.weekdays.join(','))+formField('month','重复月份',rule.month,'number',null,{min:1,max:12})+formField('day','重复日',rule.day,'number',null,{min:1,max:31})+formField('untilDate','重复截止日期',rule.untilDate,'date')+formField('count','重复次数（可留空）',rule.count,'number',null,{min:1,max:9999})+formField('important','重要待办',t.important,'checkbox')+formField('someday','以后再说',t.someday,'checkbox')+formField('strongRemind','手机端使用强提醒',t.strongRemind,'checkbox')+formField('notes','备注',t.notes,'textarea')+formField('checklist','检查清单（每行一项，勾选项以 [x] 开头）',D.sorted(checklist).map(c=>(c.done?'[x] ':'')+c.text).join('\n'),'textarea'),async v=>store.change(d=>{D.ensure(v.title.trim(),'请写下要做的事');const r=v.repeat?{type:v.repeat,interval:Number(v.interval),unit:v.unit,weekdays:v.weekdays.split(',').map(Number).filter(Boolean),month:Number(v.month),day:Number(v.day),untilDate:nullable(v.untilDate),count:v.count?Number(v.count):null,countBase:rule.countBase??t.occurrenceCount}:null;if(r)D.checkRule(r);const next={...t,title:v.title.trim(),notes:v.notes,listId:nullable(v.listId),sectionId:nullable(v.sectionId),planDate:nullable(v.planDate),deadline:nullable(v.deadline),remindTime:nullable(v.remindTime),remindBefore:v.remindTime?Number(v.remindBefore):0,strongRemind:v.strongRemind,important:v.important,someday:v.someday,kind:r?'REPEAT_SOURCE':t.kind==='COMPLETION'?'COMPLETION':'ORDINARY',repeatRule:r?JSON.stringify(r):null,revision:t.revision+1,stateSeq:t.stateSeq+1};D.ensure(!(r&&t.completedAt),'已完成待办不能设置重复');if(old)Object.assign(d.todos.find(x=>x.id===id),next);else d.todos.push(next);const remaining=[...checklist];const items=v.checklist.split('\n').filter(s=>s.trim()).map((text,i)=>{const done=text.startsWith('[x] '),content=done?text.slice(4):text;const index=remaining.findIndex(c=>c.text===content),oldItem=index>=0?remaining.splice(index,1)[0]:null;return {...(oldItem||D.row('checklistItems',{todoId:t.id})),text:content,done,sortOrder:i};});d.checklistItems=d.checklistItems.filter(c=>c.todoId!==t.id).concat(items);}));}
-function editList(id){const l=data().todoLists.find(l=>l.id===id)||D.row('todoLists',{sortOrder:data().todoLists.length});openForm(id?'编辑清单':'新建清单',formField('name','清单名称',l.name,'text',null,{required:true})+formField('deadline','截止日期',l.deadline,'date')+formField('sortOrder','显示顺序',l.sortOrder,'number')+formField('archived','归档',l.archivedAt!=null,'checkbox')+formField('notes','备注',l.notes,'textarea'),async v=>store.change(d=>{const next={...l,name:v.name.trim(),deadline:nullable(v.deadline),sortOrder:Number(v.sortOrder),archivedAt:v.archived?Date.now():null,notes:v.notes};if(id)Object.assign(d.todoLists.find(x=>x.id===id),next);else d.todoLists.push(next);}));}
-function editSection(id){const s=data().todoSections.find(s=>s.id===id)||D.row('todoSections',{listId:live('todoLists')[0]?.id});D.ensure(live('todoLists').length,'请先创建清单');openForm(id?'编辑分区':'新建分区',formField('name','分区名称',s.name,'text',null,{required:true})+formField('listId','清单',s.listId,'select',live('todoLists').map(l=>[l.id,l.name]))+formField('sortOrder','显示顺序',s.sortOrder,'number'),async v=>store.change(d=>{const next={...s,name:v.name.trim(),listId:v.listId,sortOrder:Number(v.sortOrder)};if(id){Object.assign(d.todoSections.find(x=>x.id===id),next);d.todos.filter(t=>t.sectionId===id).forEach(t=>{t.listId=v.listId;t.revision++;});}else d.todoSections.push(next);}));}
-function editTopic(id){const t=data().noteTopics.find(t=>t.id===id)||D.row('noteTopics',{sortOrder:data().noteTopics.length});openForm(id?'编辑主题':'新建主题',formField('name','主题名称',t.name,'text',null,{required:true})+formField('sortOrder','显示顺序',t.sortOrder,'number'),async v=>store.change(d=>{const next={...t,name:v.name.trim(),sortOrder:Number(v.sortOrder)};if(id)Object.assign(d.noteTopics.find(x=>x.id===id),next);else d.noteTopics.push(next);}));}
-function editMeasurement(id){const m=data().bodyMeasurements.find(m=>m.id===id)||D.row('bodyMeasurements');openForm(id?'编辑称重':'记录体重',formField('date','日期',m.date,'date',null,{required:true})+formField('weight','体重（kg）',String(m.weightG/1000),'text',null,{required:true,inputmode:'decimal'})+formField('fat','体脂率（%，可选）',m.bodyFatBp==null?'':String(m.bodyFatBp/100),'text',null,{inputmode:'decimal'})+formField('note','备注',m.note,'textarea'),async v=>store.change(d=>{const existing=d.bodyMeasurements.find(x=>x.date===v.date&&x.id!==id);D.ensure(!existing,'这一天已有称重，请直接编辑该记录');const next={...m,date:v.date,weightG:D.scaled(v.weight,3),bodyFatBp:v.fat?D.scaled(v.fat):null,note:nullable(v.note),updatedAt:Date.now()};if(id)Object.assign(d.bodyMeasurements.find(x=>x.id===id),next);else d.bodyMeasurements.push(next);}));}
-function editFood(id,copy=false){const old=data().foodEntries.find(f=>f.id===id),f=copy?{...old,id:D.uid(),date:selectedDate,eatenAt:Date.now(),createdAt:Date.now()}:old||D.row('foodEntries',{date:selectedDate});openForm(old&&!copy?'编辑饮食':'记录饮食',formField('name','食物名称（可选）',f.name)+formField('date','日期',f.date,'date',null,{required:true})+formField('energy','热量',String(f.inKj?Number((f.energyCal*4.184/1000).toFixed(1)):f.energyCal/1000),'text',null,{required:true,inputmode:'decimal'})+formField('inKj','能量单位',f.inKj?'kj':'kcal','select',[['kcal','kcal'],['kj','kJ']])+formField('per','包装参考量（例如 100，可留空）',f.per,'number',null,{min:1,max:10000})+formField('amount','吃了多少（与参考量同单位）',f.amount,'number',null,{min:1,max:100000})+formField('unit','份量单位',f.unit||'G','select',[['G','克 g'],['ML','毫升 ml'],['SERVING','半份（整份=2）']])+['protein','fat','carb','sodium'].map((key,i)=>formField(key,['蛋白质（g）','脂肪（g）','碳水（g）','钠（mg）'][i],f[key+'Mg']==null?'':String(f[key+'Mg']/(key==='sodium'?1:1000)),'text',null,{inputmode:'decimal'})).join(''),async v=>store.change(d=>{const energyCal=v.inKj==='kj'?Math.round(D.scaled(v.energy,3)/4.184):D.scaled(v.energy,3);const next={...f,name:nullable(v.name),date:v.date,energyCal,inKj:v.inKj==='kj',per:v.per?Number(v.per):null,amount:v.amount?Number(v.amount):null,unit:v.per?v.unit:null,updatedAt:Date.now(),...Object.fromEntries(['protein','fat','carb','sodium'].map(k=>[k+'Mg',v[k]?D.scaled(v[k],k==='sodium'?0:3):null]))};if(old&&!copy)Object.assign(d.foodEntries.find(x=>x.id===id),next);else d.foodEntries.push(next);}));}
-function editProfile(){const p=data().healthProfile||D.row('healthProfile');openForm('健康档案',formField('sex','生理性别',p.sex,'select',[['MALE','男'],['FEMALE','女']])+formField('birthDate','生日',p.birthDate,'date',null,{required:true})+formField('height','身高（cm）',String(p.heightMm/10),'text',null,{required:true,inputmode:'decimal'})+formField('target','目标体重（kg，可留空）',p.targetWeightG?String(p.targetWeightG/1000):'','text',null,{inputmode:'decimal'}),async v=>store.change(d=>{d.healthProfile={...p,sex:v.sex,birthDate:v.birthDate,heightMm:D.scaled(v.height,1),targetWeightG:v.target?D.scaled(v.target,3):null,updatedAt:Date.now()};}));}
-function editCountdown(id){const c=data().countdowns.find(c=>c.id===id)||D.row('countdowns');openForm(id?'编辑倒数日':'新建倒数日',formField('title','名称',c.title,'text',null,{required:true,maxlength:40})+formField('date','日期',c.date,'date',null,{required:true})+formField('yearly','每年重复',c.yearly,'checkbox')+formField('pinned','置顶显示',c.pinned,'checkbox'),async v=>store.change(d=>{const contentChanged=!id||v.title.trim()!==c.title||v.date!==c.date||v.yearly!==c.yearly;const next={...c,title:v.title.trim(),date:v.date,yearly:v.yearly,pinned:v.pinned,updatedAt:contentChanged?Date.now():c.updatedAt};if(v.pinned)d.countdowns.forEach(c=>{c.pinned=false;});if(id)Object.assign(d.countdowns.find(x=>x.id===id),next);else d.countdowns.push(next);}));}
-function editHabit(key){const h=(data().habits.length?data().habits:D.defaultHabits).find(h=>h.key===key)||{key:D.uid(),label:'',icon:'check',color:0xFF5E9B3A,position:7,addedOn:D.today(),removedOn:null,rubric:''};openForm(key?'编辑每日习惯':'新增每日习惯',formField('label','名称',h.label,'text',null,{required:true,maxlength:8})+formField('position','显示顺序',h.position,'number')+formField('icon','图标键',h.icon)+formField('color','颜色（ARGB 整数）',h.color,'number')+formField('rubric','打卡标准（每行一条）',h.rubric,'textarea',null,{maxlength:200})+formField('removed','从今天起移除',!!h.removedOn,'checkbox'),async v=>store.change(d=>{if(!d.habits.length)d.habits=structuredClone(D.defaultHabits);const next={...h,label:v.label.trim(),icon:v.icon,color:Number(v.color),position:Number(v.position),rubric:v.rubric,removedOn:v.removed?D.today():null};const existing=d.habits.find(x=>x.key===key);if(existing)Object.assign(existing,next);else d.habits.push(next);}));}
-function bindPage(){
-  if($('#search'))$('#search').oninput=e=>{query=e.target.value;const pos=e.target.selectionStart;render();$('#search')?.focus();$('#search')?.setSelectionRange(pos,pos);};
-  if($('#bill-month'))$('#bill-month').onchange=e=>{billMonth=e.target.value;render();};
-  if($('#list-filter'))$('#list-filter').onchange=e=>{todoView=e.target.value?'list:'+e.target.value:'all';render();};
-  if($('#topic-filter'))$('#topic-filter').onchange=e=>{noteTopic=e.target.value;render();};
-  if($('#note-sort'))$('#note-sort').onchange=e=>{const key=e.target.value,rows=live('notes').filter(n=>(!noteTopic||n.topicId===noteTopic)&&n.body.includes(query)).sort((a,b)=>key==='position'?Number(b.pinned)-Number(a.pinned)||a.position-b.position:b[key]-a[key]);$('#note-grid').innerHTML=noteCards(rows);};
-  if($('#theme'))$('#theme').onchange=e=>{theme=e.target.value;localStorage.setItem('gain-theme',theme);applyTheme();};
-  if($('#editor-date'))$('#editor-date').onchange=async e=>{const date=e.target.value;try{await flushEditor();editor=null;selectedDate=date;render();}catch(e){fail(e);}};
-  if($('#food-date'))$('#food-date').onchange=e=>{selectedDate=e.target.value;render();};
-  if($('#text-editor'))attachEditor(page==='diary'?'diaryEntries':'weeklyReviews',page==='diary'?live('diaryEntries').find(e=>e.date===selectedDate):live('weeklyReviews').find(e=>e.weekStart===D.monday(selectedDate)));
-  if($('#mood'))$('#mood').onchange=async e=>{try{await saveText(true);const mood=e.target.value?Number(e.target.value):null;await store.change(d=>{d.diaryEntries.find(x=>x.id===editor.id).mood=mood;});}catch(e){fail(e);}};
+
+function startPolling() {
+  stopPolling();
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden && state.user && !state.busy) {
+      fetchAssets({ silent: true }).catch(() => {});
+    }
+  }, 30000);
 }
-function attachEditor(table,record){editor={table,id:record?.id||D.uid(),rev:record?.bodyRev??0,baseBody:record?.body||'',pending:false,date:selectedDate,weekStart:D.monday(selectedDate),text:record?.body||'',created:!!record};$('#text-editor').oninput=e=>{editor.text=e.target.value;editor.pending=true;updateStatus();clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveText().catch(fail),1000);if(!maxTimer)maxTimer=setTimeout(()=>saveText().catch(fail),4500);};}
-async function saveText(force=false){
-  clearTimeout(saveTimer);clearTimeout(maxTimer);maxTimer=null;
-  if(!editor||!editor.pending&&!force)return savePromise;
-  const current=editor,text=current.text;current.pending=false;
-  savePromise=savePromise.catch(()=>{}).then(async()=>{
+
+function stopPolling() {
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+}
+
+/* --- Login View --- */
+
+function renderLogin(errorMessage = '') {
+  sheetEl.open && sheetEl.close();
+  appEl.innerHTML = `
+    <main class="auth-stage">
+      <section class="auth-card" aria-label="登录日盈资产看板">
+        <div class="auth-head">
+          <div class="auth-logo"><img src="/icon.svg" alt="日盈"></div>
+          <h1>日盈 · 资产看板</h1>
+          <p>登录你的日盈同步账号，随时清晰查看净资产与账户分布</p>
+        </div>
+        <form id="login-form" novalidate>
+          <label class="field">
+            <span>账号</span>
+            <input name="username" type="text" autocomplete="username" maxlength="32" required autofocus placeholder="输入日盈账号">
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input name="password" type="password" autocomplete="current-password" maxlength="256" required placeholder="输入密码">
+          </label>
+          <p class="auth-error" id="login-error" role="alert">${esc(errorMessage)}</p>
+          <button class="btn-primary auth-submit" type="submit">登录查看资产</button>
+        </form>
+        <p class="auth-foot">网页版仅提供只读资产看板，不会修改云端账本。<br>数据仅保存在页面内存中，关闭标签页自动清除。</p>
+      </section>
+    </main>
+  `;
+
+  $('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const btn = form.querySelector('button[type="submit"]');
+    const errEl = $('#login-error');
+    const fd = new FormData(form);
+    const username = String(fd.get('username') || '').trim();
+    const password = String(fd.get('password') || '');
+    if (!username || !password) {
+      errEl.textContent = '请输入账号和密码';
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '正在登录…';
+    errEl.textContent = '';
     try {
-      let result;
-      await store.change(d=>{result=D.saveDocument(d,{...current,text});});
-      if(result.conflict){current.conflict=true;notify('另一处已有新内容，你的文字已保存在「设置 → 文字草稿」');}
-      else {current.rev=result.rev;current.baseBody=text;current.created=true;}
-      updateStatus();
-    }catch(e){current.pending=true;updateStatus();throw e;}
-  });return savePromise;
+      const { value } = await api('/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      state.user = value.user;
+      state.dashboard = null;
+      state.revision = 0;
+      await fetchAssets({ force: true });
+      startPolling();
+    } catch (err) {
+      errEl.textContent = err.status === 401 ? '账号或密码不正确' : (err.message || '登录失败');
+      btn.disabled = false;
+      btn.textContent = '登录查看资产';
+    }
+  });
 }
-async function flushEditor(){await saveText();await savePromise;}
-async function openNote(id){await flushEditor();editor=null;const n=data().notes.find(n=>n.id===id&&!n.deletedAt);D.ensure(n,'笔记不存在');page='notes';query='';render();$('#page-content').innerHTML=`<section class="card"><div class="editor-meta">${button('← 返回笔记','back-notes',{},'small')}<span class="grow">${esc(data().noteTopics.find(t=>t.id===n.topicId)?.name||'未归类')}</span>${button(n.pinned?'取消置顶':'置顶','pin-note',{'data-id':id},'small')}${button('主题与操作','note-options',{'data-id':id},'small')}</div><textarea class="editor-body" id="text-editor" aria-label="笔记正文" placeholder="第一行是标题，下面写下你的想法…">${esc(n.body)}</textarea><div class="editor-status">自动保存在本机 · 支持 Markdown 文字</div><div class="toolbar">${button('✨ AI 提炼要点','ai-run',{'data-mode':'summarize'},'small primary')}${button('AI 润色','ai-run',{'data-mode':'polish'},'small')}${button('AI 排版','ai-run',{'data-mode':'format'},'small')}${data().noteSources.filter(s=>s.noteId===id).map(s=>button(`${s.kind==='DAY'?'日记':'周复盘'} · ${esc(s.ref)}`,s.kind==='DAY'?'select-date':'source-week',{'data-date':s.ref},'small')).join('')}</div></section>`;attachEditor('notes',n);$('#text-editor').focus();await store.change(d=>{d.notes.find(x=>x.id===id).reviewedAt=Date.now();});}
-async function act(action,b){const id=b.dataset.id,table=b.dataset.table;
-  switch(action){
-    case 'navigate':await flushEditor();editor=null;query='';selected.clear();page=b.dataset.page;render();break;
-    case 'close-dialog':dialog.close();break;
-    case 'relogin':await flushEditor();editor=null;store.close();store=null;user=null;login();break;
-    case 'sync':await flushEditor();await store.sync();notify('同步完成');break;
-    case 'privacy':hidden=!hidden;localStorage.setItem('gain-hidden',hidden?'1':'0');render();break;
-    case 'account':dialog.close();if(!data().groups.length)await mutate(d=>D.seedDefaultGroups(d),'已建好默认分组',false);editAccount(id);break;
-    case 'seed-groups':await mutate(d=>D.seedDefaultGroups(d),'已建好 5 个分组');break;
-    case 'account-detail':accountDetail(id);break;
-    case 'valuation':dialog.close();editValuation(id);break;
-    case 'stocktake':editStocktake();break;
-    case 'flow':dialog.close();editFlow(id,b.dataset.account);break;
-    case 'all-flows':listDialog('全部流水',flowRows([...data().flows].sort((a,b)=>b.at-a.at)));break;
-    case 'group':dialog.close();editGroup(id);break;
-    case 'groups':listDialog('账户分组',D.sorted(data().groups).map(g=>`<div class="row"><span class="color-dot g${(g.colorIndex%8)+1}"></span><span class="grow">${esc(g.name)}${g.isLiability?badge('负债'):''}</span>${button('编辑','group',{'data-id':g.id},'small')}${button('删除','delete',{'data-table':'groups','data-id':g.id},'small ghost')}</div>`).join('')+`<br>${button('＋ 新分组','group',{},'primary')}`);break;
-    case 'disabled-accounts':listDialog('停用账户',data().accounts.filter(a=>a.isDisabled).map(a=>`<div class="row"><span class="grow">${esc(a.name)}</span>${button('启用','toggle-account',{'data-id':a.id},'small')}${button('编辑','account',{'data-id':a.id},'small')}${button('彻底删除','delete-account',{'data-id':a.id},'small danger')}</div>`).join('')||blank('没有停用账户'));break;
-    case 'toggle-account':dialog.close();await mutate(d=>{const x=d.accounts.find(a=>a.id===id);D.ensure(x,'账户不存在');x.isDisabled=!x.isDisabled;},'已更新账户状态',true);break;
-    case 'delete-account':{
-      await flushEditor();
-      const target=data().accounts.find(a=>a.id===id);
-      dialog.close();
-      await confirmAction('彻底删除账户',`将彻底删除「${target?.name||''}」及其估值与单边收支记录；与其他账户之间的互转记录会自动转为外部转入/转出，不影响其他账户余额。删除后可在底部提示栏撤销。`,async()=>{await mutate(d=>D.deleteAccountCascade(d,id),'已彻底删除账户',true);});
-      break;
+
+/* --- Dashboard View --- */
+
+function syncStatusText() {
+  if (state.busy) return '正在刷新云端资产…';
+  if (state.error) return '同步受阻 · 点击刷新重试';
+  if (!state.syncedAt) return '准备就绪';
+  const t = new Date(state.syncedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  return `云端只读 · ${t} 更新`;
+}
+
+function renderNavStatus() {
+  const el = $('#nav-status');
+  if (!el) return;
+  const dotCls = state.busy ? 'busy' : state.error ? 'error' : '';
+  el.innerHTML = `<span class="status-dot ${dotCls}"></span><span>${esc(state.user?.username || '')} · ${esc(syncStatusText())}</span>`;
+}
+
+function themeLabel() {
+  return state.theme === 'dark' ? '深色' : state.theme === 'light' ? '浅色' : '自动';
+}
+
+function themeIcon() {
+  return state.theme === 'dark' ? ICONS.moon : state.theme === 'light' ? ICONS.sun : ICONS.auto;
+}
+
+function gcIndex(colorIndex) {
+  return ((colorIndex % 8) + 8) % 8;
+}
+
+function renderProgressBarSvg(segments) {
+  let x = 0;
+  const rects = [];
+  for (const seg of segments) {
+    const w = Math.max(0, Math.min(100 - x, seg.pct));
+    if (w > 0) {
+      rects.push(`<rect class="${seg.cls}" x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="5" rx="2.5"/>`);
+      x += w + 0.8;
     }
-    case 'goal':openForm('攒钱目标',formField('goal','目标资产（元，留空取消）',D.inputMoney(data().netWorthGoal),'text',null,{inputmode:'decimal'}),async v=>store.change(d=>{d.netWorthGoal=v.goal?D.scaled(v.goal):null;}));break;
-    case 'trend-range':{const months=b.dataset.range,since=new Date();since.setMonth(since.getMonth()-Number(months));$('#trend-chart').innerHTML=chart(D.trend(data()).filter(p=>months==='all'||p.at>=since.getTime()));break;}
-    case 'snapshots':listDialog('盘点历史',[...data().snapshots].sort((a,b)=>b.at-a.at).map(s=>`<div class="row"><div class="grow"><strong>${new Date(s.at).toLocaleString('zh-CN')}</strong><small>${esc(s.note||'盘点')}</small></div><span>${money(D.trend(data()).find(p=>p.id===s.id)?.value)}</span>${button('删除','delete',{'data-table':'snapshots','data-id':s.id},'small ghost')}</div>`).join('')||blank('还没有盘点记录'));break;
-    case 'delete':{
-      await flushEditor();const isText=['notes','diaryEntries','weeklyReviews'].includes(table);if(isText)editor=null;
-      dialog.close();await confirmAction('删除记录',table==='accounts'?'已有流水或历史记录的账户会停用，记录会保留。':'删除后可通过底部提示撤销。待办、清单、日记、笔记和复盘会进入回收站。',async()=>{await mutate(d=>D.remove(d,table,id),'已删除',true);});break;
-    }
-    case 'todo':dialog.close();editTodo(id);break;
-    case 'todo-view':todoView=b.dataset.view;selected.clear();render();break;
-    case 'complete':await mutate(d=>D.completeTodo(d,id),'已更新完成状态',true);break;
-    case 'lists':listDialog('清单与分区',live('todoLists').map(l=>`<div class="row"><div class="grow"><strong>${esc(l.name)}</strong><small>${l.archivedAt?'已归档':''}</small></div>${button('编辑','list',{'data-id':l.id},'small')}${button('删除','delete',{'data-table':'todoLists','data-id':l.id},'small ghost')}</div>`).join('')+`<br><div class="toolbar">${button('＋ 新清单','list',{},'primary')}${button('＋ 新分区','section',{},'small')}</div>`+live('todoSections').map(s=>`<div class="row"><span class="grow">${esc(data().todoLists.find(l=>l.id===s.listId)?.name)} / ${esc(s.name)}</span>${button('编辑','section',{'data-id':s.id},'small')}</div>`).join(''));break;
-    case 'list':dialog.close();editList(id);break;
-    case 'section':dialog.close();editSection(id);break;
-    case 'clear-selection':selected.clear();render();break;
-    case 'batch-complete':await mutate(d=>{for(const id of selected)if(!d.todos.find(t=>t.id===id)?.completedAt)D.completeTodo(d,id);},'已批量完成',true);selected.clear();render();break;
-    case 'batch-delete':await mutate(d=>{for(const id of selected)D.remove(d,'todos',id);},'已移入回收站',true);selected.clear();render();break;
-    case 'batch-move':openForm('批量改期 / 移动',formField('planDate','计划日期（留空取消）','','date')+formField('listId','所属清单','','select',[['','无清单'],...live('todoLists').map(l=>[l.id,l.name])]),async v=>{await store.change(d=>{for(const t of d.todos.filter(t=>selected.has(t.id))){t.planDate=nullable(v.planDate);t.listId=nullable(v.listId);t.sectionId=null;if(!t.planDate){t.remindTime=null;t.remindBefore=0;}t.revision++;t.stateSeq++;}});selected.clear();render();});break;
-    case 'batch-nest':openForm('合成一条待办',formField('title','新待办标题','','text',null,{required:true}),async v=>{await store.change(d=>{const rows=d.todos.filter(t=>selected.has(t.id));D.ensure(rows.every(t=>t.kind==='ORDINARY'),'重复待办和完成记录不能合并');const parent=D.row('todos',{title:v.title.trim(),planDate:rows[0]?.planDate,listId:rows[0]?.listId,sectionId:rows[0]?.sectionId,sortOrder:rows[0]?.sortOrder});d.todos.push(parent);let i=0;for(const t of rows){d.checklistItems.push(D.row('checklistItems',{todoId:parent.id,text:t.title,done:!!t.completedAt,sortOrder:i++}));for(const c of d.checklistItems.filter(c=>c.todoId===t.id)){c.todoId=parent.id;c.sortOrder=i++;}D.remove(d,'todos',t.id);}});selected.clear();render();});break;
-    case 'habits':listDialog('每日习惯',(data().habits.length?data().habits:D.defaultHabits).map(h=>`<div class="row"><div class="grow"><strong>${esc(h.label)}</strong><small>${h.removedOn?'已移除':esc(h.rubric||'每天一点积累')}</small></div>${button('编辑','habit-edit',{'data-key':h.key},'small')}</div>`).join('')+`<br>${button('＋ 新习惯','habit-edit',{},'primary')}`);break;
-    case 'habit-edit':dialog.close();editHabit(b.dataset.key);break;
-    case 'habit':await mutate(d=>{const date=b.dataset.date,key=b.dataset.key,c=d.habitChecks.find(c=>c.date===date&&c.habit===key);if(!c)d.habitChecks.push({date,habit:key,checkedAt:Date.now(),skipped:false});else if(!c.skipped)c.skipped=true;else d.habitChecks=d.habitChecks.filter(x=>x!==c);},'已更新打卡');if(editor){await flushEditor();editor=null;render();}break;
-    case 'notifications':D.ensure('Notification'in window,'此浏览器不支持通知');notify(await Notification.requestPermission()==='granted'?'已启用，网页打开时会提醒':'未获得通知权限');break;
-    case 'calendar':download(D.calendarFile(live('todos')),'日盈待办.ics','text/calendar');break;
-    case 'topics':listDialog('笔记主题',D.sorted(data().noteTopics).map(t=>`<div class="row"><span class="grow">${esc(t.name)}</span>${button('编辑','topic',{'data-id':t.id},'small')}${button('删除','delete',{'data-table':'noteTopics','data-id':t.id},'small ghost')}</div>`).join('')+`<br>${button('＋ 新主题','topic',{},'primary')}`);break;
-    case 'topic':dialog.close();editTopic(id);break;
-    case 'new-note':{await flushEditor();editor=null;const n=D.row('notes',{position:-Date.now(),topicId:noteTopic||null});await store.change(d=>d.notes.push(n));await openNote(n.id);break;}
-    case 'open-note':dialog.close();await openNote(id);break;
-    case 'review-note':await mutate(d=>{d.notes.find(n=>n.id===id).reviewedAt=Date.now();},'已略过今日回顾');break;
-    case 'back-notes':await flushEditor();editor=null;page='notes';render();break;
-    case 'pin-note':await mutate(d=>{const n=d.notes.find(n=>n.id===id);n.pinned=!n.pinned;});b.textContent=data().notes.find(n=>n.id===id).pinned?'取消置顶':'置顶';break;
-    case 'note-options':{const n=data().notes.find(n=>n.id===id);openForm('笔记设置',formField('topicId','主题',n.topicId,'select',[['','未归类'],...data().noteTopics.map(t=>[t.id,t.name])])+formField('pinned','置顶',n.pinned,'checkbox'),async v=>store.change(d=>{const n=d.notes.find(n=>n.id===id);n.topicId=nullable(v.topicId);n.pinned=v.pinned;}),button('删除这篇笔记','delete',{'data-table':'notes','data-id':id},'small danger'));break;}
-    case 'select-date':await flushEditor();editor=null;selectedDate=b.dataset.date;page='diary';dialog.close();render();break;
-    case 'today':await flushEditor();editor=null;selectedDate=D.today();render();break;
-    case 'calendar-month':{await flushEditor();editor=null;const date=D.day(selectedDate);date.setDate(1);date.setMonth(date.getMonth()+Number(b.dataset.direction));selectedDate=D.dateString(date);render();break;}
-    case 'week-step':await flushEditor();editor=null;selectedDate=D.addDays(selectedDate,Number(b.dataset.direction));render();break;
-    case 'open-week':await flushEditor();editor=null;page='week';render();break;
-    case 'source-week':await flushEditor();editor=null;selectedDate=b.dataset.date;page='week';render();break;
-    case 'memories':listDialog('那年今日',live('diaryEntries').filter(e=>e.date.slice(5)===D.today().slice(5)&&e.date!==D.today()).map(e=>`<div class="row"><button class="text-button grow" data-action="select-date" data-date="${e.date}"><strong>${e.date}</strong><p class="prose">${esc(e.body)}</p></button></div>`).join('')||blank('往年的今天还没有留下文字。'));break;
-    case 'extract':{await flushEditor();const textarea=$('#text-editor'),text=textarea.value.slice(textarea.selectionStart,textarea.selectionEnd)||textarea.value,ref=page==='week'?D.monday(selectedDate):selectedDate,kind=page==='week'?'WEEK':'DAY';D.ensure(text.trim(),'先写下一点内容吧');openForm('提炼到笔记',formField('noteId','保存到','','select',[['','新建笔记'],...live('notes').map(n=>[n.id,titleOf(n)])])+formField('title','新笔记标题',`${ref} ${kind==='DAY'?'日记':'复盘'}摘录`)+formField('text','摘录内容',text,'textarea'),async v=>store.change(d=>{let n=d.notes.find(n=>n.id===v.noteId);if(!n){n=D.row('notes',{body:v.title+'\n'+v.text,position:-Date.now()});d.notes.push(n);}else{n.body+='\n\n— '+ref+'\n'+v.text;n.bodyRev++;n.updatedAt=Date.now();}if(!d.noteSources.some(s=>s.noteId===n.id&&s.kind===kind&&s.ref===ref))d.noteSources.push({noteId:n.id,kind,ref,createdAt:Date.now()});}));break;}
-    case 'measurement':editMeasurement(id);break;
-    case 'health-profile':editProfile();break;
-    case 'food-edit':dialog.close();editFood(id,b.dataset.copy==='1');break;
-    case 'recent-food':{const names=new Set();const recent=[...data().foodEntries].sort((a,b)=>b.eatenAt-a.eatenAt).filter(f=>{if(!f.name||names.has(f.name))return false;names.add(f.name);return true;}).slice(0,15);listDialog('最近吃过',recent.map(f=>`<div class="row"><span class="grow">${esc(f.name)}</span>${button('再吃一次','food-edit',{'data-id':f.id,'data-copy':'1'},'small')}</div>`).join('')||blank('有名字的食物会出现在这里'));break;}
-    case 'countdown':editCountdown(id);break;
-    case 'export':await flushEditor();download(JSON.stringify(data(),null,2),`日盈-${D.today()}.json`);break;
-    case 'download-cloud':{const r=await api('/sync');download(r.text,`日盈-云端-v${r.revision}.json`);break;}
-    case 'previous':D.ensure(store.state.previous,'还没有恢复前副本');download(JSON.stringify(store.state.previous,null,2),'日盈-恢复前副本.json');break;
-    case 'import':{await flushEditor();const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.onchange=async()=>{try{const file=input.files[0];if(!file)return;D.ensure(file.size<=32*1024*1024,'备份不能超过 32 MB');const text=await file.text(),backup=D.parseBackup(text);await confirmAction('导入备份',`将用这份备份替换云端与所有设备的数据：${backup.accounts.length} 个账户、${backup.todos.length} 条待办、${backup.diaryEntries.length} 篇日记、${backup.notes.length} 篇笔记。这份备份里没有的内容会被删除（墓碑随同步传播）；导入前的数据仍可从云端历史版本找回。`,async()=>{editor=null;await store.import(text);render();});}catch(e){fail(e);}};input.click();break;}
-    case 'trash':{const batches=new Map();for(const k of ['todos','todoLists','diaryEntries','notes','weeklyReviews'])for(const r of data()[k].filter(r=>r.deletedAt)){if(!batches.has(r.deleteBatch))batches.set(r.deleteBatch,[]);batches.get(r.deleteBatch).push(r);}listDialog('回收站',[...batches].map(([batch,rows])=>`<div class="row"><div class="grow"><strong>${esc(rows[0].title||rows[0].name||rows[0].date||titleOf(rows[0]))}</strong><small>${formatDate(rows[0].deletedAt)} · ${rows.length} 项</small></div>${button('恢复','restore-batch',{'data-batch':batch},'small')}</div>`).join('')||blank('回收站是空的'));break;}
-    case 'restore-batch':await mutate(d=>D.restoreBatch(d,b.dataset.batch),'已恢复');dialog.close();break;
-    case 'drafts':listDialog('文字草稿',['diaryDrafts','noteDrafts','weeklyDrafts'].flatMap(k=>data()[k].map(r=>`<article class="card"><small>${esc(r.date||r.weekStart||formatDate(r.createdAt))} · ${esc(r.reason)}</small><p class="prose">${esc(r.text)}</p>${button('另存为笔记','draft-note',{'data-table':k,'data-id':r.id},'small')}${button('删除草稿','delete',{'data-table':k,'data-id':r.id},'small ghost')}</article>`)).join('')||blank('没有需要处理的草稿'));break;
-    case 'draft-note':await mutate(d=>{const r=d[table].find(r=>r.id===id);d.notes.push(D.row('notes',{body:r.text,position:-Date.now()}));},'已保存为新笔记');dialog.close();break;
-    case 'password':openForm('修改密码',formField('oldPassword','当前密码','','password',null,{required:true,autocomplete:'current-password'})+formField('newPassword','新密码（至少 8 字节）','','password',null,{required:true,autocomplete:'new-password',minlength:8})+formField('confirm','再次输入新密码','','password',null,{required:true,autocomplete:'new-password'}),async v=>{D.ensure(v.newPassword===v.confirm,'两次密码不一致');await api('/password',{method:'POST',body:JSON.stringify({oldPassword:v.oldPassword,newPassword:v.newPassword})});});break;
-    case 'ai-config':{
-      const {value:cfg}=await api('/ai');
-      openForm('AI 助手配置（与账号绑定）',
-        `<p class="subtitle">${cfg.hasKey?`已绑定密钥（${esc(cfg.maskedKey)}），手机与网页自动共享；留空则保持原密钥不变。`:'填写一次即与当前账号绑定，手机与网页无需重复输入。'}</p>`
-        +formField('apiKey','API Key（留空保持不变，填 CLEAR 清空）','','password',null,{autocomplete:'off'})
-        +formField('baseUrl','接口地址（OpenAI 兼容）',cfg.baseUrl||'https://dashscope.aliyuncs.com/compatible-mode/v1')
-        +formField('model','模型名称',cfg.model||'qwen-plus'),
-        async v=>{
-          const body={baseUrl:v.baseUrl.trim()||'https://dashscope.aliyuncs.com/compatible-mode/v1',model:v.model.trim()||'qwen-plus'};
-          if(v.apiKey.trim()==='CLEAR')body.apiKey='';
-          else if(v.apiKey.trim())body.apiKey=v.apiKey.trim();
-          await api('/ai',{method:'PUT',body:JSON.stringify(body)});
-          notify('AI 配置已保存并绑定到账号');
-        });
-      break;
-    }
-    case 'ai-run':{
-      const ta=$('#text-editor');D.ensure(ta&&editor,'请先打开编辑器');
-      const mode=b.dataset.mode,current=ta.value;
-      if(['polish','format','summarize'].includes(mode))D.ensure(current.trim(),'请先写一点内容再使用此功能');
-      let system='',prompt='';
-      if(mode==='polish'){system='你是中文写作润色助手。只做润色，保持原意、事实、阿拉伯数字和 Markdown 结构不变，让表达更通顺自然。只输出润色后正文，不要解释。';prompt=current;}
-      else if(mode==='format'){system='你是 Markdown 排版助手。只修正标点、空行与标题列表格式，不改写原文字词。只输出排版后正文，不要解释。';prompt=current;}
-      else if(mode==='summarize'){system='你是笔记提炼助手。用 `> **核心要点**` 提炼 2~5 条关键结论，若有行动项用 `- [ ] ` 列出。只输出提炼块，不要解释。';prompt=current;}
-      else if(mode==='diary-gen'){
-        const done=live('todos').filter(t=>t.completedAt&&D.dateString(new Date(t.completedAt))===selectedDate).map(t=>t.title);
-        system='你是第一人称中文日记助手。只根据事实自然记录，不编造事件。只输出日记正文。';
-        prompt=`日期：${selectedDate}\n完成的待办：${done.join('、')||'无'}\n\n${current?`已有草稿：\n${current}\n\n请结合记录完善这篇日记。`:'请根据今天记录生成日记。'}`;
-      } else {
-        const start=D.monday(selectedDate),end=D.addDays(start,6),entries=live('diaryEntries').filter(e=>e.date>=start&&e.date<=end&&e.body);
-        const done=live('todos').filter(t=>t.completedAt&&D.dateString(new Date(t.completedAt))>=start&&D.dateString(new Date(t.completedAt))<=end).map(t=>t.title);
-        system='你是第一人称中文周复盘助手。根据本周数据与日记撰写务实自然的周复盘（含进展、不足与下周重点），不编造事实。只输出周复盘正文。';
-        prompt=`周期：${start} 至 ${end}\n完成待办 ${done.length} 项：${done.slice(0,20).join('、')||'无'}\n本周日记：\n${entries.map(e=>`【${e.date}】${e.body.slice(0,240)}`).join('\n')||'无'}\n\n${current?`已有复盘：\n${current}\n\n请结合数据完善周复盘。`:'请生成本周复盘。'}`;
+  }
+  return `<svg class="bar-svg" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+}
+
+function renderHero(d) {
+  const { totals, liquidity, investmentSummary, lastSnapshot, changeSinceLast, goal } = d;
+  const lastText = lastSnapshot
+    ? `上次盘点 · ${formatRelativeDay(lastSnapshot.snapshot.at)}（${formatDateYMD(lastSnapshot.snapshot.at)}）`
+    : '还没有盘点记录';
+
+  const changePill = changeSinceLast != null ? `
+    <button type="button" class="aurora-change-pill" data-action="movements">
+      <span class="pill-muted">较上次盘点</span>
+      <span class="num ${signClass(changeSinceLast)}">${changeSinceLast === 0 ? '0.00' : money(changeSinceLast, { signed: true })}</span>
+      ${ICONS.chevRight}
+    </button>
+  ` : '';
+
+  const liqTotal = liquidity.total;
+  const cashPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.cash / liqTotal) * 100);
+  const lockPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.locked / liqTotal) * 100);
+  const invPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.invested / liqTotal) * 100);
+
+  const rightTile = goal ? `
+    <div class="aurora-tile">
+      <div class="aurora-tile-head">
+        <span>攒钱目标 · ¥${esc(compact(goal.target))}</span>
+        <span class="num">${state.hidden ? '••••' : (goal.reached ? '已达成' : `${(goal.fraction * 100).toFixed(1)}%`)}</span>
+      </div>
+      <div class="aurora-tile-val num">${goal.reached ? '目标已达成' : `还差 ¥${money(goal.remaining)}`}</div>
+      <div class="aurora-bar">
+        ${renderProgressBarSvg([{ pct: state.hidden ? 0 : goal.fraction * 100, cls: 'seg-goal' }])}
+      </div>
+      <div class="aurora-tile-foot">
+        <span>${goal.reached ? '继续保持稳健积累' : (goal.monthsToGo ? `按近期节奏约 ${formatMonths(goal.monthsToGo)}` : '持续盘点后估算达成时间')}</span>
+      </div>
+    </div>
+  ` : `
+    <div class="aurora-tile">
+      <div class="aurora-tile-head">
+        <span>资产构成</span>
+        <span class="num">${d.activeAccountsCount} 个活跃账户</span>
+      </div>
+      <div class="aurora-tile-val num">投资 ¥${money(liquidity.invested)}</div>
+      <div class="aurora-bar">
+        ${renderProgressBarSvg([{ pct: invPct, cls: 'seg-goal' }])}
+      </div>
+      <div class="aurora-tile-foot">
+        <span>投资占总资产 ${state.hidden ? '••••' : formatPercent(liquidity.invested, liqTotal)}</span>
+        <span>锁定 ¥${money(liquidity.locked)}</span>
+      </div>
+    </div>
+  `;
+
+  return `
+    <section class="aurora-hero" aria-label="净资产总览">
+      <div class="aurora-top">
+        <div>
+          <div class="aurora-label">净资产</div>
+          <div class="aurora-sub">${esc(lastText)}</div>
+        </div>
+        ${changePill}
+      </div>
+      <div class="aurora-figure">
+        <span class="aurora-currency">¥</span>
+        <span class="aurora-amount num">${money(totals.netWorth)}</span>
+      </div>
+      <div class="aurora-metrics">
+        <div>
+          <div class="aurora-stat-label">总资产</div>
+          <div class="aurora-stat-value num">¥${money(totals.assets)}</div>
+        </div>
+        <div>
+          <div class="aurora-stat-label">总负债${totals.assets > 0 ? ` · ${state.hidden ? '••••' : formatPercent(totals.debtDisplay, totals.assets)}` : ''}</div>
+          <div class="aurora-stat-value num">¥${money(totals.debtDisplay)}</div>
+        </div>
+        <div>
+          <div class="aurora-stat-label">${investmentSummary.hasInvestmentAccounts ? '投资累计盈亏' : '盘点次数'}</div>
+          <div class="aurora-stat-value num ${investmentSummary.hasInvestmentAccounts ? signClass(investmentSummary.totalPnl) : ''}">
+            ${investmentSummary.hasInvestmentAccounts ? money(investmentSummary.totalPnl, { signed: true }) : `${d.history.length} 次`}
+          </div>
+        </div>
+      </div>
+      <div class="aurora-tiles">
+        <div class="aurora-tile">
+          <div class="aurora-tile-head">
+            <span>可用现金</span>
+            <span class="num">占 ${state.hidden ? '••••' : formatPercent(liquidity.cash, liqTotal)}</span>
+          </div>
+          <div class="aurora-tile-val num">¥${money(liquidity.cash)}</div>
+          <div class="aurora-bar">
+            ${renderProgressBarSvg([
+              { pct: cashPct, cls: 'seg-cash' },
+              { pct: lockPct, cls: 'seg-locked' },
+              { pct: invPct, cls: 'seg-invest' },
+            ])}
+          </div>
+          <div class="aurora-tile-foot">
+            <span>随时可动用</span>
+            <span>锁定 ¥${money(liquidity.locked)}</span>
+          </div>
+        </div>
+        ${rightTile}
+      </div>
+    </section>
+  `;
+}
+
+function metricValue(point, metric) {
+  if (metric === 'assets') return point.assets;
+  if (metric === 'liabilities') return point.liabilities;
+  return point.netWorth;
+}
+
+function buildSmoothPath(coords) {
+  if (coords.length === 1) return `M ${coords[0].x} ${coords[0].y}`;
+  if (coords.length === 2) return `M ${coords[0].x} ${coords[0].y} L ${coords[1].x} ${coords[1].y}`;
+  let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i += 1) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const c1x = p1.x + (p2.x - p0.x) / 6;
+    const c1y = p1.y + (p2.y - p0.y) / 6;
+    const c2x = p2.x - (p3.x - p1.x) / 6;
+    const c2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function renderTrendCard(d) {
+  const points = filterHistoryByRange(d.history, state.range);
+  const ranges = [['3m', '3 个月'], ['6m', '半年'], ['1y', '1 年'], ['all', '全部']];
+  const metrics = [['netWorth', '净资产'], ['assets', '总资产'], ['liabilities', '总负债']];
+
+  let body = '';
+  if (!points.length) {
+    body = `<div class="empty-state"><h3>还没有盘点曲线</h3>在手机端完成资产盘点后，这里会呈现你的净资产变化走势。</div>`;
+  } else {
+    const vals = points.map((p) => metricValue(p, state.metric));
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const pad = (max - min) * 0.12 || Math.max(Math.abs(max) * 0.1, 100);
+    const lo = min - pad;
+    const hi = max + pad;
+    const span = hi - lo || 1;
+    const W = 620;
+    const H = 200;
+    const left = 10;
+    const right = W - 64;
+    const top = 14;
+    const bottom = H - 16;
+
+    const coords = points.map((p, i) => {
+      const x = points.length === 1 ? (left + right) / 2 : left + (i / (points.length - 1)) * (right - left);
+      const y = bottom - ((vals[i] - lo) / span) * (bottom - top);
+      return { x, y, point: p, val: vals[i] };
+    });
+
+    const linePath = buildSmoothPath(coords);
+    const areaPath = `${linePath} L ${coords.at(-1).x.toFixed(1)} ${bottom} L ${coords[0].x.toFixed(1)} ${bottom} Z`;
+    const gridTicks = [0, 0.5, 1].map((t) => ({
+      y: top + t * (bottom - top),
+      val: Math.round(hi - t * span),
+    }));
+
+    const latest = coords.at(-1);
+    const first = coords[0];
+    const rangeDiff = latest.val - first.val;
+    const metricLabel = metrics.find(([k]) => k === state.metric)[1];
+
+    body = `
+      <div class="chart-controls">
+        <div class="segmented" role="tablist" aria-label="走势维度">
+          ${metrics.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.metric === k}" class="${state.metric === k ? 'active' : ''}" data-action="metric" data-metric="${k}">${label}</button>`).join('')}
+        </div>
+        <div class="segmented" role="tablist" aria-label="时间范围">
+          ${ranges.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.range === k}" class="${state.range === k ? 'active' : ''}" data-action="range" data-range="${k}">${label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="chart-readout" id="trend-readout">
+        <span class="chart-readout-val num">¥${money(latest.val)}</span>
+        <span class="chart-readout-meta">
+          <span>${esc(metricLabel)} · ${formatDateYMD(latest.point.snapshot.at)}</span>
+          ${points.length > 1 ? `<span class="num ${signClass(rangeDiff)}">区间 ${money(rangeDiff, { signed: true })}</span>` : ''}
+        </span>
+      </div>
+      <div class="chart-stage" id="trend-stage">
+        <svg class="trend-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${metricLabel}走势，共 ${points.length} 次盘点`)}">
+          <defs>
+            <linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.0"/>
+            </linearGradient>
+          </defs>
+          ${gridTicks.map((g) => `
+            <line class="trend-grid" x1="${left}" y1="${g.y.toFixed(1)}" x2="${right}" y2="${g.y.toFixed(1)}"/>
+            <text class="trend-axis-label" x="${W - 4}" y="${(g.y + 4).toFixed(1)}" text-anchor="end">${esc(compact(g.val))}</text>
+          `).join('')}
+          ${points.length > 1 ? `<path d="${areaPath}" fill="url(#trend-fill)"/>` : ''}
+          <path class="trend-line" d="${linePath}"/>
+          <line class="trend-cursor" id="trend-cursor" x1="0" y1="${top}" x2="0" y2="${bottom}" visibility="hidden"/>
+          ${coords.map((c, idx) => `<circle class="trend-dot ${idx === coords.length - 1 ? 'active' : ''}" data-idx="${idx}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${idx === coords.length - 1 ? 4.5 : 3}"/>`).join('')}
+        </svg>
+        <div class="chart-footer num">
+          <span>${formatDateShort(first.point.snapshot.at)}</span>
+          <span>共 ${points.length} 次盘点 · 悬停可查看明细</span>
+          <span>${formatDateShort(latest.point.snapshot.at)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <section class="card" aria-label="净资产走势">
+      <div class="card-head">
+        <div class="card-title-group">
+          <h2>资产走势</h2>
+          <span class="card-count">${points.length ? `最近盘点 ${formatDateShort(points.at(-1).snapshot.at)}` : ''}</span>
+        </div>
+      </div>
+      ${body}
+    </section>
+  `;
+}
+
+function renderAllocationCard(d) {
+  const { allocation, totals } = d;
+  const dark = isDarkActive();
+  if (!allocation.length) {
+    return `
+      <section class="card" aria-label="资产配置">
+        <div class="card-head"><h2>资产配置</h2></div>
+        <div class="empty-state">暂无正向资产分组可展示</div>
+      </section>
+    `;
+  }
+
+  const r = 74;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  const gap = allocation.length > 1 ? 3 : 0;
+
+  const segments = allocation.map((item, idx) => {
+    const len = Math.max(0, item.share * circ - gap);
+    const seg = {
+      idx,
+      item,
+      color: groupColor(item.group.colorIndex, dark),
+      dash: `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
+      offset: (-offset).toFixed(2),
+    };
+    offset += item.share * circ;
+    return seg;
+  });
+
+  return `
+    <section class="card" aria-label="资产配置" id="alloc-card">
+      <div class="card-head">
+        <div class="card-title-group">
+          <h2>资产配置</h2>
+          <span class="card-count">${allocation.length} 个分组</span>
+        </div>
+      </div>
+      <div class="alloc-wrap">
+        <div class="donut-box">
+          <svg class="donut-svg" viewBox="0 0 184 184" role="img" aria-label="资产配置环形图">
+            ${segments.map((s) => `
+              <circle
+                class="donut-seg"
+                data-alloc-idx="${s.idx}"
+                cx="92" cy="92" r="${r}"
+                stroke="${s.color}"
+                stroke-dasharray="${s.dash}"
+                stroke-dashoffset="${s.offset}"
+              />
+            `).join('')}
+          </svg>
+          <div class="donut-center" id="donut-center">
+            <span class="donut-center-label">总资产</span>
+            <span class="donut-center-value num">¥${compact(totals.assets)}</span>
+            <span class="donut-center-share">100%</span>
+          </div>
+        </div>
+        <div class="alloc-list">
+          ${segments.map((s) => {
+            const ci = gcIndex(s.item.group.colorIndex);
+            return `
+            <div class="alloc-item gc-${ci}" data-alloc-idx="${s.idx}" tabindex="0">
+              <div class="alloc-row">
+                <span class="alloc-name">
+                  <span class="color-dot"></span>
+                  <span>${esc(s.item.group.name)}</span>
+                </span>
+                <span class="alloc-val num">
+                  <span>¥${money(s.item.value)}</span>
+                  <span class="alloc-pct">${state.hidden ? '••••' : `${(s.item.share * 100).toFixed(1)}%`}</span>
+                </span>
+              </div>
+              <div class="alloc-track">
+                ${renderProgressBarSvg([{ pct: s.item.share * 100, cls: 'alloc-fill-rect' }])}
+              </div>
+            </div>
+          `;
+          }).join('')}
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderAccountsCard(d) {
+  const q = state.query.trim().toLowerCase();
+  const matches = (row) => {
+    if (!q) return true;
+    const text = [
+      row.account.name,
+      row.account.institution,
+      row.account.purpose,
+      row.account.code,
+      row.group?.name,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return text.includes(q);
+  };
+
+  const visibleGroups = d.groups
+    .map((g) => ({ ...g, rows: g.rows.filter(matches) }))
+    .filter((g) => g.rows.length > 0 || (!q && d.groups.length <= 8 && g.rows.length === 0));
+
+  const visibleDisabled = d.disabledRows.filter(matches);
+
+  const groupsHtml = visibleGroups.filter((g) => g.rows.length > 0).map((g) => {
+    const ci = gcIndex(g.group.colorIndex);
+    const isOpen = q ? true : state.expandedGroups.has(g.group.id);
+    const initial = g.group.name.slice(0, 1) || '账';
+    const subParts = [`${g.rows.length} 个账户`];
+    if (g.group.isLiability) subParts.push('负债');
+    else if (g.share > 0) subParts.push(`占 ${state.hidden ? '••••' : `${(g.share * 100).toFixed(1)}%`}`);
+
+    return `
+      <details class="group-block" data-group-id="${esc(g.group.id)}" ${isOpen ? 'open' : ''}>
+        <summary class="group-summary">
+          <div class="group-left">
+            <span class="group-badge gc-${ci}">${esc(initial)}</span>
+            <div>
+              <div class="group-name">${esc(g.group.name)}</div>
+              <div class="group-sub">${esc(subParts.join(' · '))}</div>
+            </div>
+          </div>
+          <div class="group-right num">
+            <span>¥${money(g.subtotal)}</span>
+            ${ICONS.chevDown}
+          </div>
+        </summary>
+        <div class="account-list">
+          ${g.rows.map((r) => {
+            const metaParts = [];
+            if (r.account.institution) metaParts.push(r.account.institution);
+            if (r.account.purpose) metaParts.push(r.account.purpose);
+            if (r.account.cardTail) metaParts.push(`尾号 ${r.account.cardTail}`);
+            if (r.account.code) metaParts.push(r.account.code);
+            if (!metaParts.length) metaParts.push(r.isInvestment ? '投资账户' : (r.liability ? '负债账户' : '普通账户'));
+            return `
+              <button type="button" class="account-row" data-action="account" data-id="${esc(r.account.id)}">
+                <div class="account-info">
+                  <div class="account-name-line">
+                    <span class="account-name">${esc(r.account.name)}</span>
+                    ${r.lockDays ? `<span class="mini-tag lock">锁定 ${r.lockDays} 天</span>` : ''}
+                    ${!r.counted ? '<span class="mini-tag">不计入净资产</span>' : ''}
+                  </div>
+                  <div class="account-meta">${esc(metaParts.join(' · '))}</div>
+                </div>
+                <div class="account-figures">
+                  <div class="account-balance num">¥${money(r.display)}</div>
+                  ${r.pnl != null ? `<div class="account-pnl num ${signClass(r.pnl)}">盈亏 ${money(r.pnl, { signed: true })}</div>` : ''}
+                </div>
+                ${ICONS.chevRight}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </details>
+    `;
+  }).join('');
+
+  const disabledHtml = visibleDisabled.length ? `
+    <details class="group-block" ${q ? 'open' : ''}>
+      <summary class="group-summary">
+        <div class="group-left">
+          <span class="group-badge group-badge-muted">停</span>
+          <div>
+            <div class="group-name">已停用账户</div>
+            <div class="group-sub">${visibleDisabled.length} 个账户 · 不计入净资产</div>
+          </div>
+        </div>
+        <div class="group-right">${ICONS.chevDown}</div>
+      </summary>
+      <div class="account-list">
+        ${visibleDisabled.map((r) => `
+          <button type="button" class="account-row" data-action="account" data-id="${esc(r.account.id)}">
+            <div class="account-info">
+              <div class="account-name-line"><span class="account-name">${esc(r.account.name)}</span></div>
+              <div class="account-meta">${esc(r.group?.name || '已停用')}</div>
+            </div>
+            <div class="account-figures">
+              <div class="account-balance num">¥${money(r.display)}</div>
+            </div>
+            ${ICONS.chevRight}
+          </button>
+        `).join('')}
+      </div>
+    </details>
+  ` : '';
+
+  const content = groupsHtml || disabledHtml
+    ? groupsHtml + disabledHtml
+    : `<div class="empty-state">${q ? '没有找到匹配的账户' : '当前账号下还没有资产账户，请在手机端日盈中建立账户并同步。'}</div>`;
+
+  return `
+    <section class="card" aria-label="我的账户">
+      <div class="card-head">
+        <div class="card-title-group">
+          <h2>我的账户</h2>
+          <span class="card-count">${d.activeAccountsCount} 个活跃账户</span>
+        </div>
+        ${d.activeAccountsCount > 0 ? `<button type="button" class="text-link" data-action="toggle-all">${state.allExpanded ? '全部收起' : '全部展开'}</button>` : ''}
+      </div>
+      ${d.activeAccountsCount > 0 ? `
+        <div class="accounts-toolbar">
+          <div class="search-box">
+            ${ICONS.search}
+            <input type="search" id="account-search" value="${esc(state.query)}" placeholder="搜索账户名、机构或用途…" aria-label="搜索账户">
+          </div>
+        </div>
+      ` : ''}
+      ${content}
+    </section>
+  `;
+}
+
+function renderSnapshotsCard(d) {
+  const recent = [...d.history].reverse().slice(0, 8);
+  return `
+    <section class="card" aria-label="最近盘点">
+      <div class="card-head">
+        <div class="card-title-group">
+          <h2>最近盘点</h2>
+          <span class="card-count">${d.history.length ? `共 ${d.history.length} 次` : ''}</span>
+        </div>
+      </div>
+      ${recent.length ? `
+        <div class="snap-list">
+          ${recent.map((item) => `
+            <button type="button" class="snap-row" data-action="snapshot" data-id="${esc(item.snapshot.id)}">
+              <div>
+                <div class="snap-date num">${formatDateYMD(item.snapshot.at)}</div>
+                <div class="snap-rel">${esc(formatRelativeDay(item.snapshot.at))}${item.snapshot.note ? ` · ${esc(item.snapshot.note)}` : ''}</div>
+              </div>
+              <div class="snap-right">
+                <div class="snap-figures">
+                  <div class="snap-total num">¥${money(item.netWorth)}</div>
+                  ${item.delta != null ? `<div class="snap-delta num ${signClass(item.delta)}">${money(item.delta, { signed: true })}</div>` : ''}
+                </div>
+                ${ICONS.chevRight}
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      ` : `<div class="empty-state">还没有盘点记录</div>`}
+    </section>
+  `;
+}
+
+function renderDashboard() {
+  const d = state.dashboard;
+  if (!d) return;
+
+  appEl.innerHTML = `
+    <header class="nav-bar" id="nav-bar">
+      <div class="nav-inner">
+        <div class="nav-brand">
+          <img src="/icon.svg" alt="日盈">
+          <div>
+            <div class="nav-title">日盈 · 资产看板</div>
+            <div class="nav-meta" id="nav-status"></div>
+          </div>
+        </div>
+        <div class="nav-controls">
+          <button type="button" class="glass-chip ${state.hidden ? 'is-active' : ''}" data-action="privacy" aria-pressed="${state.hidden}" title="显示或隐藏金额">
+            ${state.hidden ? ICONS.eyeOff : ICONS.eye}
+            <span class="chip-label-hide-sm">${state.hidden ? '已隐藏' : '隐藏金额'}</span>
+          </button>
+          <button type="button" class="glass-chip" data-action="up-color" title="切换涨跌配色">
+            <span>${state.upIsRed ? '红涨绿跌' : '绿涨红跌'}</span>
+          </button>
+          <button type="button" class="glass-chip" data-action="theme" title="切换浅色、深色或跟随系统">
+            ${themeIcon()}
+            <span class="chip-label-hide-sm">${themeLabel()}</span>
+          </button>
+          <button type="button" class="glass-chip icon-only" data-action="refresh" aria-label="刷新云端资产" title="刷新云端资产">
+            ${ICONS.refresh}
+          </button>
+          <button type="button" class="glass-chip" data-action="logout" title="退出登录">
+            ${ICONS.logout}
+            <span class="chip-label-hide-sm">退出</span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="dashboard">
+      ${state.error ? `<div class="sync-error" role="alert"><span>${esc(state.error)}</span><button type="button" class="glass-chip" data-action="refresh">立即重试</button></div>` : ''}
+      ${renderHero(d)}
+      <div class="board-grid">
+        <div class="board-col">
+          ${renderTrendCard(d)}
+          ${renderAccountsCard(d)}
+        </div>
+        <div class="board-col">
+          ${renderAllocationCard(d)}
+          ${renderSnapshotsCard(d)}
+        </div>
+      </div>
+      <footer class="board-footer">日盈 Web 资产看板 · v1.5.6 · 只读模式，数据实时同步自你的日盈云端账本</footer>
+    </main>
+  `;
+
+  renderNavStatus();
+  syncNavScroll();
+  bindInteractiveCharts(d);
+  bindSearchAndDetails();
+}
+
+/* --- Interactive Charts & Details --- */
+
+function bindInteractiveCharts(d) {
+  // 1. Trend chart 1:1 pointer scrubbing
+  const stage = $('#trend-stage');
+  if (stage) {
+    const points = filterHistoryByRange(d.history, state.range);
+    const svg = stage.querySelector('svg');
+    const cursor = $('#trend-cursor');
+    const readout = $('#trend-readout');
+    const dots = [...stage.querySelectorAll('.trend-dot')];
+    const metricNames = { netWorth: '净资产', assets: '总资产', liabilities: '总负债' };
+
+    const updateHover = (idx) => {
+      if (idx < 0 || idx >= points.length) return;
+      const p = points[idx];
+      const val = metricValue(p, state.metric);
+      dots.forEach((el, i) => {
+        el.classList.toggle('active', i === idx);
+        el.setAttribute('r', i === idx ? '5' : '3');
+      });
+      const cx = dots[idx]?.getAttribute('cx');
+      if (cursor && cx) {
+        cursor.setAttribute('x1', cx);
+        cursor.setAttribute('x2', cx);
+        cursor.setAttribute('visibility', 'visible');
       }
-      b.disabled=true;const origLabel=b.textContent;b.textContent='思考中…';
-      try{
-        const {value:res}=await api('/ai/chat',{method:'POST',body:JSON.stringify({system,user:prompt})});
-        const out=(res.content||'').replace(/^```\w*\n?|```$/g,'').trim();
-        D.ensure(out,'AI 未返回内容');
-        ta.value=mode==='summarize'?`${out}\n\n${current}`:out;
-        ta.dispatchEvent(new Event('input'));
-        await saveText(true);
-        notify('AI 处理完成');
-      }catch(e){
-        if(e.status===400&&String(e.message).includes('API Key'))await act('ai-config',b);
-        else throw e;
-      }finally{b.disabled=false;b.textContent=origLabel;}
-      break;
-    }
-    case 'revisions':{const {value}=await api('/sync/revisions');const rows=Array.isArray(value)?value:value.revisions;listDialog('云端历史版本',(rows||[]).map(r=>`<div class="row"><span class="grow">版本 ${r.revision}</span>${button('下载','download-revision',{'data-revision':r.revision},'small')}</div>`).join('')||blank('暂无历史版本'));break;}
-    case 'download-revision':{const r=await api('/sync/revisions/'+b.dataset.revision);download(r.text,`日盈-云端-v${b.dataset.revision}.json`);break;}
-    case 'logout':await flushEditor();if(store.state.dirty)await store.flush().catch(()=>{});await confirmAction('退出登录',store.state.dirty?'还有改动没有上云。退出或关闭页面后它们会丢失；建议先保持页面打开，等状态变成「已与云端同步」。':'网页不保存任何数据；重新登录会重新从云端读取。',async()=>{await api('/logout',{method:'POST',body:'{}'});editor=null;store.close();store=null;user=null;dialog.close();login();});break;
+      if (readout) {
+        const prev = idx > 0 ? metricValue(points[idx - 1], state.metric) : null;
+        const delta = prev != null ? val - prev : null;
+        readout.innerHTML = `
+          <span class="chart-readout-val num">¥${money(val)}</span>
+          <span class="chart-readout-meta">
+            <span>${esc(metricNames[state.metric])} · ${formatDateYMD(p.snapshot.at)}</span>
+            ${delta != null ? `<span class="num ${signClass(delta)}">较上次 ${money(delta, { signed: true })}</span>` : ''}
+          </span>
+        `;
+      }
+    };
+
+    const pickIndex = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const relX = ((clientX - rect.left) / rect.width) * 620;
+      let best = 0;
+      let bestDist = Infinity;
+      dots.forEach((dot, i) => {
+        const dist = Math.abs(Number(dot.getAttribute('cx')) - relX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = i;
+        }
+      });
+      return best;
+    };
+
+    stage.addEventListener('pointermove', (e) => updateHover(pickIndex(e.clientX)));
+    stage.addEventListener('pointerdown', (e) => updateHover(pickIndex(e.clientX)));
+    stage.addEventListener('pointerleave', () => {
+      if (cursor) cursor.setAttribute('visibility', 'hidden');
+      updateHover(points.length - 1);
+      if (cursor) cursor.setAttribute('visibility', 'hidden');
+    });
+  }
+
+  // 2. Donut chart & legend bidirectional hover
+  const allocCard = $('#alloc-card');
+  if (allocCard && d.allocation.length) {
+    const center = $('#donut-center');
+    const segs = [...allocCard.querySelectorAll('.donut-seg')];
+    const items = [...allocCard.querySelectorAll('.alloc-item')];
+
+    const setHighlight = (idx) => {
+      segs.forEach((el, i) => {
+        el.classList.toggle('active', idx === i);
+        el.classList.toggle('dimmed', idx != null && idx !== i);
+      });
+      items.forEach((el, i) => el.classList.toggle('active', idx === i));
+      if (!center) return;
+      if (idx == null) {
+        center.innerHTML = `
+          <span class="donut-center-label">总资产</span>
+          <span class="donut-center-value num">¥${compact(d.totals.assets)}</span>
+          <span class="donut-center-share">100%</span>
+        `;
+      } else {
+        const it = d.allocation[idx];
+        center.innerHTML = `
+          <span class="donut-center-label">${esc(it.group.name)}</span>
+          <span class="donut-center-value num">¥${compact(it.value)}</span>
+          <span class="donut-center-share num">${state.hidden ? '••••' : `${(it.share * 100).toFixed(1)}%`}</span>
+        `;
+      }
+    };
+
+    const bind = (els) => els.forEach((el) => {
+      const idx = Number(el.dataset.allocIdx);
+      el.addEventListener('pointerenter', () => setHighlight(idx));
+      el.addEventListener('focus', () => setHighlight(idx));
+      el.addEventListener('pointerleave', () => setHighlight(null));
+      el.addEventListener('blur', () => setHighlight(null));
+    });
+    bind(segs);
+    bind(items);
   }
 }
-document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.dataset.action==='undo')return;e.preventDefault();act(b.dataset.action,b).catch(fail);});
-document.addEventListener('change',e=>{if(e.target.dataset.select){if(e.target.checked)selected.add(e.target.dataset.select);else selected.delete(e.target.dataset.select);render();}if(e.target.dataset.check)mutate(d=>{const c=d.checklistItems.find(c=>c.id===e.target.dataset.check);c.done=e.target.checked;const t=d.todos.find(t=>t.id===c.todoId);t.revision++;},'').catch(fail);});
-let dragging=null;
-document.addEventListener('dragstart',e=>{const r=e.target.closest('[data-drag-table]');if(!r)return;dragging={table:r.dataset.dragTable,id:r.dataset.id};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',r.dataset.id);});
-document.addEventListener('dragover',e=>{const r=e.target.closest('[data-drag-table]');if(r&&dragging?.table===r.dataset.dragTable){e.preventDefault();r.classList.add('drag-over');}});
-document.addEventListener('dragleave',e=>e.target.closest('[data-drag-table]')?.classList.remove('drag-over'));
-document.addEventListener('drop',e=>{const r=e.target.closest('[data-drag-table]');if(!r||!dragging||r.dataset.dragTable!==dragging.table)return;e.preventDefault();r.classList.remove('drag-over');const {table,id}=dragging;dragging=null;if(id===r.dataset.id)return;mutate(d=>{const field=table==='notes'?'position':'sortOrder',rows=D.sorted(d[table]),picked=table==='todos'&&selected.has(id)?rows.filter(x=>selected.has(x.id)):rows.filter(x=>x.id===id),others=rows.filter(x=>!picked.includes(x)),target=others.findIndex(x=>x.id===r.dataset.id);D.ensure(target>=0,'不能拖到所选条目中');others.splice(target,0,...picked);others.forEach((x,i)=>{x[field]=i;});},'已调整顺序').catch(fail);});
-window.addEventListener('beforeunload',e=>{if(editor?.pending||store?.state.dirty){e.preventDefault();e.returnValue='';}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)flushEditor().then(()=>store?.flush()).catch(fail);});
-const notified=new Set();
-setInterval(()=>{if(!store||!('Notification'in window)||Notification.permission!=='granted')return;const now=Date.now();for(const t of live('todos').filter(t=>!t.completedAt&&!t.repeatEndedAt&&t.planDate&&t.remindTime)){const at=new Date(`${t.planDate}T${t.remindTime}`).getTime()-(t.remindBefore??0)*60000,key=`${t.id}:${t.stateSeq}:${t.occurrenceCount}`;if(at<=now&&now-at<60000&&!notified.has(key)){notified.add(key);new Notification(t.title,{body:t.notes||'日盈 · 该做这件事了',tag:key,icon:'/icon.svg'});}}},15000);
-api('/session').then(r=>start(r.value.user)).catch(e=>login(e.status===401?'':e.message));
+
+function bindSearchAndDetails() {
+  const input = $('#account-search');
+  if (input) {
+    input.addEventListener('input', (e) => {
+      state.query = e.target.value;
+      const pos = e.target.selectionStart;
+      renderDashboard();
+      const next = $('#account-search');
+      if (next) {
+        next.focus();
+        if (pos != null) next.setSelectionRange(pos, pos);
+      }
+    });
+  }
+  document.querySelectorAll('details[data-group-id]').forEach((det) => {
+    det.addEventListener('toggle', () => {
+      if (state.query.trim()) return;
+      const id = det.dataset.groupId;
+      if (det.open) state.expandedGroups.add(id);
+      else state.expandedGroups.delete(id);
+    });
+  });
+}
+
+/* --- Read-only Detail Dialogs --- */
+
+function openSheet(title, subtitle, bodyHtml) {
+  sheetEl.innerHTML = `
+    <div class="dialog-inner">
+      <div class="dialog-head">
+        <div>
+          <h3>${esc(title)}</h3>
+          ${subtitle ? `<div class="dialog-sub">${esc(subtitle)}</div>` : ''}
+        </div>
+        <button type="button" class="glass-chip icon-only" data-action="close-sheet" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <div class="dialog-body">${bodyHtml}</div>
+    </div>
+  `;
+  if (!sheetEl.open) sheetEl.showModal();
+}
+
+function openAccountSheet(accountId) {
+  const detail = buildAccountDetail(state.dashboard, accountId);
+  if (!detail) return;
+  const subParts = [detail.group?.name || '账户'];
+  if (detail.account.institution) subParts.push(detail.account.institution);
+  if (detail.account.purpose) subParts.push(detail.account.purpose);
+  if (detail.account.cardTail) subParts.push(`尾号 ${detail.account.cardTail}`);
+
+  let chartHtml = '';
+  if (detail.series.length >= 2) {
+    const vals = detail.series.map((p) => p.value);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    const coords = detail.series.map((p, i) => ({
+      x: 8 + (i / (detail.series.length - 1)) * 464,
+      y: 96 - ((p.value - min) / span) * 80,
+    }));
+    const line = buildSmoothPath(coords);
+    const area = `${line} L ${coords.at(-1).x.toFixed(1)} 104 L ${coords[0].x.toFixed(1)} 104 Z`;
+    chartHtml = `
+      <div class="mini-chart-card">
+        <div class="dialog-section-title">余额变化曲线（${formatDateShort(detail.series[0].at)} — ${formatDateShort(detail.series.at(-1).at)}）</div>
+        <svg class="mini-chart-svg" viewBox="0 0 480 110" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="mini-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path d="${area}" fill="url(#mini-fill)"/>
+          <path class="trend-line" d="${line}"/>
+        </svg>
+      </div>
+    `;
+  }
+
+  const statsHtml = detail.isInvestment ? `
+    <div class="dialog-stats">
+      <div class="dialog-stat">
+        <div class="dialog-stat-label">净投入</div>
+        <div class="dialog-stat-val num">¥${money(detail.netInvested)}</div>
+      </div>
+      <div class="dialog-stat">
+        <div class="dialog-stat-label">累计盈亏</div>
+        <div class="dialog-stat-val num ${signClass(detail.pnl)}">${money(detail.pnl, { signed: true })}</div>
+      </div>
+    </div>
+  ` : '';
+
+  const valsHtml = detail.recentValuations.length ? `
+    <div>
+      <h4 class="dialog-section-title">最近估值与盘点</h4>
+      <div class="detail-list">
+        ${detail.recentValuations.slice(0, 10).map((v) => `
+          <div class="detail-row">
+            <div>
+              <div class="num">${formatDateYMD(v.at)}</div>
+              <div class="detail-row-sub">${esc(v.note || (v.isBaseline ? '期初余额' : (v.snapshotId ? '资产盘点' : '更新余额')))}</div>
+            </div>
+            <div class="num"><strong>¥${money(v.display)}</strong></div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  const flowsHtml = detail.recentFlows.length ? `
+    <div>
+      <h4 class="dialog-section-title">最近流水</h4>
+      <div class="detail-list">
+        ${detail.recentFlows.slice(0, 10).map((f) => `
+          <div class="detail-row">
+            <div>
+              <div>${esc(f.note || f.kindLabel)}</div>
+              <div class="detail-row-sub">${formatDateYMD(f.at)} · ${esc(f.fromName)} → ${esc(f.toName)}</div>
+            </div>
+            <div class="num ${signClass(detail.liability ? -f.delta : f.delta)}"><strong>${money(detail.liability ? -f.delta : f.delta, { signed: true })}</strong></div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  openSheet(
+    detail.account.name,
+    subParts.join(' · '),
+    `
+      <div>
+        <div class="dialog-stat-label">${detail.liability ? '当前欠款' : (detail.isInvestment ? '当前市值' : '当前余额')}</div>
+        <div class="dialog-hero-val num">¥${money(detail.display)}</div>
+      </div>
+      ${statsHtml}
+      ${chartHtml}
+      ${valsHtml}
+      ${flowsHtml}
+    `,
+  );
+}
+
+function openSnapshotSheet(snapshotId) {
+  const item = state.dashboard.history.find((h) => h.snapshot.id === snapshotId);
+  if (!item) return;
+  openSheet(
+    `盘点快照 · ${formatDateYMD(item.snapshot.at)}`,
+    item.snapshot.note || `${formatRelativeDay(item.snapshot.at)} · 共 ${item.details.length} 个账户`,
+    `
+      <div class="dialog-stats">
+        <div class="dialog-stat">
+          <div class="dialog-stat-label">当日净资产</div>
+          <div class="dialog-stat-val num">¥${money(item.netWorth)}</div>
+        </div>
+        <div class="dialog-stat">
+          <div class="dialog-stat-label">总资产 / 总负债</div>
+          <div class="dialog-stat-val num">¥${compact(item.assets)} / ¥${compact(item.liabilities)}</div>
+        </div>
+      </div>
+      <div>
+        <h4 class="dialog-section-title">账户估值明细</h4>
+        <div class="detail-list">
+          ${item.details.map((row) => `
+            <div class="detail-row">
+              <div>
+                <div>${esc(row.account.name)}</div>
+                <div class="detail-row-sub">${esc(row.group?.name || '')}${row.included ? '' : ' · 未计入净资产'}</div>
+              </div>
+              <div class="num"><strong>¥${money(row.display)}</strong></div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `,
+  );
+}
+
+function openMovementsSheet() {
+  const d = state.dashboard;
+  if (!d?.lastSnapshot) return;
+  const rows = d.movementsSinceLast;
+  openSheet(
+    '盘点后账户变化',
+    `自 ${formatDateYMD(d.lastSnapshot.snapshot.at)} 盘点以来 · 净变化 ${money(d.changeSinceLast, { signed: true })}`,
+    rows.length ? `
+      <div class="detail-list">
+        ${rows.map((m) => `
+          <div class="detail-row">
+            <div>
+              <div>${esc(m.account.name)}</div>
+              <div class="detail-row-sub num">¥${money(m.startDisplay)} → ¥${money(m.endDisplay)}</div>
+            </div>
+            <div class="num ${signClass(m.change)}"><strong>${money(m.change, { signed: true })}</strong></div>
+          </div>
+        `).join('')}
+      </div>
+    ` : `<div class="empty-state">自上次盘点以来，计入净资产的账户余额尚未发生变化。</div>`,
+  );
+}
+
+/* --- Global Event Handling --- */
+
+function syncNavScroll() {
+  const bar = $('#nav-bar');
+  if (bar) bar.classList.toggle('scrolled', window.scrollY > 8);
+}
+
+window.addEventListener('scroll', syncNavScroll, { passive: true });
+
+sheetEl.addEventListener('click', (e) => {
+  if (e.target === sheetEl) sheetEl.close();
+});
+
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+
+  switch (action) {
+    case 'close-sheet':
+      sheetEl.close();
+      break;
+    case 'privacy':
+      state.hidden = !state.hidden;
+      localStorage.setItem('gain-dash-hidden', state.hidden ? '1' : '0');
+      renderDashboard();
+      break;
+    case 'up-color':
+      state.upIsRed = !state.upIsRed;
+      localStorage.setItem('gain-dash-up-red', state.upIsRed ? '1' : '0');
+      applyAppearance();
+      renderDashboard();
+      break;
+    case 'theme': {
+      const order = ['system', 'light', 'dark'];
+      state.theme = order[(order.indexOf(state.theme) + 1) % order.length];
+      localStorage.setItem('gain-dash-theme', state.theme);
+      applyAppearance();
+      renderDashboard();
+      break;
+    }
+    case 'refresh':
+      await fetchAssets({ force: true });
+      if (!state.error) showToast('已同步最新云端资产');
+      break;
+    case 'logout':
+      try {
+        await api('/logout', { method: 'POST', body: '{}' });
+      } catch { /* clear client state regardless */ }
+      stopPolling();
+      state.user = null;
+      state.dashboard = null;
+      state.revision = 0;
+      renderLogin();
+      showToast('已退出登录');
+      break;
+    case 'range':
+      state.range = btn.dataset.range;
+      renderDashboard();
+      break;
+    case 'metric':
+      state.metric = btn.dataset.metric;
+      renderDashboard();
+      break;
+    case 'toggle-all':
+      state.allExpanded = !state.allExpanded;
+      if (state.allExpanded) {
+        state.expandedGroups = new Set(state.dashboard.groups.map((g) => g.group.id));
+      } else {
+        state.expandedGroups.clear();
+      }
+      renderDashboard();
+      break;
+    case 'account':
+      openAccountSheet(btn.dataset.id);
+      break;
+    case 'snapshot':
+      openSnapshotSheet(btn.dataset.id);
+      break;
+    case 'movements':
+      openMovementsSheet();
+      break;
+  }
+});
+
+/* --- Bootstrap --- */
+
+api('/session')
+  .then(async ({ value }) => {
+    state.user = value.user;
+    await fetchAssets({ force: true });
+    startPolling();
+  })
+  .catch((e) => {
+    renderLogin(e.status === 401 ? '' : (e.message || ''));
+  });

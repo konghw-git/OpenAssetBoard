@@ -104,11 +104,9 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 [Implementation and open-source references](docs/ai-assistant.md)
 
-### Web client
+### Web client (Read-only Asset Dashboard)
 
-The web client covers assets and bills, todos and habits, diary, notes, weekly reviews, health and food. Sign in with the same account to sync with Android. Accounts are created by the sync server administrator; Android also works independently without signing in, while the web client requires an account and a connection.
-
-The web client keeps user data in page memory and reloads it from the server after a refresh or close. Interface preferences such as theme and amount visibility remain in the browser. Wait for the synced status before closing the page: changes not yet uploaded may be lost. Browser reminders require the page to stay open; use Android for reminders after closing it.
+The web client is a dedicated **read-only asset dashboard**: sign in with your Gain sync account to view your net worth overview, liquidity & goal progress, interactive trend chart, asset allocation donut, grouped account details, and recent stocktake snapshots, with privacy masking, light/dark themes, and configurable gain/loss colors. Accounts are created by the sync server administrator; the web client never mutates cloud data and keeps ledger data strictly in page memory.
 
 **Use it online at [gain.magnusk.top](https://gain.magnusk.top/)**. Sign in with an existing Gain account; public registration is not available.
 
