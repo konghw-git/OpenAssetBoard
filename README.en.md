@@ -8,7 +8,7 @@
 
 **A local-first personal dashboard for assets, expenses, todos, diary and notes, on Android and the web.**
 
-Open it and see what you're worth, what you have to do and what happened today. Android needs no account and has no ads; sign in to a self-hosted sync service to share data with the web client.
+Open it and see what you're worth, what you have to do and what happened today. Android needs no account and has no ads; sign in to a self-hosted sync service to sync across Android devices and view your read-only asset dashboard on the web.
 
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 [![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](LICENSE)
@@ -227,7 +227,7 @@ scripts/dev-test.sh --accept   # after an intended UI change: what this run drew
 app/src/main/java/com/assetboard/
 ├── domain/           pure rules: balances, net invested, P&L, net worth trend, health grades and trend, todo views and recurrence, lunar calendar
 ├── data/             the only way in: validation, transactions, the write gate, backup and restore, migrations
-├── ui/               Compose screens (assets / todo / diary / notes / settings); components holds the charts and shared widgets
+├── ui/               Compose screens (assets / health / todo / AI / diary / notes / settings); components holds the charts and shared widgets
 ├── reminder/         alarms, notifications, the strong-reminder ring service, full-screen alarms, boot catch-up
 └── widget/           Glance home-screen widgets
 ```
@@ -240,7 +240,7 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 | `domain/health/` | BMI, body-fat grades, body type, health trend and moving average |
 | `domain/todo/` | View membership and ordering, recurrence, reminder state, invariants |
 | `data/WriteGate.kt` | The read-write gate and the data epoch |
-| `data/BackupManager.kt` | JSON export (v13, reads v1–v12), validation, restore coordinator |
+| `data/backup/BackupManager.kt` | JSON export (v17, reads v1–v16), validation, restore coordinator |
 | `domain/calendar/` | Lunar calendar, solar terms, festivals, the official workday table |
 
 ## Roadmap
@@ -266,7 +266,8 @@ Rules written down can be argued with. These are the answers to "why is it calcu
 - [Calculation rules](docs/calculations.md) — balances, net invested, cumulative P&L, net worth trend, and why a fee is counted once
 - [The write gate and the data epoch](docs/write-gate.md) — why an operation from before a restore cannot land in restored data
 - [How reminders stay on time](docs/reminders.md) — exact alarms, strong reminders, recovery after a permission is revoked, tokens
-- [Backup and restore](docs/backup-format.md) — the file format, atomic replacement, whole-database restore
+- [Backup and restore](docs/backup-format.md) — the file format (v17 / schema v15), atomic replacement, whole-database restore
+- [Sync merge semantics](docs/sync-merge-semantics.md) — record-level LWW merge, tombstones, invariant repair, and canonical hashing
 - [Health](docs/health.md) — one record a day, missed days, anchored periods, where the grade tables come from
 
 ## Contributing

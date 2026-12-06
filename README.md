@@ -8,7 +8,7 @@
 
 **一个本地优先的个人生活看板：资产 + 记账 + 待办 + 日记 + 笔记，支持 Android 与网页。**
 
-打开就知道自己有多少钱，顺手记下今天要做的事和今天发生了什么。Android 默认无需账号、没有广告；需要跨设备使用时，可登录自建同步服务，在手机与网页之间同步。
+打开就知道自己有多少钱，顺手记下今天要做的事和今天发生了什么。Android 默认无需账号、没有广告；需要跨设备使用时，可登录自建同步服务在多台手机间同步，并在网页端登录查看只读资产看板。
 
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 [![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](LICENSE)
@@ -227,7 +227,7 @@ scripts/dev-test.sh --accept   # 界面有意改动后：把这次画出的截�
 app/src/main/java/com/assetboard/
 ├── domain/           纯规则：余额、净投入、盈亏、净值趋势、健康分级与趋势、待办视图与重复、农历
 ├── data/             每次写入的唯一入口：校验、事务、写入门、备份与恢复、迁移
-├── ui/               Compose 页面（资产 / 健康 / 待办 / 日记 / 笔记 / 设置），components 里是自绘图表与共享控件
+├── ui/               Compose 页面（资产 / 健康 / 待办 / AI / 日记 / 笔记 / 设置），components 里是自绘图表与共享控件
 ├── reminder/         闹钟、通知、强提醒响铃服务、全屏提醒、开机补发
 └── widget/           Glance 桌面小组件
 ```
@@ -240,7 +240,7 @@ app/src/main/java/com/assetboard/
 | `domain/health/` | BMI、体脂分级、身体类型、健康趋势与移动平均 |
 | `domain/todo/` | 视图归属与排序、重复规则、提醒状态、不变量 |
 | `data/WriteGate.kt` | 读写闸门 + 数据纪元 |
-| `data/BackupManager.kt` | JSON 导出（v13，可读 v1–v12）、校验、恢复协调器 |
+| `data/backup/BackupManager.kt` | JSON 导出（v17，可读 v1–v16）、校验、恢复协调器 |
 | `domain/calendar/` | 农历、节气、节日、官方调休表 |
 
 ## 路线图
@@ -266,7 +266,8 @@ app/src/main/java/com/assetboard/
 - [计算规则](docs/calculations.md) — 余额、净投入、累计盈亏、净值趋势，以及手续费为什么只算一次
 - [写入闸门与数据纪元](docs/write-gate.md) — 恢复中途的旧操作为什么写不进来
 - [提醒是怎么做到准时的](docs/reminders.md) — 精确闹钟、强提醒、权限被撤销后的补救、令牌
-- [备份与恢复](docs/backup-format.md) — 文件格式、原子替换、整库覆盖的流程
+- [备份与恢复](docs/backup-format.md) — 文件格式（v17 / Schema v15）、原子替换、整库覆盖的流程
+- [同步合并语义](docs/sync-merge-semantics.md) — 多设备记录级 LWW 合并、墓碑、不变量修复与 canonical 哈希
 - [健康资产](docs/health.md) — 一天一条、缺测日、anchored 起点、分级表的来源
 
 ## 参与贡献

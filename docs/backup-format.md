@@ -2,7 +2,7 @@
 
 备份是这个 App 的一级需求：默认没有云同步；登录自建账号后，整份备份也会同步到自己的服务器（见 [`server/README.md`](../server/README.md)）。不登录时，手机丢了或卸载了，数据就只剩这个文件。
 
-相关代码：`data/BackupManager.kt`、`scripts/compare-backups.py`
+相关代码：`data/backup/BackupManager.kt`、`scripts/compare-backups.py`
 对应测试：`RestoreTest`、`BackupReplaceTest`、`MigrationTest`
 
 ## 文件
@@ -49,14 +49,11 @@
 }
 ```
 
-### 合并戳（format 16）
+### 合并戳与格式 16–17
 
-格式 17 允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self`，表示健康档案已删除；较新的档案编辑可重新创建。旧客户端会拒绝格式 17 并提示升级，服务端无需升级。
-
-24 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）。`healthProfile` 也有内容戳。读 format 1–15 的文件时，每行会按「记录里最新的时间字段」补一个时间、按内容派生一个 `legacy:` 标识；`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
-```
-
-- 版本 1 只有资产部分；版本 2 增加待办与日记；版本 3 增加每日指标；版本 4 增加健康档案与身体数据；版本 5 增加笔记（主题、笔记、来源、草稿）；版本 6 增加笔记的手动排序（`position`）与周复盘（复盘、草稿）；版本 7 增加目标资产（`netWorthGoal`），读旧版本时目标被清空；版本 8 增加自定义的每日打卡（`habits`），读旧版本时回到内置的五项；版本 9 增加饮食记录（`foodEntries`），读旧版本时饮食记录被清空；版本 10 增加日记的心情与打卡的休息日；版本 11 增加打卡标准（`rubric`）；版本 12 增加待办的提前提醒（`todos[].remindBefore`，提醒时刻前多少分钟，0 为准时），读旧版本时都是准时提醒；版本 13 增加记账（`flows[].kind` 可为 `EXPENSE` / `INCOME`，`flows[].category` 为分类键，其余流水为 null），读旧版本时没有记账；版本 14 增加倒数日（`countdowns`：名称、日期、是否每年重复、是否在小组件上大字显示），读旧版本时倒数日被清空；版本 15 增加账户自选图标（`accounts[].icon` 为图标键，null 表示按名称与机构自动匹配），读旧版本时账户都自动匹配；版本 16 增加每行的合并戳（`changedAt/changeId`，四张表另有 `stateAt/stateId`）、顶层 `tombstones` 与目标资产戳，读旧版本时按内容回填。读旧版本时缺的表为空，确认框会提示当前笔记或周复盘将被清空；版本 5 的笔记没有 `position`，恢复时按更新时间从新到旧排好。**新版本能读旧版本**，旧版本拒绝新版本（`formatVersion` 超出范围时直接报错，且不改动数据库）。
+- 24 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile` 也有内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
+- 格式 17 起允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self` 表达健康档案已删除；较新的档案编辑可重新创建。旧客户端拒绝格式 17 并提示升级，服务端无需升级。
+- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
 - 导出的所有表在**一个事务**里读取（Room 的事务与写入串行，读期间没有别的写入落库），保证文件内部一致：不会出现「盘点已写、条目还没写」的半个快照。
 - 备份包含回收站和日记草稿——用户删掉的东西在 30 天内还在回收站里，它也应该被备份。
 

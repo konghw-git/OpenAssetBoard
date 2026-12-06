@@ -117,7 +117,7 @@ assetboard-server version
 ETag: "3"
 X-Revision: 3
 X-Content-Hash: <客户端上传的内容哈希>
-X-Format-Version: 16
+X-Format-Version: 17
 X-Schema-Version: 15
 X-Updated-At: 1793075494
 ```
@@ -126,7 +126,7 @@ X-Updated-At: 1793075494
 
 ### 内容哈希怎么算
 
-客户端对 `BackupFile` 做 canonical JSON 序列化（UTF-16 键序、行按 rowKey 排序、`exportedAt` 置 0、ECMAScript 数字文本；见 `docs/sync-merge-semantics.md` §7），取 UTF-8 字节的 SHA-256 小写十六进制。Android 与网页用同一规范，服务端不重算，只在客户端自报缺失时对原始请求体做 SHA-256。
+客户端对 `BackupFile` 做 canonical JSON 序列化（UTF-16 键序、行按 rowKey 排序、`exportedAt` 置 0、ECMAScript 数字文本；见 `docs/sync-merge-semantics.md` §7），取 UTF-8 字节的 SHA-256 小写十六进制。服务端不重算，只在客户端自报缺失时对原始请求体做 SHA-256。
 
 服务端**不重算**这个值，只保存并在 `meta`/响应头里原样返回。它只用于判断“内容有没有变”，不参与鉴权；即使客户端算错，最坏结果也只是多传一次。版本号与 `If-Match` 才是并发控制的依据。
 
@@ -259,4 +259,4 @@ go test -race ./...
 - Web 管理界面、邮件找回、开放注册、配额、审计日志。
 - 多实例 / 外部数据库。
 
-Android 与网页端都已接入：刷新令牌用 Android Keystore / HttpOnly cookie 保存，多档案各自使用一个本地数据库，客户端发送 `If-Match`（乐观并发）与 `X-Content-Hash`（canonical 内容哈希）接入这里。服务端的接口与哑存储语义保持不变；合并、墓碑与坏版本协商都在客户端。
+Android 端已完整接入读写同步：刷新令牌用 Android Keystore 保存，多档案各自使用一个本地数据库，上传发送 `If-Match`（乐观并发）与 `X-Content-Hash`（canonical 内容哈希），合并、墓碑与坏版本协商全部在客户端完成。Web 端为只读资产看板：通过 HttpOnly Cookie 维护会话，仅调用 `GET /v1/sync` 与 `/v1/sync/meta` 拉取快照展示，不写入云端也不参与合并。服务端的接口与哑存储语义保持不变。
