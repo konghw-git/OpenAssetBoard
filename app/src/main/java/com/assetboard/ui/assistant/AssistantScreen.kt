@@ -1,9 +1,12 @@
 package com.assetboard.ui.assistant
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -50,24 +53,26 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.data.ai.AssistantMessage
+import com.assetboard.data.ai.RollbackPolicy
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.AssistantActionProposal
+import com.assetboard.domain.AssistantAutonomyMode
+import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.TabPageBottomInset
 import com.assetboard.ui.components.*
-import com.assetboard.ui.theme.AppTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
 @Composable
 fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (Boolean) -> Unit = {}) {
     val container = LocalContainer.current
-    // Key by profile id: AppNav's key(restoreGeneration) already rebuilds Shell and ViewModels on
-    // full restores and remote sync commits, avoiding synchronous epochNow() reads during composition.
+    val context = LocalContext.current
     val vm: AssistantViewModel = viewModel(key = "assistant-${container.profile.id}") { AssistantViewModel(container) }
     val state by vm.state.collectAsStateWithLifecycle()
     val model by container.settings.aiModel.collectAsStateWithLifecycle()
@@ -83,12 +88,16 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
     LaunchedEffect(vm) { vm.notices.collect { snackbar.showSnackbar(it) } }
     DisposableEffect(Unit) { onDispose { onEditingChange(false) } }
 
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.addImageAttachment(context, uri, label = "图片")
+    }
+
     fun dispatchSend(text: String = state.input, dropAssetsIfEmpty: Boolean = false) {
         val clean = text.trim()
-        if (clean.isBlank()) return
+        if (clean.isBlank() && state.attachments.isEmpty()) return
         if (apiKey.isBlank()) {
             focus.clearFocus()
-            pendingSend = clean
+            pendingSend = clean.ifBlank { "请识别图片内容并帮我记录" }
             pendingDropAssets = dropAssetsIfEmpty
             config = true
         } else if (dropAssetsIfEmpty) {
@@ -125,6 +134,23 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
         onReject = vm::reject,
         onApplyAction = vm::applyAction,
         onRejectAction = vm::rejectAction,
+        onApplySelectedActions = vm::applySelectedActions,
+        onToggleTodoFromCard = vm::toggleTodoFromCard,
+        onUndoCheckpoint = vm::undoCheckpoint,
+        onRedoCheckpoint = vm::redoCheckpoint,
+        onUndoTurn = vm::undoTurn,
+        onRollbackToBefore = vm::rollbackToBefore,
+        onResolveStaleConflict = vm::resolveStaleConflict,
+        onDismissStaleConflict = vm::dismissStaleConflict,
+        onSetAutonomyMode = vm::setAutonomyMode,
+        onSetWebEnabled = vm::setWebEnabled,
+        onAddMemory = vm::addMemory,
+        onDeleteMemory = vm::deleteMemory,
+        onPickImage = { imagePicker.launch("image/*") },
+        onRemoveAttachment = vm::removeAttachment,
+        onLoadPins = vm::loadPinCandidates,
+        onAddPin = vm::addContextPin,
+        onRemovePin = vm::removeContextPin,
         onRetryStorage = vm::retryStorage,
         snackbar = snackbar,
     )
@@ -174,6 +200,23 @@ fun AssistantContent(
     onReject: (String, DiaryProposal) -> Unit = { _, _ -> },
     onApplyAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
     onRejectAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
+    onApplySelectedActions: (String, List<AssistantActionProposal>) -> Unit = { _, _ -> },
+    onToggleTodoFromCard: (String, String) -> Unit = { _, _ -> },
+    onUndoCheckpoint: (String) -> Unit = {},
+    onRedoCheckpoint: (String) -> Unit = {},
+    onUndoTurn: (String) -> Unit = {},
+    onRollbackToBefore: (String) -> Unit = {},
+    onResolveStaleConflict: (RollbackPolicy) -> Unit = {},
+    onDismissStaleConflict: () -> Unit = {},
+    onSetAutonomyMode: (AssistantAutonomyMode) -> Unit = {},
+    onSetWebEnabled: (Boolean) -> Unit = {},
+    onAddMemory: (String, String) -> Unit = { _, _ -> },
+    onDeleteMemory: (String) -> Unit = {},
+    onPickImage: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onLoadPins: () -> Unit = {},
+    onAddPin: (AssistantContextPin) -> Unit = {},
+    onRemovePin: (String, String) -> Unit = { _, _ -> },
     onRetryStorage: () -> Unit = {},
     snackbar: SnackbarHostState = remember { SnackbarHostState() },
 ) {
@@ -182,19 +225,43 @@ fun AssistantContent(
     val messages = c?.messages.orEmpty()
     val scopes = c?.scopes.orEmpty()
     val list = rememberLazyListState()
+    val scopeCoroutine = rememberCoroutineScope()
     val inputFocus = remember { FocusRequester() }
     var history by rememberSaveable { mutableStateOf(false) }
     var scopeSheet by rememberSaveable { mutableStateOf(false) }
+    var timeMachineSheet by rememberSaveable { mutableStateOf(false) }
+    var controlSheet by rememberSaveable { mutableStateOf(false) }
+    var memorySheet by rememberSaveable { mutableStateOf(false) }
+    var manualTrayMode by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var replacingInput by remember { mutableStateOf<String?>(null) }
     val imeVisible = WindowInsets.isImeVisible
-    // Only conceal existing conversations that include asset scope; never lock out a fresh empty chat.
     val concealed = hidden && "assets" in scopes && messages.isNotEmpty()
     val emptyAssetHidden = hidden && "assets" in scopes && messages.isEmpty()
-    val canSendNow = state.loaded && state.input.isNotBlank() && state.applying.isEmpty() && network && !emptyAssetHidden
+    val canSendNow = state.loaded && (state.input.isNotBlank() || state.attachments.isNotEmpty()) &&
+        state.applying.isEmpty() && network && !emptyAssetHidden
 
-    // Follow incoming output only while the reader is already at the bottom.
+    // Detect inline `/` slash command or `@` context mention trigger in the composer.
+    val autoTray: Pair<String, String>? = remember(state.input, manualTrayMode) {
+        val trimmed = state.input
+        when {
+            manualTrayMode != null -> manualTrayMode!! to ""
+            trimmed.startsWith("/") && !trimmed.contains(" ") && trimmed.length <= 16 -> "slash" to trimmed
+            trimmed.endsWith("@") -> "at" to ""
+            trimmed.contains("@") && trimmed.substringAfterLast("@").let { it.isNotEmpty() && !it.contains(" ") && it.length <= 12 } ->
+                "at" to trimmed.substringAfterLast("@")
+            else -> null
+        }
+    }
+    LaunchedEffect(autoTray?.first) {
+        if (autoTray?.first == "at") onLoadPins()
+    }
+
+    // Sticky-bottom scroll discipline: follow incoming tokens until user intentionally scrolls up.
     val follow = remember { mutableStateOf(true) }
+    val showScrollToBottom by remember {
+        derivedStateOf { messages.isNotEmpty() && list.canScrollForward && !follow.value }
+    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
             if (scrolling) follow.value = !more
@@ -218,7 +285,13 @@ fun AssistantContent(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0),
             topBar = {
-                TabHeader("日盈 AI", model.ifBlank { "你的生活助手" }, actions = {
+                TabHeader("日盈 AI", model.ifBlank { "全能生活 Agent" }, actions = {
+                    HeaderAction(
+                        Icons.Outlined.Undo,
+                        "操作时光机",
+                        { timeMachineSheet = true },
+                        enabled = state.loaded,
+                    )
                     HeaderAction(Icons.Outlined.History, "对话历史", { history = true }, enabled = state.loaded)
                     HeaderAction(Icons.Outlined.Add, "新对话", onNew, enabled = state.loaded && !state.busy && state.applying.isEmpty())
                     HeaderAction(Icons.Outlined.Tune, "AI 配置", onConfig, enabled = !state.busy && state.applying.isEmpty())
@@ -232,76 +305,227 @@ fun AssistantContent(
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.35f to cs.background.copy(alpha = 0.54f),
-                                1f to cs.background.copy(alpha = 0.88f),
+                                0.30f to cs.background.copy(alpha = 0.56f),
+                                1f to cs.background.copy(alpha = 0.90f),
                             ),
                         )
                         .padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = if (imeVisible) 8.dp else TabPageBottomInset),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    val scopeSource = remember { MutableInteractionSource() }
-                    val scopeEnabled = !state.busy && state.applying.isEmpty()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Box(
-                            Modifier
-                                .heightIn(min = 38.dp)
-                                .clickable(
-                                    enabled = scopeEnabled,
-                                    role = Role.Button,
-                                    interactionSource = scopeSource,
-                                    indication = null,
-                                ) { scopeSheet = true },
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
+                    // Compact docked `/` & `@` tray right above composer (never squished by IME!)
+                    AnimatedVisibility(visible = autoTray != null && !state.busy && !concealed) {
+                        autoTray?.let { (mode, query) ->
+                            ComposerSuggestionTray(
+                                mode = mode,
+                                query = query,
+                                hidden = hidden,
+                                pinCandidates = state.pinCandidates,
+                                onPickSlash = { wf ->
+                                    manualTrayMode = null
+                                    if (wf.prompt.endsWith("：")) {
+                                        onPromptDraft(wf.prompt)
+                                        runCatching { inputFocus.requestFocus() }
+                                    } else {
+                                        onInput("")
+                                        onQuickSend(wf.prompt, emptyAssetHidden && !wf.requiresAssets)
+                                    }
+                                },
+                                onPickPin = { pin ->
+                                    manualTrayMode = null
+                                    onAddPin(pin)
+                                    if (state.input.contains("@")) {
+                                        onInput(state.input.substringBeforeLast("@"))
+                                    }
+                                },
+                                onDismiss = { manualTrayMode = null },
+                            )
+                        }
+                    }
+
+                    // Attached images & `@` pinned context chips
+                    if (state.attachments.isNotEmpty() || state.contextPins.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
-                                Modifier
-                                    .heightIn(min = 30.dp)
-                                    .pressScale(scopeSource, 0.97f)
-                                    .glassControlSurface(RoundedCornerShape(50), style)
-                                    .clip(RoundedCornerShape(50))
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(
-                                    Icons.Outlined.FolderOpen,
-                                    null,
-                                    tint = if (scopeEnabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    "资料范围 · " + (scopes.mapNotNull { ASSISTANT_SCOPES[it] }.joinToString("、").ifEmpty { "不读取本地资料" }),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (scopeEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.55f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                state.attachments.forEach { att ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onRemoveAttachment(att.id) },
+                                        leadingIcon = { Icon(Icons.Outlined.Image, null, modifier = Modifier.size(14.dp)) },
+                                        label = { Text("${att.label} (${att.width}×${att.height})", style = MaterialTheme.typography.labelSmall) },
+                                        trailingIcon = { Icon(Icons.Outlined.Close, "移除图片", modifier = Modifier.size(14.dp)) },
+                                    )
+                                }
+                                state.contextPins.forEach { pin ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onRemovePin(pin.kind, pin.id) },
+                                        label = { Text("@${pin.title.take(14)}", style = MaterialTheme.typography.labelSmall) },
+                                        trailingIcon = { Icon(Icons.Outlined.Close, "移除引用", modifier = Modifier.size(14.dp)) },
+                                    )
+                                }
+                            }
+                            if (state.attachments.isNotEmpty() && state.input.isBlank()) {
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(
+                                        "识别记账" to "请识别这张图中的消费或收入信息，帮我记一笔账。",
+                                        "识别盘点" to "请识别这张账户余额截图中的金额，帮我核对并盘点更新账户。",
+                                        "估算热量" to "请识别这张食物图片并估算热量与营养素，帮我记录到今天饮食。",
+                                        "提取笔记" to "请提取这张图片中的重点内容，帮我整理成一条笔记。",
+                                    ).forEach { (chipLabel, prompt) ->
+                                        val isAssetIntent = chipLabel == "识别记账" || chipLabel == "识别盘点"
+                                        SuggestionChip(
+                                            onClick = { onQuickSend(prompt, emptyAssetHidden && !isAssetIntent) },
+                                            enabled = !(emptyAssetHidden && isAssetIntent),
+                                            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+
+                    // Frosted horizontal control strip: Scope + Autonomy Mode + @ + Image
+                    val scopeEnabled = !state.busy && state.applying.isEmpty()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val scopeSource = remember { MutableInteractionSource() }
+                        Row(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .pressScale(scopeSource, 0.97f)
+                                .glassControlSurface(RoundedCornerShape(50), style)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = scopeEnabled, role = Role.Button, interactionSource = scopeSource, indication = null) {
+                                    scopeSheet = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.FolderOpen,
+                                null,
+                                tint = if (scopeEnabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "资料范围 · " + (scopes.mapNotNull { ASSISTANT_SCOPES[it] }.joinToString("、").ifEmpty { "不读取本地资料" }),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (scopeEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.55f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        // Autonomy Mode & Web/Memory pill
+                        val modeSource = remember { MutableInteractionSource() }
+                        Row(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .pressScale(modeSource, 0.97f)
+                                .glassControlSurface(RoundedCornerShape(50), style)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = scopeEnabled, role = Role.Button, interactionSource = modeSource, indication = null) {
+                                    controlSheet = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                when (state.autonomyMode) {
+                                    AssistantAutonomyMode.READ_ONLY -> Icons.Outlined.Visibility
+                                    AssistantAutonomyMode.SMART -> Icons.Outlined.Bolt
+                                    AssistantAutonomyMode.CONFIRM_ALL -> Icons.Outlined.VerifiedUser
+                                },
+                                null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                state.autonomyMode.shortLabel + if (state.webEnabled && network) "·联网" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+
+                        // `@` Mention trigger pill
+                        Row(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .glassControlSurface(RoundedCornerShape(50), style)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = scopeEnabled && !concealed, role = Role.Button) {
+                                    manualTrayMode = if (manualTrayMode == "at") null else "at"
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("@引用", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        }
+
+                        // `/` Slash workflow trigger pill
+                        Row(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .glassControlSurface(RoundedCornerShape(50), style)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = scopeEnabled && !concealed, role = Role.Button) {
+                                    manualTrayMode = if (manualTrayMode == "slash") null else "slash"
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("/指令", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        }
+
+                        // Vision image attach pill
+                        Row(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .glassControlSurface(RoundedCornerShape(50), style)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = scopeEnabled && !concealed, role = Role.Button) { onPickImage() }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(Icons.Outlined.AddPhotoAlternate, "附加图片", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                            Text("识图", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        }
+                    }
+
+                    // Input text field + Send / Stop morphing button
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = state.input,
-                            onValueChange = onInput,
+                            onValueChange = {
+                                manualTrayMode = null
+                                onInput(it)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(inputFocus)
                                 .testTag("assistant-input")
                                 .semantics { if (concealed) password() }
                                 .onFocusChanged { onEditingChange(it.isFocused) },
-                            placeholder = { Text("问问资产、待办或记一笔…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            placeholder = { Text("输入任务、/ 快捷指令或 @ 引用记录…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             maxLines = 5,
                             shape = RoundedCornerShape(22.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = {
-                                if (!state.busy && canSendNow) {
-                                    onSend()
-                                }
+                                if (!state.busy && canSendNow) onSend()
                             }),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = style.floatFill,
@@ -345,167 +569,225 @@ fun AssistantContent(
                 }
             },
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                if (state.storageError != null) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "对话暂未保存：${state.storageError}",
-                            color = cs.error,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRetryStorage) { Text("重试保存") }
-                    }
-                }
-                when {
-                    !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    concealed -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionCard(contentPadding = PaddingValues(20.dp)) {
-                            Icon(Icons.Outlined.VisibilityOff, null, tint = cs.primary, modifier = Modifier.size(26.dp))
-                            Spacer(Modifier.height(10.dp))
-                            Text("含资产资料的对话已隐藏", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(6.dp))
-                            Text("跟随资产页的金额隐藏设置。显示对话会同时显示资产金额，或可开一个不含资产的新对话。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                            Spacer(Modifier.height(10.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = onNewNonAsset, shape = RoundedCornerShape(50)) { Text("不含资产新对话") }
-                                TextButton(onClick = onReveal) { Text("显示对话和金额") }
-                            }
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                Column(Modifier.fillMaxSize()) {
+                    if (state.storageError != null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "对话暂未保存：${state.storageError}",
+                                color = cs.error,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRetryStorage) { Text("重试保存") }
                         }
                     }
-                    messages.isEmpty() -> Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                Modifier
-                                    .size(46.dp)
-                                    .glassControlSurface(RoundedCornerShape(14.dp), style),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(23.dp))
-                            }
-                            Text("让记录，帮你想清下一步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                            Text("分析资产与支出、安排待办、总结周报、写日记，也能直接起草记账与待办。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                        }
-                        if (emptyAssetHidden) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = cs.secondaryContainer.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(Icons.Outlined.VisibilityOff, null, tint = cs.primary, modifier = Modifier.size(16.dp))
-                                    Text("已开启隐藏金额", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                                    TextButton(
-                                        onClick = { onScopes(scopes - "assets") },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    ) { Text("切至非资产", style = MaterialTheme.typography.labelMedium) }
-                                    TextButton(
-                                        onClick = onReveal,
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    ) { Text("显示金额", style = MaterialTheme.typography.labelMedium) }
+                    when {
+                        !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        concealed -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SectionCard(contentPadding = PaddingValues(20.dp)) {
+                                Icon(Icons.Outlined.VisibilityOff, null, tint = cs.primary, modifier = Modifier.size(26.dp))
+                                Spacer(Modifier.height(10.dp))
+                                Text("含资产资料的对话已隐藏", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(6.dp))
+                                Text("跟随资产页的金额隐藏设置。显示对话会同时显示资产金额，或可开一个不含资产的新对话。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                                Spacer(Modifier.height(10.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = onNewNonAsset, shape = RoundedCornerShape(50)) { Text("不含资产新对话") }
+                                    TextButton(onClick = onReveal) { Text("显示对话和金额") }
                                 }
                             }
                         }
-                        val prompts: List<StarterPrompt> = listOf(
-                            StarterPrompt(Icons.Outlined.AccountBalanceWallet, "看懂我的资产与近期支出", "请结合我的资产结构和最近 30 天的账单收支，给出清晰概览和实用建议。", directSend = true, requiresAssets = true),
-                            StarterPrompt(Icons.Outlined.TaskAlt, "安排今天的待办优先级", "请查看我的未完成待办，结合截止日期、计划日期和重要标记，建议今天先做什么。", directSend = true),
-                            StarterPrompt(Icons.Outlined.EditNote, "帮我写今天的日记", "请结合今天的日记原文、心情、打卡、待办与记录，帮我整理或生成今天的日记预览。", directSend = true),
-                            StarterPrompt(Icons.Outlined.DateRange, "总结最近一周的状态", "请回顾我最近 7 天的日记、打卡、健康与周复盘，帮我总结这一周的亮点与下周建议。", directSend = true),
-                            StarterPrompt(Icons.Outlined.AutoStories, "找一篇笔记", "帮我找关于 ", directSend = false),
-                        )
-                        SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                            prompts.forEachIndexed { idx, item ->
-                                if (idx > 0) RowDivider(startIndent = 52.dp)
-                                val rowSource = remember { MutableInteractionSource() }
-                                val itemEnabled = state.loaded && network && !(emptyAssetHidden && item.requiresAssets)
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable(
-                                            enabled = itemEnabled,
-                                            interactionSource = rowSource,
-                                            indication = androidx.compose.foundation.LocalIndication.current,
-                                        ) {
-                                            if (item.directSend) {
-                                                onQuickSend(item.prompt, emptyAssetHidden && !item.requiresAssets)
-                                            } else {
-                                                if (emptyAssetHidden && !item.requiresAssets) onScopes(scopes - "assets")
-                                                onPromptDraft(item.prompt)
-                                                runCatching { inputFocus.requestFocus() }
+                        messages.isEmpty() -> Column(
+                            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(
+                                        Modifier.size(46.dp).glassControlSurface(RoundedCornerShape(14.dp), style),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Outlined.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(23.dp))
+                                    }
+                                    Column {
+                                        Text("让记录，帮你想清下一步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "全能本地 Agent · 覆盖盘点、记账、待办、健康日记与笔记，每次写入均可一键撤回。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            if (emptyAssetHidden) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.secondaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.VisibilityOff, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                                        Text("已开启隐藏金额", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onScopes(scopes - "assets") },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) { Text("切至非资产", style = MaterialTheme.typography.labelMedium) }
+                                        TextButton(
+                                            onClick = onReveal,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) { Text("显示金额", style = MaterialTheme.typography.labelMedium) }
+                                    }
+                                }
+                            }
+
+                            val stats = state.liveStats
+                            val assetSub = if (hidden) "" else stats.daysSinceStocktake?.let {
+                                if (it >= 7) "距上次盘点已 $it 天，适合快速盘点" else "近 30 天收支与净资产概览"
+                            }.orEmpty()
+                            val todoSub = when {
+                                stats.overdueTodos > 0 -> "今日 ${stats.dueTodayTodos} 项 · ${stats.overdueTodos} 项逾期待整理"
+                                stats.openTodos > 0 -> "当前 ${stats.openTodos} 项未完成"
+                                else -> ""
+                            }
+                            val diarySub = when {
+                                stats.habitsDue > 0 -> "今日打卡 ${stats.habitsDone}/${stats.habitsDue}" + if (stats.todayDiaryEmpty) " · 今日日记空白" else ""
+                                else -> ""
+                            }
+
+                            val prompts: List<StarterPrompt> = listOf(
+                                StarterPrompt(Icons.Outlined.AccountBalanceWallet, "看懂我的资产与近期支出", "请结合我的资产结构和最近 30 天的账单收支，给出清晰概览和实用建议。", directSend = true, requiresAssets = true, subtitle = assetSub),
+                                StarterPrompt(Icons.Outlined.TaskAlt, "安排今天的待办优先级", "请查看我的未完成待办，结合截止日期、计划日期和重要标记，建议今天先做什么。", directSend = true, subtitle = todoSub),
+                                StarterPrompt(Icons.Outlined.EditNote, "帮我写今天的日记", "请结合今天的日记原文、心情、打卡、待办与记录，帮我整理或生成今天的日记预览。", directSend = true, subtitle = diarySub),
+                                StarterPrompt(Icons.Outlined.DateRange, "总结最近一周的状态", "请回顾我最近 7 天的日记、打卡、健康与周复盘，帮我总结这一周的亮点与下周建议。", directSend = true),
+                                StarterPrompt(Icons.Outlined.AutoStories, "找一篇笔记", "帮我找关于 ", directSend = false),
+                            )
+                            SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                                prompts.forEachIndexed { idx, item ->
+                                    if (idx > 0) RowDivider(startIndent = 52.dp)
+                                    val rowSource = remember { MutableInteractionSource() }
+                                    val itemEnabled = state.loaded && network && !(emptyAssetHidden && item.requiresAssets)
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable(
+                                                enabled = itemEnabled,
+                                                interactionSource = rowSource,
+                                                indication = androidx.compose.foundation.LocalIndication.current,
+                                            ) {
+                                                if (item.directSend) {
+                                                    onQuickSend(item.prompt, emptyAssetHidden && !item.requiresAssets)
+                                                } else {
+                                                    if (emptyAssetHidden && !item.requiresAssets) onScopes(scopes - "assets")
+                                                    onPromptDraft(item.prompt)
+                                                    runCatching { inputFocus.requestFocus() }
+                                                }
+                                            }
+                                            .heightIn(min = 50.dp)
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(item.icon, null, tint = if (itemEnabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                item.title,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = if (itemEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.5f),
+                                            )
+                                            if (item.subtitle.isNotBlank()) {
+                                                Text(item.subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                                             }
                                         }
-                                        .heightIn(min = 50.dp)
-                                        .padding(horizontal = 16.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(item.icon, null, tint = if (itemEnabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(14.dp))
-                                    Text(
-                                        item.title,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (itemEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Icon(
-                                        if (item.directSend) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Outlined.NorthWest,
-                                        null,
-                                        tint = cs.onSurfaceVariant.copy(alpha = if (itemEnabled) 0.55f else 0.3f),
-                                        modifier = Modifier.size(17.dp),
-                                    )
+                                        Icon(
+                                            if (item.directSend) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Outlined.NorthWest,
+                                            null,
+                                            tint = cs.onSurfaceVariant.copy(alpha = if (itemEnabled) 0.55f else 0.3f),
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        if (!configured) {
-                            TextButton(onClick = onConfig) { Text("配置 AI · 复用日记和笔记的设置") }
-                        }
-                        Text(
-                            "发送时，问题与按需读取的所选资料会交给 ${endpoint.ifBlank { "已配置的 AI 服务" }}。所有写入修改均须你点击确认；对话仅保存在本机。",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                    else -> LazyColumn(
-                        state = list,
-                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("assistant-messages"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        items(messages, key = { it.id }) { message ->
-                            val isLast = message.id == messages.lastOrNull()?.id
-                            val hasApplied = message.actionStates.values.any { it == "applied" }
-                            AssistantMessageCard(
-                                message = message,
-                                running = state.busy && message.status == "streaming",
-                                progress = state.progress,
-                                applying = state.applying,
-                                onSource = onSource,
-                                onApply = onApply,
-                                onReject = onReject,
-                                onApplyAction = onApplyAction,
-                                onRejectAction = onRejectAction,
-                                onRetry = onRetry,
-                                onReusePrompt = { text ->
-                                    if (state.input.isBlank() || state.input.trim() == text.trim()) {
-                                        onPromptDraft(text)
-                                        runCatching { inputFocus.requestFocus() }
-                                    } else {
-                                        replacingInput = text
-                                    }
-                                },
-                                allowRetry = isLast && !state.busy && state.applying.isEmpty() && !hasApplied,
-                                canApply = !state.busy,
+                            if (!configured) {
+                                TextButton(onClick = onConfig) { Text("配置 AI · 复用日记和笔记的设置") }
+                            }
+                            Text(
+                                "发送时，问题与按需读取的所选资料会交给 ${endpoint.ifBlank { "已配置的 AI 服务" }}。所有数据修改均有同步安全回退保护，对话与时光机仅保存在本机。",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
                             )
+                        }
+                        else -> LazyColumn(
+                            state = list,
+                            modifier = Modifier.weight(1f).fillMaxWidth().testTag("assistant-messages"),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            items(messages, key = { it.id }) { message ->
+                                val isLast = message.id == messages.lastOrNull()?.id
+                                val hasApplied = message.actionStates.values.any { it == "applied" } ||
+                                    message.receipts.any { !it.reverted }
+                                AssistantMessageCard(
+                                    message = message,
+                                    running = state.busy && message.status == "streaming",
+                                    progress = state.progress,
+                                    applying = state.applying,
+                                    hidden = hidden,
+                                    onSource = onSource,
+                                    onApply = onApply,
+                                    onReject = onReject,
+                                    onApplyAction = onApplyAction,
+                                    onRejectAction = onRejectAction,
+                                    onApplySelectedActions = { selected -> onApplySelectedActions(message.id, selected) },
+                                    onToggleTodo = { todoId -> onToggleTodoFromCard(message.id, todoId) },
+                                    onUndoCheckpoint = onUndoCheckpoint,
+                                    onRedoCheckpoint = onRedoCheckpoint,
+                                    onUndoTurn = onUndoTurn,
+                                    onRetry = onRetry,
+                                    onReusePrompt = { text ->
+                                        if (state.input.isBlank() || state.input.trim() == text.trim()) {
+                                            onPromptDraft(text)
+                                            runCatching { inputFocus.requestFocus() }
+                                        } else {
+                                            replacingInput = text
+                                        }
+                                    },
+                                    allowRetry = isLast && !state.busy && state.applying.isEmpty() && !hasApplied,
+                                    canApply = !state.busy,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Floating frosted "Scroll to Bottom" pill when user scrolled up
+                AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            follow.value = true
+                            scopeCoroutine.launch {
+                                if (messages.isNotEmpty()) list.animateScrollToItem(messages.lastIndex)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = style.floatFill,
+                        border = BorderStroke(0.5.dp, style.cardOutline),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, "回到底部", tint = cs.primary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -540,6 +822,48 @@ fun AssistantContent(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("使用所选范围") }
         }
+    }
+
+    if (timeMachineSheet) {
+        TimeMachineSheet(
+            checkpoints = state.checkpoints,
+            busy = state.busy || state.applying.isNotEmpty(),
+            onUndo = onUndoCheckpoint,
+            onRedo = onRedoCheckpoint,
+            onRollbackToBefore = onRollbackToBefore,
+            onDismiss = { timeMachineSheet = false },
+        )
+    }
+
+    if (controlSheet) {
+        AgentControlSheet(
+            autonomyMode = state.autonomyMode,
+            webEnabled = state.webEnabled,
+            networkEnabled = network,
+            memories = state.memories,
+            onMode = { onSetAutonomyMode(it); controlSheet = false },
+            onWebToggle = onSetWebEnabled,
+            onOpenMemorySheet = { memorySheet = true },
+            onDismiss = { controlSheet = false },
+        )
+    }
+
+    if (memorySheet) {
+        CoreMemorySheet(
+            memories = state.memories,
+            onAdd = onAddMemory,
+            onDelete = onDeleteMemory,
+            onDismiss = { memorySheet = false },
+        )
+    }
+
+    state.staleConflict?.let { conflict ->
+        StaleConflictDialog(
+            conflict = conflict,
+            onSkipStale = { onResolveStaleConflict(RollbackPolicy.SKIP_STALE) },
+            onForceAll = { onResolveStaleConflict(RollbackPolicy.FORCE_ALL) },
+            onDismiss = onDismissStaleConflict,
+        )
     }
 
     if (history) GlassSheet(onDismissRequest = { history = false }) {
@@ -670,6 +994,7 @@ private data class StarterPrompt(
     val prompt: String,
     val directSend: Boolean,
     val requiresAssets: Boolean = false,
+    val subtitle: String = "",
 )
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -679,11 +1004,17 @@ private fun AssistantMessageCard(
     running: Boolean,
     progress: String,
     applying: Set<String>,
+    hidden: Boolean,
     onSource: (AssistantSource) -> Unit,
     onApply: (String, DiaryProposal, String?) -> Unit,
     onReject: (String, DiaryProposal) -> Unit,
     onApplyAction: (String, AssistantActionProposal) -> Unit,
     onRejectAction: (String, AssistantActionProposal) -> Unit,
+    onApplySelectedActions: (List<AssistantActionProposal>) -> Unit,
+    onToggleTodo: (String) -> Unit,
+    onUndoCheckpoint: (String) -> Unit,
+    onRedoCheckpoint: (String) -> Unit,
+    onUndoTurn: (String) -> Unit,
     onRetry: () -> Unit,
     onReusePrompt: (String) -> Unit,
     allowRetry: Boolean,
@@ -727,13 +1058,21 @@ private fun AssistantMessageCard(
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
                     modifier = Modifier.widthIn(max = 296.dp),
                 ) {
-                    SelectionContainer {
-                        Text(
-                            message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
-                            color = cs.onPrimaryContainer,
-                        )
+                    Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (message.attachmentLabels.isNotEmpty()) {
+                            Text(
+                                "📎 ${message.attachmentLabels.joinToString(" · ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onPrimaryContainer.copy(alpha = 0.78f),
+                            )
+                        }
+                        SelectionContainer {
+                            Text(
+                                message.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
             }
@@ -747,7 +1086,6 @@ private fun AssistantMessageCard(
                 }
             }
 
-            // Collapsible trace pill for reasoning stream + tool calls
             if (message.reasoning.isNotBlank() || message.steps.isNotEmpty()) {
                 val isTraceExpanded = userTraceExpanded ?: (running && message.text.isBlank())
                 TraceAccordion(
@@ -759,10 +1097,33 @@ private fun AssistantMessageCard(
                 )
             }
 
+            // Native Generative UI Cards emitted deterministically from local tools
+            message.cards.forEach { card ->
+                GenerativeCardView(
+                    card = card,
+                    hidden = hidden,
+                    enabled = canApply,
+                    onSource = onSource,
+                    onToggleTodo = onToggleTodo,
+                )
+            }
+
             if (message.text.isNotBlank()) AssistantMarkdown(message.text)
             if (message.status == "interrupted") Text("已停止 · 此回答未完成", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
             if (message.status == "error") Text("生成未完成，可以重试", style = MaterialTheme.typography.labelMedium, color = cs.error)
 
+            // Executed write receipts with instant Undo / Redo!
+            message.receipts.forEach { receipt ->
+                ExecutionReceiptCard(
+                    receipt = receipt,
+                    busy = !canApply || applying.isNotEmpty(),
+                    onUndo = { onUndoCheckpoint(receipt.checkpointId) },
+                    onRedo = { onRedoCheckpoint(receipt.checkpointId) },
+                    onSource = onSource,
+                )
+            }
+
+            val activeTurnReceipts = message.receipts.count { !it.reverted }
             if (!running) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (message.text.isNotBlank()) {
                     TextButton(
@@ -772,11 +1133,7 @@ private fun AssistantMessageCard(
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Icon(
-                            if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            null,
-                            modifier = Modifier.size(15.dp),
-                        )
+                        Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (copied) "已复制" else "复制")
                     }
@@ -787,6 +1144,17 @@ private fun AssistantMessageCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text("查阅来源 · ${message.sources.size}")
+                    }
+                }
+                if (activeTurnReceipts >= 2 && !message.turnId.isNullOrBlank()) {
+                    TextButton(
+                        onClick = { onUndoTurn(message.turnId) },
+                        enabled = canApply && applying.isEmpty(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Outlined.Undo, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("撤回本轮 ($activeTurnReceipts)")
                     }
                 }
                 if (allowRetry) {
@@ -817,15 +1185,17 @@ private fun AssistantMessageCard(
                 }
             }
 
-            // Structured write action proposals (todos, bills, notes)
-            message.actions.forEach { action ->
-                val status = message.actionStates[action.id] ?: "expired"
-                ActionProposalCard(
-                    action = action,
-                    status = status,
-                    busy = !canApply || action.id in applying,
-                    onConfirm = { onApplyAction(message.id, action) },
-                    onReject = { onRejectAction(message.id, action) },
+            // Risk-tiered single / batch approval cards
+            if (message.actions.isNotEmpty()) {
+                ActionProposalGroup(
+                    messageId = message.id,
+                    actions = message.actions,
+                    states = message.actionStates,
+                    applying = applying,
+                    canApply = canApply,
+                    onConfirmSingle = { onApplyAction(message.id, it) },
+                    onRejectSingle = { onRejectAction(message.id, it) },
+                    onConfirmBatch = onApplySelectedActions,
                 )
             }
 
@@ -958,7 +1328,7 @@ private fun AssistantMessageCard(
                         SelectionContainer { Text(proposal.before.ifBlank { "这一天尚无正文" }, style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
-                Text("保存时会再次检查原文是否变化；已有原文保留在日记草稿中。", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("保存时会再次检查原文是否变化；已有原文保留在日记草稿中，且支持随时在时光机撤回。", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
                         clipboard.setText(AnnotatedString(editedText))
@@ -992,7 +1362,7 @@ private fun TraceAccordion(
 ) {
     val cs = MaterialTheme.colorScheme
     val summary = buildString {
-        if (steps.isNotEmpty()) append("已调用 ${steps.size} 项本地资料")
+        if (steps.isNotEmpty()) append("已执行 ${steps.size} 步本地操作")
         if (steps.isNotEmpty() && reasoning.isNotBlank()) append(" · ")
         if (reasoning.isNotBlank()) append(if (running) "正在深度思考" else "已深度思考")
     }
@@ -1036,14 +1406,27 @@ private fun TraceAccordion(
                                 else -> Icon(Icons.Outlined.CheckCircleOutline, null, tint = cs.primary, modifier = Modifier.size(14.dp))
                             }
                             Text(step.label, style = MaterialTheme.typography.labelMedium, color = cs.onSurface)
-                            if (step.detail.isNotBlank()) {
+                            val meta = listOfNotNull(
+                                step.detail.takeIf { it.isNotBlank() },
+                                step.resultSummary.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            if (meta.isNotBlank()) {
                                 Text(
-                                    step.detail,
+                                    meta,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = cs.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (step.durationMs > 0L) {
+                                Text(
+                                    if (step.durationMs < 1000) "${step.durationMs}ms" else "${"%.1f".format(step.durationMs / 1000.0)}s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant.copy(alpha = 0.7f),
                                 )
                             }
                         }
@@ -1058,59 +1441,6 @@ private fun TraceAccordion(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ActionProposalCard(
-    action: AssistantActionProposal,
-    status: String,
-    busy: Boolean,
-    onConfirm: () -> Unit,
-    onReject: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val icon = when (action.kind) {
-        "create_todo", "complete_todo" -> Icons.Outlined.TaskAlt
-        "record_bill" -> Icons.AutoMirrored.Outlined.ReceiptLong
-        "create_note", "append_note" -> Icons.Outlined.AutoStories
-        else -> Icons.Outlined.AutoAwesome
-    }
-    SectionCard(contentPadding = PaddingValues(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-            Text(action.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(
-                when (status) {
-                    "applied" -> "已执行"
-                    "rejected" -> "已放弃"
-                    "pending" -> "待确认"
-                    else -> "已过期"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (status == "applied") cs.primary else cs.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        action.fields.forEach { (k, v) ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(k, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.widthIn(min = 56.dp))
-                Text(v, style = MaterialTheme.typography.bodySmall, color = cs.onSurface, modifier = Modifier.weight(1f))
-            }
-        }
-        if (status == "pending") {
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onConfirm,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                ) { Text("确认执行") }
-                TextButton(onClick = onReject, enabled = !busy) { Text("放弃") }
             }
         }
     }

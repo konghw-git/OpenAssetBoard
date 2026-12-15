@@ -86,6 +86,18 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     val showAssetBreakdown = bool(KEY_ASSET_BREAKDOWN, false)
     val showHealthTiles = bool(KEY_SHOW_HEALTH_TILES, true)
 
+    /** AI Agent autonomy mode ("read_only", "smart", "confirm_all"). Defaults to "smart". */
+    private val _assistantAutonomyMode = MutableStateFlow(prefs.getString(KEY_AI_AUTONOMY, null) ?: "smart")
+    val assistantAutonomyMode: StateFlow<String> = _assistantAutonomyMode.asStateFlow()
+
+    fun setAssistantAutonomyMode(mode: String) {
+        prefs.edit { putString(KEY_AI_AUTONOMY, mode) }
+        _assistantAutonomyMode.value = mode
+    }
+
+    /** Optional read-only web fetch switch for the AI Agent; off by default for privacy. */
+    val assistantWebEnabled = bool(KEY_AI_WEB_ENABLED, false)
+
     /** The self-hosted server the account page signs in to; a fork sets its own default. */
     private val _syncServerUrl = MutableStateFlow(
         prefs.getString(KEY_SYNC_SERVER, null)?.let(::currentSyncServerUrl) ?: BuildConfig.SYNC_BASE_URL,
@@ -389,6 +401,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_AI_BASE_URL = "ai_base_url"
         private const val KEY_AI_MODEL = "ai_model"
         private const val KEY_AI_UPDATED_AT = "ai_updated_at"
+        private const val KEY_AI_AUTONOMY = "ai_autonomy_mode"
+        private const val KEY_AI_WEB_ENABLED = "ai_web_enabled"
     }
 }
 

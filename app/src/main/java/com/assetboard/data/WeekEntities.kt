@@ -97,6 +97,7 @@ interface WeekDao {
 
     @Insert suspend fun insertDraft(draft: WeeklyDraft)
     @Query("DELETE FROM weekly_drafts WHERE id = :id") suspend fun deleteDraft(id: String)
+    @Query("DELETE FROM weekly_reviews WHERE id = :id") suspend fun deleteReviewRow(id: String)
 
     // ------------------------------------------------------------ trash
     @Query("SELECT * FROM weekly_reviews WHERE deleted_at IS NOT NULL") fun observeDeleted(): Flow<List<WeeklyReview>>

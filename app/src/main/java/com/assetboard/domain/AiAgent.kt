@@ -20,7 +20,12 @@ object AiAgent {
     const val FORCED_ROUNDS = 2
 
     /** One message of the conversation so far: "user" or "assistant". */
-    data class Turn(val role: String, val content: String, val reasoning: String? = null)
+    data class Turn(
+        val role: String,
+        val content: String,
+        val reasoning: String? = null,
+        val attachments: List<AssistantAttachment> = emptyList(),
+    )
 
     /** One tool the model may call: its name, a one-line description and how to run it. */
     data class Tool(
@@ -28,10 +33,18 @@ object AiAgent {
         val description: String,
         /** Argument names and shapes, for the prompt, e.g. `date: yyyy-MM-dd（可省，默认当天）`. */
         val args: String,
+        val schema: JsonObject? = null,
+        val riskTier: ToolRiskTier = ToolRiskTier.READ,
+        val toolset: AssistantToolset = AssistantToolset.CORE,
+        val runJson: (suspend (args: JsonObject) -> String)? = null,
         val run: suspend (args: Map<String, String>) -> String,
     )
 
-    data class Call(val name: String, val args: Map<String, String>)
+    data class Call(
+        val name: String,
+        val args: Map<String, String>,
+        val rawArgs: JsonObject? = null,
+    )
 
     /**
      * The tools section of the system prompt: what each tool is, plus the plain-text call

@@ -44,6 +44,7 @@ class WriteGate(
     private var drained: CompletableDeferred<Unit>? = null
 
     @Volatile private var cachedEpoch: Long? = null
+    @Volatile private var cachedReplacedAtEpoch: Long? = null
     private var stampsLoaded = false
 
     /**
@@ -84,6 +85,7 @@ class WriteGate(
             "INSERT OR IGNORE INTO app_meta(`key`, value) VALUES(?, ?)",
             arrayOf(KEY_REPLACED_AT_EPOCH, (if (previous == 0L) value else previous).toString()),
         )
+        cachedReplacedAtEpoch = null
         if (previous >= value) return
         db.openHelper.writableDatabase.execSQL(
             "INSERT OR REPLACE INTO app_meta(`key`, value) VALUES(?, ?)",
@@ -92,9 +94,18 @@ class WriteGate(
         cachedEpoch = value
     }
 
+    private fun replacedAtEpochNow(): Long {
+        cachedReplacedAtEpoch?.let { return it }
+        val value = db.openHelper.readableDatabase.query("SELECT value FROM app_meta WHERE `key` = '$KEY_REPLACED_AT_EPOCH'").use { c ->
+            if (c.moveToFirst()) c.getString(0).toLongOrNull() else null
+        } ?: epochNow()
+        cachedReplacedAtEpoch = value
+        return value
+    }
+
     /** The oldest session whose device-local drafts still refer to this ledger. */
     internal suspend fun acceptsDraft(draftEpoch: Long, editorEpoch: Long): Boolean {
-        val since = db.metaDao().get(KEY_REPLACED_AT_EPOCH)?.toLongOrNull() ?: epochNow()
+        val since = replacedAtEpochNow()
         return draftEpoch in since..editorEpoch && editorEpoch == epochNow()
     }
 
@@ -185,11 +196,13 @@ class WriteGate(
     /** After the restore transaction committed. */
     internal fun epochCommitted(value: Long) {
         cachedEpoch = value
+        cachedReplacedAtEpoch = null
     }
 
     /** After a rolled-back restore: forget the cache so the next read sees the database. */
     internal fun invalidateCache() {
         cachedEpoch = null
+        cachedReplacedAtEpoch = null
     }
 
     companion object {

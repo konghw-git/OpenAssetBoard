@@ -2,6 +2,7 @@ package com.assetboard.data.ai
 
 import com.assetboard.data.SettingsStore
 import com.assetboard.domain.AiAgent
+import com.assetboard.domain.AssistantAttachment
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,6 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** An in-memory request configuration. In particular, a probe can use an unsaved form draft. */
 class AiEndpoint(val apiKey: String, val baseUrl: String, val model: String)
@@ -31,6 +35,8 @@ interface AiGateway {
     fun session(): AiGateway = this
     /** Native tools when supported; simple gateways keep the existing text protocol. */
     fun assistantSession(tools: List<AiAgent.Tool>): AiGateway = session()
+    /** Dynamic native toolset session (supports runtime `load_toolset` expansion). */
+    fun assistantSession(toolsProvider: () -> List<AiAgent.Tool>): AiGateway = assistantSession(toolsProvider())
     /** The assistant's reply to one system+user exchange. Throws with a user-readable message. */
     suspend fun complete(system: String, user: String): String
 
@@ -67,13 +73,12 @@ interface AiGateway {
 }
 
 /** One message of an agent conversation; [role] is "user" or "assistant". */
-data class ChatTurn(val role: String, val content: String, val reasoning: String? = null)
-
-@Serializable
-private data class ChatMessage(val role: String, val content: String)
-
-@Serializable
-private data class ChatRequest(val model: String, val messages: List<ChatMessage>, val stream: Boolean)
+data class ChatTurn(
+    val role: String,
+    val content: String,
+    val reasoning: String? = null,
+    val attachments: List<AssistantAttachment> = emptyList(),
+)
 
 @Serializable
 private data class ChatChoice(
@@ -100,8 +105,7 @@ private data class ApiErrorDetail(val message: String? = null)
 
 /**
  * Chat completions against an OpenAI-compatible endpoint (Aliyun Bailian's compatible mode by
- * default). The key, base URL and model come from the device's [SettingsStore]; the key never
- * leaves the device except as the request's bearer token.
+ * default). Supports streaming text, reasoning tokens, and multimodal image attachments.
  */
 class AiService(private val settings: SettingsStore) : AiGateway {
     private val json = Json { ignoreUnknownKeys = true }
@@ -115,9 +119,12 @@ class AiService(private val settings: SettingsStore) : AiGateway {
         return fixedSession(endpoint)
     }
 
-    override fun assistantSession(tools: List<AiAgent.Tool>): AiGateway {
+    override fun assistantSession(tools: List<AiAgent.Tool>): AiGateway =
+        assistantSession { tools }
+
+    override fun assistantSession(toolsProvider: () -> List<AiAgent.Tool>): AiGateway {
         val endpoint = AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value)
-        return NativeAssistantGateway(endpoint, tools, client, { settings.networkEnabled.value }, fixedSession(endpoint))
+        return NativeAssistantGateway(endpoint, toolsProvider, client, { settings.networkEnabled.value }, fixedSession(endpoint))
     }
 
     private fun fixedSession(endpoint: AiEndpoint): AiGateway {
@@ -165,21 +172,29 @@ class AiService(private val settings: SettingsStore) : AiGateway {
         if (key.isEmpty()) throw AiException("未配置 API Key，请先填写", missingKey = true)
         if (!settings.networkEnabled.value) throw AiException("已关闭联网，请到设置里开启")
         val base = normalizeBaseUrl(endpoint.baseUrl)
-        val body = json.encodeToString(
-            ChatRequest.serializer(),
-            ChatRequest(
-                endpoint.model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
-                listOf(ChatMessage("system", system)) + history.map { ChatMessage(it.role, it.content) },
-                stream = true,
-            ),
-        )
+        val payload = buildJsonObject {
+            put("model", endpoint.model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL })
+            put("stream", true)
+            put("messages", JsonArray(buildList {
+                add(buildJsonObject { put("role", "system"); put("content", system) })
+                history.forEach { turn ->
+                    add(buildJsonObject {
+                        put("role", turn.role)
+                        if (turn.role == "user" && turn.attachments.isNotEmpty()) {
+                            put("content", encodeMultimodalContent(turn.content, turn.attachments))
+                        } else {
+                            put("content", turn.content)
+                        }
+                    })
+                }
+            }))
+        }.toString()
         val call = client.newCall(Request.Builder()
             .url("$base/chat/completions")
             .header("Authorization", "Bearer $key")
             .header("Accept", "text/event-stream")
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build())
-        // Disconnect a blocked read when its screen/job is cancelled, including before the first token.
         val disconnect = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { call.cancel() }
         }
@@ -241,7 +256,6 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                                     event.append(line.substring(5).removePrefix(" "))
                                 }
                                 line.trimStart().startsWith("{") && event.isEmpty() -> {
-                                    // Non-SSE JSON fallback from compatible gateways that ignore stream=true.
                                     event.append(line)
                                 }
                             }
@@ -276,6 +290,7 @@ class AiService(private val settings: SettingsStore) : AiGateway {
             else -> detail ?: "AI 服务出错（HTTP $status）"
         })
     }
+
     companion object {
         private val BARE_V1_HOSTS = setOf(
             "https://api.deepseek.com",
@@ -295,6 +310,24 @@ class AiService(private val settings: SettingsStore) : AiGateway {
             }
             return base
         }
+
+        internal fun encodeMultimodalContent(text: String, attachments: List<AssistantAttachment>): JsonArray =
+            JsonArray(buildList {
+                add(buildJsonObject {
+                    put("type", "text")
+                    put("text", text)
+                })
+                attachments.forEach { att ->
+                    if (att.dataUrl.isNotBlank()) {
+                        add(buildJsonObject {
+                            put("type", "image_url")
+                            put("image_url", buildJsonObject {
+                                put("url", att.dataUrl)
+                            })
+                        })
+                    }
+                }
+            })
     }
 }
 

@@ -120,6 +120,11 @@ class AppContainer(
     val ai by lazy { aiApi ?: AiService(settings) }
     /** Conversations are private to this local profile and excluded from cloud snapshots. */
     val assistantHistory by lazy { com.assetboard.data.ai.AssistantHistoryStore(context, profile.id) }
+    /** Device-local transparent Core Memory for the AI Agent. */
+    val assistantMemory by lazy { com.assetboard.data.ai.AssistantMemoryStore(context, profile.id) }
+    /** Device-local Time-Machine journal & sync-safe RollbackEngine for AI Agent writes. */
+    val assistantUndo by lazy { com.assetboard.data.ai.AssistantUndoStore(context, profile.id) }
+    val rollbackEngine by lazy { com.assetboard.data.ai.RollbackEngine(this, assistantUndo) }
     /** The phone calendars, for writing a todo day into its daily plan. */
     val calendar by lazy { CalendarExporter(context, settings) }
     val updater by lazy { AppUpdater(context, settings, appScope) { backup.backupNow(BackupKind.AUTO) } }

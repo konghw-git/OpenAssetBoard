@@ -1,38 +1,35 @@
-# 中央 AI 助手
+# 中央 AI 助手（全能本地 Agent）
 
-AI 入口围绕「提问 → 并行查阅本地记录 → 思考与步骤可追溯 → 带来源回答 → 差异预览/微调或动作确认 → 用户应用」组织。回答可回到真实原记录；所有写入操作必须先生成待确认提案，模型生成的文字绝不充当已执行操作的证明。
+AI 入口围绕「提问 / `/` 快捷指令 / `@` 引用 / 识图 → 零轮次预激活与按需动态加载 Toolset → 并行只读查询与 16 步自主执行 → 思考与步骤可追溯 → 原生生成式卡片（资产 Aurora 卡 / 可直接勾选待办卡 / 账单与生活卡）→ 分级自治执行或批量 Diff 审批 → 同步安全「时光机」一键撤回与重做」组织。回答可回到真实原记录；模型生成的文字绝不充当已执行操作的证明。
 
 ## 实现约定
 
-- **本地来源与跳转**：查询或确认写入后返回真实记录的 `AssistantSource`（保留类型、ID、标题与摘录），UI 按真实类型跳转，不使用模型自行生成的内部链接。
-- **扩展数据视野（14 个工具，按资料范围按需注册）**：
-  - `assets`（资产）：`read_assets`（账本资产/负债/占比/累计盈亏/净资产目标/近期盘点趋势）、`read_bills`（账单收支明细与分类汇总）、`propose_bill`（起草支出/收入记账提案）。
-  - `todos`（待办）：`read_todos`（支持状态、日期、关键词筛选与清单列表）、`propose_todo`（起草新建待办提案）、`propose_complete_todo`（起草标记完成待办提案）。
-  - `diary`（日记）：`read_diary`（含当日心情、天气、每日指标打卡、体重体脂、饮食热量）、`read_diaries_range`（一次读取最多 31 天日记与生活概览）、`search_diaries`（精确 + 近似词检索）、`read_life_summary`（区间打卡统计、健康、饮食、倒数日与周复盘）、`propose_diary`（起草日记修改预览）。
-  - `notes`（笔记）：`search_notes`（精确 + 近似关键词兜底 + 主题名）、`read_note`、`propose_note`（起草新建笔记或向已有笔记追加内容）。
-- **写前确认与冲突校验**：
-  - 日记修改生成 `DiaryProposal`，预览弹窗支持行级 Diff 对比和确认前微调正文，确认后仍须经仓储校验、原文保留草稿与写入闸门；失效或冲突的建议需重新生成。
-  - 新建/完成待办、记账、新建/追加笔记生成 `AssistantActionProposal`，仅在用户点击「确认执行」后经 `WriteGate` 与对应仓储落库，并防重复提交。
-- **模型网关与协议（`NativeAssistantGateway` + `AssistantAgent`）**：
-  - 复用 `AiService` 的连接配置，每次回答固定一份接口地址、模型和密钥。优先使用 OpenAI 兼容的原生 Function Calling，**支持单轮多工具并行调用**与标准 `assistant(tool_calls)` + 逐条 `role="tool"` 消息序列（并行结果末尾保留任务重申与终轮停工具指令）；仅当服务明确不支持工具参数时退回文本协议（并支持非流式多行 JSON 响应兜底）。
-  - **支持推理/思考模型流式输出**：解析并分离 `reasoning_content` / `reasoning` 与正文流，在多轮工具循环的 `assistant(tool_calls)` 消息中回传 `reasoning_content`（兼容 DeepSeek `deepseek-reasoner` 等思考模型），多轮思考完整累加且通过可折叠过程胶囊实时展示思考过程与每一步工具调用状态。
-  - 普通正文、代码花括号、普通 JSON 代码块与只读日记回顾保持流畅流式，仅对工具信封与虚假预览声明做精准拦截；保留不可信资料隔离与核心业务口径边界。
-- **移动端交互与渲染**：
-  - 独立聊天专用 `AssistantMarkdown` 渲染器支持标题、列表、任务清单、自适应全高引用竖条、真分割线、**像素级列对齐的可横滑 Markdown 表格**、可点击 HTTP(S) 链接与带语言标签和一键复制的代码块，避免零宽字符与多余空格污染剪贴板。
-  - 键盘弹起时自动消除底部多余留白，发送后保持连续追问焦点；未配置 Key 时保存配置后自动续发；扩大资料范围可直接应用于当前对话，仅在缩小范围时开启新对话以保护隐私；隐藏金额模式下空对话禁用含资产发送并可一键切至非资产或直达非资产快捷提问，已有含资产对话严格隐匿；已落库执行提案的回答不允许无提醒重新生成。
-- **本机历史存储（`AssistantHistoryStore`）**：
-  - 使用 `noBackupFilesDir/assistant-history/<profile ID 的 SHA-256>.json` 原子保存（互斥锁 + `AtomicFile`），不进入 Room、同步快照、应用备份或 Android 自动备份。
-  - 保留最近更新的 20 个会话、每会话最后 60 条消息，单文件上限 4 MiB；支持会话搜索与重命名。
-  - 重新加载时，`streaming` 转为 `interrupted` 并保留已收到正文，`running` 步骤转为 `error`，所有未确认的日记与动作提案转为 `expired`。
+- **全 App 五大 Toolset（32+ 工具，按资料范围与自治模式动态装配）**：
+  - **Core 核心常驻**：`get_live_context`（今日实时上下文）、`search_all`（跨模块全局检索）、`load_toolset`（按需加载业务域工具包，控制单轮活跃工具数在最佳窗口）、`memory_manage`（本机透明长期记忆 CRUD）、`trash_manage`（统一回收站查看/恢复/彻底清理）。
+  - **`assets`（资产与账单）**：`read_assets`（同时渲染原生 Aurora 资产卡片）、`read_flows_and_bills`（覆盖全部 10 类流水及分类汇总）、`read_snapshot_detail`、`manage_bill`（新增/修改/删除）、`manage_flow`（转账/还款/借款/申购/赎回/分红/外部转入转出 CRUD）、`record_valuation_or_stocktake`（单账户估值与多账户盘点快照）、`manage_account_and_group`（账户与分组 CRUD/停启用）、`set_net_worth_goal`（及兼容旧 `read_bills`/`propose_bill`）。
+  - **`todos`（待办与清单）**：`read_todos`（同时渲染可直接勾选的原生待办卡）、`create_todos`（单条与批量，含提醒/强提醒/重复规则/子清单）、`update_todos`（标题/备注/改期/提醒/重复/清单/重排/聚合/并入/拆解）、`complete_or_reopen_todos`（完成/取消完成/跳过/稍后提醒）、`manage_todo_checklists`、`manage_todo_lists_and_sections`（清单/分区 CRUD 及软删待办；兼容旧 `propose_todo`/`propose_complete_todo`）。
+  - **`life`（日记、习惯、健康、饮食、倒数日与周复盘）**：`read_diary`、`read_diaries_range`、`search_diaries`、`read_life_summary`（含生活健康卡片）、`write_diary`（心情 1–5、正文全文预览修改与软删）、`manage_habits`（今日打卡/休息日与自定义习惯 CRUD）、`manage_health_and_body`（健康档案与体重体脂 CRUD）、`manage_food_logs`（饮食热量与营养素 CRUD/再来一份）、`manage_countdowns`（CRUD/置顶）、`manage_weekly_review`（读写删周复盘；兼容旧 `propose_diary`）。
+  - **`notes`（笔记与主题）**：`search_notes`、`read_note`、`write_note`（新建、追加、精准片段 `patch` 与全文 `replace` 均带 Diff 预览）、`organize_notes`（置顶、批量归类主题、重排、软删）、`manage_note_topics`（主题 CRUD；兼容旧 `propose_note`）。
+  - **`web`（可选只读联网，默认关闭）**：`fetch_web_page`（仅在全局联网与「联网参考」双开时激活，拦截内网/回环地址，只读抓取公开网页正文）。
+- **四级风险分级 × 三档自治模式**：
+  - `👁 只读咨询`：仅暴露只读工具。
+  - `⚡ 智能执行`（默认）：Tier 1 轻量可逆写入自动落库并立即产出带「撤回」按钮的 `ExecutionReceiptCard`；Tier 2 内容改写/盘点/批量（≥4条）与 Tier 3 破坏性删除生成带红/琥珀提示、Diff 与逐项勾选框的确认卡，确认后同样生成可撤回回执。
+  - `🛡 步步确认`：所有写操作均先生成确认卡，确认后同样支持一键撤回。
+- **LWW 同步安全「时光机」回退引擎（`RollbackEngine` + `AssistantUndoStore`）**：
+  - 变更日志保存在设备本地 `noBackupFilesDir/assistant-undo/<profileId SHA-256>.json`（不修改 `AppDatabase.SCHEMA_VERSION = 15` 与 `BackupManager.FORMAT_VERSION = 17`，不触发 `restoreGeneration++` 重建 UI）。
+  - 围绕每次写入捕获精确行级 Before/After 快照；支持单条撤回/重做、整轮撤回与时光机节点回退。
+  - 全部回退在单次 `WriteGate.write` 事务内按外键顺序执行：复活硬删除行时刷新全新 `ChangeStamps.stamp(now)` 并 `deleteTombstone`；撤回新增行时子表优先删除并写入 `deletedTombstone`；对 4 张双戳状态表（`diaryEntries`、`notes`、`todos`、`countdowns`）同时刷新 `changedAt/changeId` 与 `stateAt/stateId` 防云端回弹；自动检测后续手动编辑冲突（`skip-stale` 跳过冲突项或强制还原）并联动重排提醒。
+- **模型网关、多模态与防退化上下文（`NativeAssistantGateway` + `AssistantAgent`）**：
+  - 支持最多 16 轮动态工具循环、单轮并行多工具、嵌套 JSON 参数（数组/对象）、OpenHands 式 `StuckDetector`（重复/乒乓/连续报错检测）、Layer-1 历史工具结果折叠（Observation Masking）、OpenAI Vision `image_url` 图片识图（本地自动缩放 ≤1280px 并剥离 EXIF）及推理模型 `reasoning_content` 流式累加。
+- **本机历史与长期记忆（`AssistantHistoryStore` / `AssistantMemoryStore`）**：
+  - 对话历史（`assistant-history/`）、长期记忆（`assistant-memory/`，最多 50 条透明可编辑）与时光机日志（`assistant-undo/`）均按 Profile SHA-256 隔离存于 `noBackupFilesDir`，不进入 Room、同步快照或备份。
 
 ## 测试与验收
 
-- 单元与 UI 行为测试：`AssistantHistoryTest`、`AssistantToolsTest`、`NativeAssistantGatewayTest`、`AssistantAgentTest`、`AssistantScreenTest`、`AssistantMarkdownTest`。
+- 单元与行为测试：`AssistantHistoryTest`、`AssistantToolsTest`、`AssistantSuperToolsTest`、`RollbackEngineTest`、`NativeAssistantGatewayTest`、`AssistantAgentTest`、`AssistantScreenTest`、`AssistantSuperAgentUiTest`、`AssistantMarkdownTest`。
 - 截图回归：`AssistantScreenshotTest`、`AssistantShellScreenshotTest`。
 - 真实模型验收：`AssistantLiveTest`（默认跳过，设置 `ASSETBOARD_LIVE_AI=1` 后读取根目录 `.env` 跑真实接口验收）：
 
 ```sh
 ASSETBOARD_LIVE_AI=1 bash scripts/dev-test.sh --rerun AssistantLiveTest
-# 复测指定场景
-ASSETBOARD_LIVE_AI=1 ASSETBOARD_LIVE_CASES=debt_repayment,diary_new_apply,notes_semantic bash scripts/dev-test.sh --rerun AssistantLiveTest
 ```

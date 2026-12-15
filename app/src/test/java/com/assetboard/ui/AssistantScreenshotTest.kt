@@ -19,9 +19,13 @@ import com.assetboard.data.ThemeMode
 import com.assetboard.data.ai.AssistantConversation
 import com.assetboard.data.ai.AssistantMessage
 import com.assetboard.domain.AssistantActionProposal
+import com.assetboard.domain.AssistantExecutionReceipt
+import com.assetboard.domain.AssistantGenerativeCard
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
+import com.assetboard.domain.GenerativeCardItem
+import com.assetboard.domain.GenerativeCardMetric
 import com.assetboard.ui.assistant.AssistantContent
 import com.assetboard.ui.assistant.AssistantState
 import com.assetboard.ui.theme.AssetBoardTheme
@@ -66,6 +70,60 @@ class AssistantScreenshotTest {
     @Test fun richMarkdownTraceAndActionProposalLight() = richConversation(ThemeMode.LIGHT, "assistant-rich-light")
 
     @Test fun richMarkdownTraceAndActionProposalDark() = richConversation(ThemeMode.DARK, "assistant-rich-dark")
+
+    @Test fun superAgentCardsAndReceiptLight() = superAgentShowcase(ThemeMode.LIGHT, "assistant-super-light")
+
+    @Test fun superAgentCardsAndReceiptDark() = superAgentShowcase(ThemeMode.DARK, "assistant-super-dark")
+
+    private fun superAgentShowcase(mode: ThemeMode, name: String) {
+        val assetCard = AssistantGenerativeCard(
+            id = "card-assets",
+            kind = "asset_snapshot",
+            title = "净资产 ¥286,420.50",
+            subtitle = "5 个活跃账户 · 本地记录",
+            metrics = listOf(
+                GenerativeCardMetric("总资产", "¥301,420.50"),
+                GenerativeCardMetric("总负债", "¥15,000.00"),
+                GenerativeCardMetric("较上次盘点", "+4,820.00", tone = "gain"),
+            ),
+            items = listOf(
+                GenerativeCardItem("a1", "招行储蓄卡", "活期现金", "¥128,420.50", kind = "account"),
+                GenerativeCardItem("a2", "沪深300定投", "投资账户", "¥173,000.00", kind = "account"),
+            ),
+            source = AssistantSource("assets", "overview", "资产总览"),
+        )
+        val todoCard = AssistantGenerativeCard(
+            id = "card-todos",
+            kind = "todo_list",
+            title = "待办清单 (2)",
+            subtitle = "点击勾选可直接完成/取消",
+            items = listOf(
+                GenerativeCardItem("t1", "提交 Q4 季度复盘", "今天 · 工作", important = true, checked = false, kind = "todo"),
+                GenerativeCardItem("t2", "缴纳房租与水电", "明天", checked = true, kind = "todo"),
+            ),
+        )
+        val receipt = AssistantExecutionReceipt(
+            id = "rcpt-1",
+            checkpointId = "cp-1",
+            kind = "record_bill",
+            title = "记一笔支出",
+            summary = "餐饮 -¥45.00 · 微信零钱 · 午饭",
+            sources = listOf(AssistantSource("account", "a1", "微信零钱")),
+        )
+        val msg = AssistantMessage(
+            id = "super-1",
+            role = "assistant",
+            text = "已为你核对当前净资产，并直接记好午饭支出，下方可随时撤回。",
+            cards = listOf(assetCard, todoCard),
+            receipts = listOf(receipt),
+            turnId = "turn-super",
+        )
+        val conv = AssistantConversation("super", "盘点并记账", listOf(msg), createdAt = 1, updatedAt = 2)
+        show(mode, AssistantState(true, listOf(conv), conv.id))
+        compose.onNodeWithText("净资产 ¥286,420.50").assertIsDisplayed()
+        compose.onNodeWithText("撤回").assertIsDisplayed()
+        capture(name)
+    }
 
     private fun richConversation(mode: ThemeMode, name: String) {
         val markdown = """

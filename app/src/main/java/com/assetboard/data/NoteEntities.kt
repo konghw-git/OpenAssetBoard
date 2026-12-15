@@ -201,6 +201,9 @@ interface NoteDao {
 
     @Insert suspend fun insertDraft(draft: NoteDraft)
     @Query("DELETE FROM note_drafts WHERE id = :id") suspend fun deleteDraft(id: String)
+    @Query("DELETE FROM notes WHERE id = :id") suspend fun deleteNoteRow(id: String)
+    @Query("DELETE FROM note_sources WHERE note_id = :noteId AND kind = :kind AND ref = :ref")
+    suspend fun deleteSource(noteId: String, kind: String, ref: String)
 
     // ------------------------------------------------------------ trash
     @Query("SELECT * FROM notes WHERE deleted_at IS NOT NULL") fun observeDeleted(): Flow<List<Note>>

@@ -61,6 +61,7 @@ class FoodRepository(
 
     fun today(): LocalDate = com.assetboard.domain.todo.TodoViews.localDate(clock(), zone())
 
+    suspend fun entry(id: String): FoodEntry? = dao.entry(id)
     suspend fun onDate(date: LocalDate): List<FoodEntry> = dao.onDate(date.toString())
 
     /** Saves [draft]; returns the entry's id. An edit keeps its time unless it moves to another day. */

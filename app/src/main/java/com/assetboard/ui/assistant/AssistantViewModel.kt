@@ -1,27 +1,42 @@
 package com.assetboard.ui.assistant
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.assetboard.AppContainer
 import com.assetboard.data.BodySave
 import com.assetboard.data.ai.ActionApplyResult
 import com.assetboard.data.ai.AssistantConversation
+import com.assetboard.data.ai.AssistantImageHelper
+import com.assetboard.data.ai.AssistantMemoryItem
 import com.assetboard.data.ai.AssistantMessage
 import com.assetboard.data.ai.AssistantTools
 import com.assetboard.data.ai.ChatTurn
+import com.assetboard.data.ai.RollbackOutcome
+import com.assetboard.data.ai.RollbackPolicy
+import com.assetboard.data.ai.UndoCheckpoint
+import com.assetboard.data.ai.UndoDomain
 import com.assetboard.data.newId
 import com.assetboard.domain.AiAgent
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantAgent
+import com.assetboard.domain.AssistantAttachment
+import com.assetboard.domain.AssistantAutonomyMode
+import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
+import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,6 +45,23 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 val ASSISTANT_SCOPES = linkedMapOf("assets" to "资产", "todos" to "待办", "diary" to "日记", "notes" to "笔记")
+
+data class AssistantLiveStats(
+    val openTodos: Int = 0,
+    val dueTodayTodos: Int = 0,
+    val overdueTodos: Int = 0,
+    val habitsDone: Int = 0,
+    val habitsDue: Int = 0,
+    val todayDiaryEmpty: Boolean = true,
+    val daysSinceStocktake: Long? = null,
+)
+
+sealed interface PendingRollbackAction {
+    data class Undo(val checkpointId: String) : PendingRollbackAction
+    data class Redo(val checkpointId: String) : PendingRollbackAction
+    data class UndoTurn(val turnId: String) : PendingRollbackAction
+    data class RollbackToBefore(val checkpointId: String) : PendingRollbackAction
+}
 
 data class AssistantState(
     val loaded: Boolean = false,
@@ -40,12 +72,28 @@ data class AssistantState(
     val progress: String = "",
     val applying: Set<String> = emptySet(),
     val storageError: String? = null,
+    val autonomyMode: AssistantAutonomyMode = AssistantAutonomyMode.SMART,
+    val webEnabled: Boolean = false,
+    val attachments: List<AssistantAttachment> = emptyList(),
+    val contextPins: List<AssistantContextPin> = emptyList(),
+    val pinCandidates: List<AssistantContextPin> = emptyList(),
+    val checkpoints: List<UndoCheckpoint> = emptyList(),
+    val memories: List<AssistantMemoryItem> = emptyList(),
+    val staleConflict: RollbackOutcome.StaleConflict? = null,
+    val pendingConflictAction: PendingRollbackAction? = null,
+    val liveStats: AssistantLiveStats = AssistantLiveStats(),
 ) {
     val current get() = conversations.firstOrNull { it.id == currentId }
+    val activeCheckpointCount get() = checkpoints.count { !it.reverted }
 }
 
 class AssistantViewModel(private val container: AppContainer) : ActionViewModel(container) {
-    val state = MutableStateFlow(AssistantState())
+    val state = MutableStateFlow(
+        AssistantState(
+            autonomyMode = AssistantAutonomyMode.fromKey(container.settings.assistantAutonomyMode.value),
+            webEnabled = container.settings.assistantWebEnabled.value,
+        ),
+    )
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private var request: Job? = null
     private val proposalOwners = mutableMapOf<String, AssistantTools>()
@@ -55,30 +103,167 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
 
     init {
         viewModelScope.launch {
+            val cps = runCatching { container.assistantUndo.load() }.getOrDefault(emptyList())
+            val mems = runCatching { container.assistantMemory.load() }.getOrDefault(emptyList())
+            val stats = runCatching { computeLiveStats() }.getOrDefault(AssistantLiveStats())
             try {
                 val all = container.assistantHistory.load()
-                state.value = state.value.copy(loaded = true, conversations = all, currentId = all.firstOrNull()?.id)
+                state.value = state.value.copy(
+                    loaded = true,
+                    conversations = all,
+                    currentId = all.firstOrNull()?.id,
+                    checkpoints = cps,
+                    memories = mems,
+                    liveStats = stats,
+                )
             } catch (e: Exception) {
                 loadFailed = true
-                state.value = state.value.copy(loaded = true, storageError = e.message ?: "无法读取对话记录")
+                state.value = state.value.copy(
+                    loaded = true,
+                    storageError = e.message ?: "无法读取对话记录",
+                    checkpoints = cps,
+                    memories = mems,
+                    liveStats = stats,
+                )
             }
             if (state.value.current == null) newConversation()
         }
     }
 
+    fun refreshAuxiliaryData() {
+        viewModelScope.launch {
+            val cps = runCatching { container.assistantUndo.load() }.getOrDefault(emptyList())
+            val mems = runCatching { container.assistantMemory.load() }.getOrDefault(emptyList())
+            val stats = runCatching { computeLiveStats() }.getOrDefault(AssistantLiveStats())
+            state.value = state.value.copy(checkpoints = cps, memories = mems, liveStats = stats)
+        }
+    }
+
+    private suspend fun computeLiveStats(): AssistantLiveStats = withContext(Dispatchers.IO) {
+        val today = AppClock.today()
+        val td = runCatching { container.todos.loadOnce() }.getOrNull()
+        val open = td?.todos?.filter { it.deletedAt == null && TodoViews.isOpen(it) }.orEmpty()
+        val dueToday = open.count { TodoViews.inToday(it, today) }
+        val overdue = open.count { TodoViews.isOverdue(it, today) }
+        val habitDay = runCatching { container.habits.observeDay(today).first() }.getOrNull()
+        val diaryEmpty = runCatching { container.diary.entryOn(today)?.body.isNullOrBlank() }.getOrDefault(true)
+        val daysSinceStocktake = runCatching {
+            val ld = container.repository.loadOnce()
+            val last = ld.snapshots.maxOfOrNull { it.at } ?: return@runCatching null
+            ChronoUnit.DAYS.between(Instant.ofEpochMilli(last).atZone(AppClock.clock.zone).toLocalDate(), today).coerceAtLeast(0)
+        }.getOrNull()
+        AssistantLiveStats(
+            openTodos = open.size,
+            dueTodayTodos = dueToday,
+            overdueTodos = overdue,
+            habitsDone = habitDay?.done ?: 0,
+            habitsDue = habitDay?.due ?: 0,
+            todayDiaryEmpty = diaryEmpty,
+            daysSinceStocktake = daysSinceStocktake,
+        )
+    }
+
+    fun loadPinCandidates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val scopes = state.value.current?.scopes ?: ASSISTANT_SCOPES.keys
+            val hidden = container.settings.hideAmounts.value
+            val today = AppClock.today()
+            val list = mutableListOf<AssistantContextPin>()
+            if ("diary" in scopes) {
+                list += AssistantContextPin("diary", today.toString(), "今日日记 ($today)")
+            }
+            if ("assets" in scopes && !hidden) {
+                runCatching {
+                    container.repository.loadOnce().accounts.filterNot { it.isDisabled }.take(8).forEach {
+                        list += AssistantContextPin("account", it.id, it.name)
+                    }
+                }
+            }
+            if ("todos" in scopes) {
+                runCatching {
+                    container.todos.loadOnce().todos.filter { it.deletedAt == null && TodoViews.isOpen(it) }.take(8).forEach {
+                        list += AssistantContextPin("todo", it.id, it.title)
+                    }
+                }
+            }
+            if ("notes" in scopes) {
+                runCatching {
+                    container.notes.observeNotes().first().filter { it.deletedAt == null }.take(8).forEach {
+                        list += AssistantContextPin("note", it.id, it.title)
+                    }
+                }
+            }
+            state.value = state.value.copy(pinCandidates = list)
+        }
+    }
+
     fun input(text: String) { state.value = state.value.copy(input = text.take(8_000)) }
+
+    fun setAutonomyMode(mode: AssistantAutonomyMode) {
+        container.settings.setAssistantAutonomyMode(mode.key)
+        state.value = state.value.copy(autonomyMode = mode)
+        notices.tryEmit(
+            when (mode) {
+                AssistantAutonomyMode.READ_ONLY -> "已切换为「只读咨询」：仅查阅与分析，不修改数据"
+                AssistantAutonomyMode.SMART -> "已切换为「智能执行」：轻量写直接落库并可一键撤回，改删需确认"
+                AssistantAutonomyMode.CONFIRM_ALL -> "已切换为「步步确认」：所有写操作均先预览确认"
+            },
+        )
+    }
+
+    fun setWebEnabled(enabled: Boolean) {
+        container.settings.setBool(container.settings.assistantWebEnabled, enabled)
+        state.value = state.value.copy(webEnabled = enabled)
+        notices.tryEmit(if (enabled) "已开启「联网参考」：AI 可只读抓取你指定的公开网址" else "已关闭「联网参考」")
+    }
+
+    fun addContextPin(pin: AssistantContextPin) {
+        if (state.value.contextPins.any { it.kind == pin.kind && it.id == pin.id }) return
+        state.value = state.value.copy(contextPins = (state.value.contextPins + pin).take(6))
+    }
+
+    fun removeContextPin(kind: String, id: String) {
+        state.value = state.value.copy(contextPins = state.value.contextPins.filterNot { it.kind == kind && it.id == id })
+    }
+
+    fun addImageAttachment(context: Context, uri: Uri, label: String = "图片") {
+        if (state.value.attachments.size >= 3) {
+            notices.tryEmit("单条消息最多附加 3 张图片")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val att = AssistantImageHelper.loadAttachment(context, uri, label)
+                state.value = state.value.copy(attachments = state.value.attachments + att)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notices.tryEmit(e.message ?: "读取图片失败")
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        state.value = state.value.copy(attachments = state.value.attachments.filterNot { it.id == id })
+    }
 
     fun newConversation(scopes: Set<String> = state.value.current?.scopes ?: ASSISTANT_SCOPES.keys) {
         if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty()) return
         val now = AppClock.millis()
         val conversation = AssistantConversation(newId(), "新对话", scopes = scopes.toSet(), createdAt = now, updatedAt = now)
-        state.value = state.value.copy(conversations = (listOf(conversation) + state.value.conversations).take(20), currentId = conversation.id, input = "")
+        state.value = state.value.copy(
+            conversations = (listOf(conversation) + state.value.conversations).take(20),
+            currentId = conversation.id,
+            input = "",
+            attachments = emptyList(),
+            contextPins = emptyList(),
+        )
         persist()
     }
 
     fun select(id: String) {
         if (state.value.loaded && !state.value.busy && state.value.applying.isEmpty() && state.value.conversations.any { it.id == id }) {
-            state.value = state.value.copy(currentId = id, input = "")
+            state.value = state.value.copy(currentId = id, input = "", attachments = emptyList(), contextPins = emptyList())
         }
     }
 
@@ -107,7 +292,6 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         val next = scopes.toSet()
         if (next == current.scopes) return
         val narrowed = current.scopes.any { it !in next }
-        // Only narrowing a populated conversation requires a fresh chat so earlier private material is never resent.
         if (current.messages.isNotEmpty() && narrowed) {
             newConversation(next)
         } else {
@@ -126,42 +310,84 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
     }
 
     fun send(text: String = state.value.input) {
-        val question = text.trim().take(8_000)
+        val attached = state.value.attachments
+        val pins = state.value.contextPins
+        val rawQuestion = text.trim().take(8_000)
+        val question = rawQuestion.ifBlank { if (attached.isNotEmpty()) "请识别这张图片中的信息，并帮我完成对应记录或整理。" else "" }
         if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty() || question.isBlank()) return
         val conversation = state.value.current ?: return
         val answerId = newId()
+        val turnId = newId()
+        val displayQuestion = if (pins.isEmpty()) question else {
+            pins.joinToString(" ") { "@${it.title}" } + "\n" + question
+        }
         updateCurrent {
             it.copy(
                 title = if (it.messages.isEmpty()) question.take(32) else it.title,
-                messages = (it.messages + AssistantMessage(newId(), "user", question) +
-                    AssistantMessage(answerId, "assistant", "", status = "streaming")).takeLast(60),
+                messages = (it.messages +
+                    AssistantMessage(newId(), "user", displayQuestion, attachmentLabels = attached.map { a -> a.label }) +
+                    AssistantMessage(answerId, "assistant", "", status = "streaming", turnId = turnId)).takeLast(60),
             )
         }
-        state.value = state.value.copy(input = "", busy = true, progress = "正在思考…")
+        state.value = state.value.copy(
+            input = "",
+            attachments = emptyList(),
+            contextPins = emptyList(),
+            busy = true,
+            progress = "正在思考…",
+        )
         persist()
-        val tools = AssistantTools(container, conversation.scopes)
-        val available = tools.tools()
-        val gateway = container.ai.assistantSession(available)
+        val mode = state.value.autonomyMode
+        val webOn = state.value.webEnabled
+        val tools = AssistantTools.forSuperAgent(
+            container = container,
+            scopes = conversation.scopes,
+            autonomyMode = mode,
+            webEnabled = webOn,
+            turnId = turnId,
+            conversationId = conversation.id,
+            messageId = answerId,
+            initialPrompt = displayQuestion,
+            contextPins = pins,
+        )
+        val gateway = container.ai.assistantSession { tools.tools() }
         request = launchBound {
             var latestReasoning = ""
             try {
                 val history = (conversation.messages.filter { it.status == "complete" }.map(::modelTurn) +
-                    AiAgent.Turn("user", question)).takeLast(20)
-                val system = AssistantAgent.systemPrompt(available, AppClock.today())
+                    AiAgent.Turn("user", displayQuestion, attachments = attached)).takeLast(20)
+                val memorySummary = runCatching { container.assistantMemory.formatForPrompt() }.getOrDefault("")
+                val liveContext = runCatching { tools.buildLiveContextHeader(container.settings.hideAmounts.value) }.getOrDefault("")
                 var previewAt = 0L
                 var reasoningAt = 0L
                 var savedPreviewAt = 0L
                 val liveSteps = linkedMapOf<String, AssistantToolStep>()
                 val reply = AssistantAgent.runWithTrace(
                     history = history,
-                    tools = available,
+                    tools = tools.tools(),
+                    toolsProvider = { tools.tools() },
                     chat = { turns, streamText, streamReasoning ->
-                        gateway.streamChat(system, turns.map { ChatTurn(it.role, it.content, it.reasoning) }, streamText, streamReasoning)
+                        val activeTools = tools.tools()
+                        val system = AssistantAgent.agentSystemPrompt(
+                            tools = activeTools,
+                            today = AppClock.today(),
+                            autonomyMode = mode,
+                            memorySummary = memorySummary,
+                            liveContext = liveContext,
+                            webEnabled = webOn && container.settings.networkEnabled.value,
+                            availableToolsets = tools.unloadedToolsets(),
+                        )
+                        gateway.streamChat(
+                            system,
+                            turns.map { ChatTurn(it.role, it.content, it.reasoning, it.attachments) },
+                            streamText,
+                            streamReasoning,
+                        )
                     },
                     onText = { partial ->
                         withContext(Dispatchers.Main.immediate) {
                             val now = System.nanoTime()
-                            if (partial.isEmpty() || previewAt == 0L || now - previewAt >= 50_000_000L) {
+                            if (partial.isEmpty() || previewAt == 0L || now - previewAt >= 32_000_000L) {
                                 updateMessage(conversation.id, answerId) { it.copy(text = partial) }
                                 previewAt = if (partial.isEmpty()) 0L else now
                             }
@@ -175,7 +401,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                         withContext(Dispatchers.Main.immediate) {
                             latestReasoning = thought
                             val now = System.nanoTime()
-                            if (reasoningAt == 0L || now - reasoningAt >= 80_000_000L) {
+                            if (reasoningAt == 0L || now - reasoningAt >= 64_000_000L) {
                                 updateMessage(conversation.id, answerId) { it.copy(reasoning = thought) }
                                 state.value = state.value.copy(progress = "深度思考中…")
                                 reasoningAt = now
@@ -190,7 +416,13 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     onStep = { step ->
                         withContext(Dispatchers.Main.immediate) {
                             liveSteps[step.id] = step
-                            updateMessage(conversation.id, answerId) { it.copy(steps = liveSteps.values.toList()) }
+                            updateMessage(conversation.id, answerId) {
+                                it.copy(
+                                    steps = liveSteps.values.toList(),
+                                    receipts = tools.receipts,
+                                    cards = tools.cards,
+                                )
+                            }
                         }
                     },
                 )
@@ -208,6 +440,8 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                         sources = tools.sources,
                         proposals = tools.proposals,
                         actions = tools.actions,
+                        receipts = tools.receipts,
+                        cards = tools.cards,
                         status = "complete",
                         actionStates = pendingStates,
                     )
@@ -216,6 +450,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                 updateMessage(conversation.id, answerId) { msg ->
                     msg.copy(
                         reasoning = latestReasoning.ifBlank { msg.reasoning },
+                        receipts = tools.receipts,
                         status = "interrupted",
                         steps = msg.steps.map { s -> if (s.status == "running") s.copy(status = "error") else s },
                     )
@@ -226,6 +461,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     msg.copy(
                         text = if (msg.text.isBlank()) e.message ?: "请求失败，请重试" else msg.text + "\n\n" + (e.message ?: "生成中断"),
                         reasoning = latestReasoning.ifBlank { msg.reasoning },
+                        receipts = tools.receipts,
                         status = "error",
                         steps = msg.steps.map { s -> if (s.status == "running") s.copy(status = "error") else s },
                     )
@@ -233,6 +469,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             } finally {
                 state.value = state.value.copy(busy = false, progress = "")
                 persist()
+                refreshAuxiliaryData()
             }
         }
     }
@@ -244,7 +481,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         val c = state.value.current ?: return
         val last = c.messages.lastOrNull() ?: return
         if (state.value.busy || state.value.applying.isNotEmpty() || last.role != "assistant") return
-        if (last.actionStates.values.any { it == "applied" }) return
+        if (last.actionStates.values.any { it == "applied" } || last.receipts.any { !it.reverted }) return
         val question = c.messages.getOrNull(c.messages.lastIndex - 1)?.takeIf { it.role == "user" }?.text ?: return
         updateCurrent { it.copy(messages = it.messages.dropLast(2)) }
         send(question)
@@ -266,13 +503,15 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         state.value = state.value.copy(applying = state.value.applying + proposal.id)
         launchBound {
             try {
-                when (val saved = owner.apply(proposal, editedAfter)) {
+                val outcome = owner.applyWithReceipt(proposal, editedAfter)
+                when (val saved = outcome.save) {
                     is BodySave.Saved -> {
                         val finalBody = (editedAfter ?: proposal.after).trimEnd()
                         updateMessage(id, messageId) { msg ->
                             msg.copy(
                                 proposals = msg.proposals.map { p -> if (p.id == proposal.id) p.copy(after = finalBody) else p },
                                 actionStates = msg.actionStates + (proposal.id to "applied"),
+                                receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
                                 text = msg.text + "\n\n已确认保存 ${proposal.date} 的日记。",
                             )
                         }
@@ -289,6 +528,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             finally {
                 state.value = state.value.copy(applying = state.value.applying - proposal.id)
                 persist()
+                refreshAuxiliaryData()
             }
         }
     }
@@ -317,6 +557,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                             } else msg.sources
                             msg.copy(
                                 sources = nextSources,
+                                receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
                                 actionStates = msg.actionStates + (action.id to "applied"),
                             )
                         }
@@ -333,9 +574,217 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             finally {
                 state.value = state.value.copy(applying = state.value.applying - action.id)
                 persist()
+                refreshAuxiliaryData()
             }
         }
     }
+
+    /** Batch-confirm multiple pending proposals in one click (e.g., from BatchApprovalCard). */
+    fun applySelectedActions(messageId: String, selected: List<AssistantActionProposal>) {
+        if (selected.isEmpty() || state.value.busy) return
+        val id = state.value.currentId ?: return
+        val message = state.value.current?.messages?.find { it.id == messageId } ?: return
+        val runnable = selected.filter { it.id !in state.value.applying && message.actionStates[it.id] == "pending" && it.id in actionOwners }
+        if (runnable.isEmpty()) return
+        state.value = state.value.copy(applying = state.value.applying + runnable.map { it.id })
+        launchBound {
+            var appliedCount = 0
+            try {
+                for (action in runnable) {
+                    val owner = actionOwners[action.id] ?: continue
+                    when (val outcome = owner.applyAction(action)) {
+                        is ActionApplyResult.Applied -> {
+                            appliedCount++
+                            updateMessage(id, messageId) { msg ->
+                                val nextSources = if (outcome.source != null && msg.sources.none { it.kind == outcome.source.kind && it.id == outcome.source.id }) {
+                                    msg.sources + outcome.source
+                                } else msg.sources
+                                msg.copy(
+                                    sources = nextSources,
+                                    receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
+                                    actionStates = msg.actionStates + (action.id to "applied"),
+                                )
+                            }
+                            actionOwners.remove(action.id)
+                        }
+                        is ActionApplyResult.Conflict -> {
+                            updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (action.id to "expired")) }
+                        }
+                    }
+                }
+                if (appliedCount > 0) notices.emit("已批量执行 $appliedCount 项操作（可随时一键撤回）")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "批量执行出错") }
+            finally {
+                state.value = state.value.copy(applying = state.value.applying - runnable.map { it.id }.toSet())
+                persist()
+                refreshAuxiliaryData()
+            }
+        }
+    }
+
+    /** Direct manipulation on an InteractiveTodoCard right inside the chat! */
+    fun toggleTodoFromCard(messageId: String, todoId: String) {
+        if (state.value.busy) return
+        val convId = state.value.currentId ?: return
+        launchBound {
+            try {
+                val todo = container.todos.todo(todoId)?.takeIf { it.deletedAt == null } ?: run {
+                    notices.emit("这条待办已不存在")
+                    return@launchBound
+                }
+                val wasOpen = TodoViews.isOpen(todo)
+                container.rollbackEngine.record(
+                    turnId = "inline-$todoId",
+                    conversationId = convId,
+                    messageId = messageId,
+                    kind = if (wasOpen) "complete_todo" else "reopen_todo",
+                    title = if (wasOpen) "完成待办" else "取消完成待办",
+                    summary = todo.title,
+                    domain = UndoDomain.TODOS,
+                ) {
+                    if (wasOpen) container.todos.complete(todoId, todo.stateSeq)
+                    else container.todos.uncomplete(todoId)
+                }
+                updateMessage(convId, messageId) { msg ->
+                    msg.copy(cards = msg.cards.map { card ->
+                        if (card.kind != "todo_list") card else card.copy(
+                            items = card.items.map { item ->
+                                if (item.id == todoId) item.copy(checked = wasOpen) else item
+                            },
+                        )
+                    })
+                }
+                notices.emit(if (wasOpen) "已完成「${todo.title}」" else "已恢复为未完成「${todo.title}」")
+                persist()
+                refreshAuxiliaryData()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "操作失败") }
+        }
+    }
+
+    // ------------------------------------------------------------ Time-Machine Undo / Redo
+
+    fun undoCheckpoint(checkpointId: String, policy: RollbackPolicy = RollbackPolicy.ABORT_ON_STALE) {
+        if (state.value.busy) return
+        launchBound {
+            try {
+                handleRollbackOutcome(
+                    container.rollbackEngine.undo(checkpointId, policy),
+                    action = PendingRollbackAction.Undo(checkpointId),
+                )
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "撤回失败，请重试") }
+        }
+    }
+
+    fun redoCheckpoint(checkpointId: String, policy: RollbackPolicy = RollbackPolicy.ABORT_ON_STALE) {
+        if (state.value.busy) return
+        launchBound {
+            try {
+                handleRollbackOutcome(
+                    container.rollbackEngine.redo(checkpointId, policy),
+                    action = PendingRollbackAction.Redo(checkpointId),
+                )
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "重新应用失败，请重试") }
+        }
+    }
+
+    fun undoTurn(turnId: String, policy: RollbackPolicy = RollbackPolicy.ABORT_ON_STALE) {
+        if (state.value.busy) return
+        launchBound {
+            try {
+                handleRollbackOutcome(
+                    container.rollbackEngine.undoTurn(turnId, policy),
+                    action = PendingRollbackAction.UndoTurn(turnId),
+                )
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "撤回本轮修改失败") }
+        }
+    }
+
+    fun rollbackToBefore(checkpointId: String, policy: RollbackPolicy = RollbackPolicy.SKIP_STALE) {
+        if (state.value.busy) return
+        launchBound {
+            try {
+                handleRollbackOutcome(
+                    container.rollbackEngine.rollbackToBefore(checkpointId, policy),
+                    action = PendingRollbackAction.RollbackToBefore(checkpointId),
+                )
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "时光机回退失败") }
+        }
+    }
+
+    fun resolveStaleConflict(policy: RollbackPolicy) {
+        val action = state.value.pendingConflictAction ?: return
+        state.value = state.value.copy(staleConflict = null, pendingConflictAction = null)
+        when (action) {
+            is PendingRollbackAction.Undo -> undoCheckpoint(action.checkpointId, policy)
+            is PendingRollbackAction.Redo -> redoCheckpoint(action.checkpointId, policy)
+            is PendingRollbackAction.UndoTurn -> undoTurn(action.turnId, policy)
+            is PendingRollbackAction.RollbackToBefore -> rollbackToBefore(action.checkpointId, policy)
+        }
+    }
+
+    fun dismissStaleConflict() {
+        state.value = state.value.copy(staleConflict = null, pendingConflictAction = null)
+    }
+
+    private suspend fun handleRollbackOutcome(outcome: RollbackOutcome, action: PendingRollbackAction) {
+        when (outcome) {
+            is RollbackOutcome.Applied -> {
+                val cps = container.assistantUndo.load()
+                val revertedById = cps.associate { it.id to it.reverted }
+                // Sync receipt reverted flags across all loaded conversations!
+                state.value = state.value.copy(
+                    checkpoints = cps,
+                    conversations = state.value.conversations.map { conv ->
+                        conv.copy(messages = conv.messages.map { msg ->
+                            if (msg.receipts.isEmpty()) msg else msg.copy(
+                                receipts = msg.receipts.map { r ->
+                                    revertedById[r.checkpointId]?.let { rev -> r.copy(reverted = rev) } ?: r
+                                },
+                            )
+                        })
+                    },
+                )
+                persist()
+                refreshAuxiliaryData()
+                notices.emit(outcome.summary)
+            }
+            is RollbackOutcome.StaleConflict -> {
+                state.value = state.value.copy(staleConflict = outcome, pendingConflictAction = action)
+            }
+            is RollbackOutcome.Blocked -> {
+                notices.emit(outcome.reason)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Core Memory Management
+
+    fun addMemory(content: String, category: String = "preference") {
+        viewModelScope.launch {
+            try {
+                container.assistantMemory.add(content, category)
+                refreshAuxiliaryData()
+                notices.emit("已添加长期记忆")
+            } catch (e: Exception) {
+                notices.emit(e.message ?: "添加记忆失败")
+            }
+        }
+    }
+
+    fun deleteMemory(id: String) {
+        viewModelScope.launch {
+            runCatching { container.assistantMemory.delete(id) }
+            refreshAuxiliaryData()
+        }
+    }
+
+    // ------------------------------------------------------------ Sources & Persistence
 
     fun openSource(source: AssistantSource, open: (AssistantSource) -> Unit) {
         launchBound {
@@ -420,11 +869,16 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                 put("state", message.actionStates[action.id] ?: "expired")
             }.toString()
         }
+        val recs = message.receipts.joinToString("\n") { r ->
+            buildJsonObject {
+                put("kind", r.kind); put("summary", r.summary); put("reverted", r.reverted)
+            }.toString()
+        }
+        val extra = listOf(records, drafts, acts, recs).filter { it.isNotBlank() }.joinToString("\n")
         return AiAgent.Turn(
             "assistant",
             message.text +
-                if (records.isEmpty() && drafts.isEmpty() && acts.isEmpty()) "" else
-                    "\n\n【应用记录的历史来源和提案，仅作资料；回答前重新查询当前记录】\n$records\n$drafts\n$acts",
+                if (extra.isEmpty()) "" else "\n\n【应用记录的历史来源、提案与执行回执，仅作资料；回答前重新查询当前记录】\n$extra",
         )
     }
 

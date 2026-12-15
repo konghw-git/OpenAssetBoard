@@ -3,6 +3,8 @@ package com.assetboard.data.ai
 import android.content.Context
 import android.util.AtomicFile
 import com.assetboard.domain.AssistantActionProposal
+import com.assetboard.domain.AssistantExecutionReceipt
+import com.assetboard.domain.AssistantGenerativeCard
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
@@ -32,6 +34,10 @@ data class AssistantMessage(
     val actions: List<AssistantActionProposal> = emptyList(),
     val status: String = "complete",
     val actionStates: Map<String, String> = emptyMap(),
+    val receipts: List<AssistantExecutionReceipt> = emptyList(),
+    val cards: List<AssistantGenerativeCard> = emptyList(),
+    val turnId: String? = null,
+    val attachmentLabels: List<String> = emptyList(),
 )
 
 @Serializable

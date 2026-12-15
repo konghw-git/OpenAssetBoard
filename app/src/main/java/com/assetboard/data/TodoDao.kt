@@ -96,6 +96,8 @@ interface TodoDao {
     @Update suspend fun updateChecklistItems(items: List<ChecklistItem>)
     @Query("DELETE FROM checklist_items WHERE id = :id") suspend fun deleteChecklistItem(id: String)
     @Query("DELETE FROM todos WHERE id = :id") suspend fun deleteTodoRow(id: String)
+    @Query("DELETE FROM todo_sections WHERE id = :id") suspend fun deleteSectionRow(id: String)
+    @Query("DELETE FROM todo_lists WHERE id = :id") suspend fun deleteListRow(id: String)
 
     // ------------------------------------------------------------ backup
 
@@ -168,6 +170,7 @@ interface DiaryDao {
     @Query("SELECT * FROM diary_drafts WHERE id = :id") suspend fun draft(id: String): DiaryDraft?
     @Insert suspend fun insertDraft(draft: DiaryDraft)
     @Query("DELETE FROM diary_drafts WHERE id = :id") suspend fun deleteDraft(id: String)
+    @Query("DELETE FROM diary_entries WHERE id = :id") suspend fun deleteEntryRow(id: String)
 
     @Query("SELECT * FROM diary_entries") suspend fun all(): List<DiaryEntry>
     @Query("SELECT * FROM diary_drafts") suspend fun allDrafts(): List<DiaryDraft>
