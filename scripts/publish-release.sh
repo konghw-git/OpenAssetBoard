@@ -58,8 +58,13 @@ CERT="$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certific
 NOTES="$(awk -v v="## [$VERSION]" 'index($0, v) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md)"
 
 [ -n "$tag_commit" ] || git tag -a "$TAG" -m "$TAG"
-# Over HTTPS with gh's token: works where SSH's port 22 is blocked.
-git -c credential.helper= -c credential.helper='!gh auth git-credential' push --atomic "https://github.com/$REPO.git" HEAD:main "refs/tags/$TAG"
+if [ -n "${MIRASIM_GIT_SESSION:-}" ] || [[ "$(git remote get-url --push origin 2>/dev/null || true)" == *relay.mirasim.ai* ]]; then
+    # Under Mira's git gateway, clearing credential.helper strips the gateway helper.
+    git push --atomic origin HEAD:main "refs/tags/$TAG"
+else
+    # Over HTTPS with gh's token: works where SSH's port 22 is blocked.
+    git -c credential.helper= -c credential.helper='!gh auth git-credential' push --atomic "https://github.com/$REPO.git" HEAD:main "refs/tags/$TAG"
+fi
 git fetch -q origin 2>/dev/null || true
 gh release create "$TAG" "$APK" "$MAPPING" --repo "$REPO" --verify-tag --title "$TAG" --notes "$NOTES"
 echo "Published $TAG"

@@ -34,7 +34,7 @@
 
 - **Web 只读与严格 CSP**：`web/server.mjs` 强制 `style-src 'self'` 且不暴露任何写入路由（`PUT /api/sync` 等）；前端不得写内联 `style=""` 属性，颜色与进度条一律用 CSS 类或 SVG 表达（由 `web/test/server.test.mjs` 守卫）。
 - **线上 Web 部署**：`us-vps:/opt/assetboard-web/node` 是预置 Node 二进制，更新时只替换 `package.json`、`server.mjs` 与 `public/`，切勿删改 `node`。
-- **Mira Git 网关下发布**：`scripts/publish-release.sh` 内 `git -c credential.helper= …` 在 `relay.mirasim.ai` 网关重写下会报无法读取用户名；若已在脚本内完成签名检验与打 tag，直接 `git push --atomic origin HEAD:main refs/tags/v<ver>` 再 `gh release create` 即可。
+- **Mira Git 网关下发布**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` / `relay.mirasim.ai`，在网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，普通 WSL 终端下走原生 Linux `gh` 凭据。
 - **跨 WSL 边界编辑**：如经 `\\wsl.localhost\…` 编辑过 `scripts/*.sh`，需补回 `chmod +x`。
 - **Compose 测试细节**：撤销条（snackbar）测试需 `mainClock.autoAdvance = false` 手动逐帧推进；可点击卡片会合并语义，量位置用 `useUnmergedTree = true`；`HorizontalPager` 页内焦点越界或文本框横向溢出都会带偏整页（见 `RowGestureTest`）。
 - **Compose 颜色常量**：`Color(...)` 保持 `0xAARRGGBB` 整型字面量，避免 R8 / ART 校验风险。
