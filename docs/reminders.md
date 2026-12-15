@@ -59,4 +59,4 @@ Android 的提醒有三个常见失败点：精确闹钟权限、电池优化/�
 
 「提醒设置检查」是一个不需要用户理解技术细节的引导页：逐项检查通知权限、精确闹钟、全屏 Intent、自启动与后台限制（针对 vivo 等国内厂商），每项给出「去开启」的入口。清单未完成时，待办页顶部会持续显示提示条，而不是假装一切正常。
 
-相关测试：`ReminderState` 的纯函数测试、`TodoRepositoryTest` 中的期次与令牌用例；真实投递依赖设备，见 `docs/` 之外的验收清单。
+相关测试：`ReminderState` 与 `ReminderAdvanceTest` 的纯函数测试、`TodoRepositoryTest` 中的期次与令牌用例、`TestReminderStopTest` 的强提醒停铃用例；真实投递依赖真机权限与厂商后台策略验收。

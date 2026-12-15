@@ -6,17 +6,17 @@
  *   - liabilities are stored as negative cents and displayed as positive debt amounts.
  */
 
-export const GROUP_COLORS_LIGHT = [
+const GROUP_COLORS_LIGHT = [
   '#2E7D67', '#5478AE', '#B8893A', '#BE6652',
   '#8470B3', '#3E8E9E', '#AE6485', '#788A4A',
 ];
 
-export const GROUP_COLORS_DARK = [
+const GROUP_COLORS_DARK = [
   '#6CC9B0', '#8FACE6', '#EBC06A', '#E8907E',
   '#B7A0E2', '#74CBDA', '#E09FB9', '#B2BE80',
 ];
 
-export const FLOW_KINDS = {
+const FLOW_KINDS = {
   EXPENSE: '支出',
   INCOME: '收入',
   BUY: '申购',
@@ -29,7 +29,7 @@ export const FLOW_KINDS = {
   EXTERNAL_OUT: '外部转出',
 };
 
-export function normalizeSnapshot(raw) {
+function normalizeSnapshot(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
     groups: Array.isArray(src.groups) ? src.groups : [],
@@ -44,7 +44,7 @@ export function normalizeSnapshot(raw) {
 }
 
 /** Change in account balance caused by a flow. */
-export function flowDelta(flow, accountId) {
+function flowDelta(flow, accountId) {
   let d = 0;
   if (flow.toAccountId === accountId) d += (flow.amount || 0) - (flow.fee || 0);
   if (flow.fromAccountId === accountId) d -= (flow.amount || 0);
@@ -52,7 +52,7 @@ export function flowDelta(flow, accountId) {
 }
 
 /** Change in net invested capital caused by a flow. */
-export function flowContribution(flow, accountId) {
+function flowContribution(flow, accountId) {
   let c = 0;
   if (flow.toAccountId === accountId) {
     c += (flow.amount || 0) - (flow.fee || 0);
@@ -105,7 +105,7 @@ export function netInvestedAt(data, account, at = Number.MAX_SAFE_INTEGER) {
   return sum;
 }
 
-export function displayAmount(stored, isLiability) {
+function displayAmount(stored, isLiability) {
   if (stored == null) return null;
   return isLiability ? -stored : stored;
 }

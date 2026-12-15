@@ -48,8 +48,6 @@ class LedgerData(
     /** Liabilities read as positive debt in the UI. */
     fun toDisplay(accountId: String, stored: Long): Long = if (isLiability(accountId)) -stored else stored
 
-    fun toStored(accountId: String, display: Long): Long = if (isLiability(accountId)) -display else display
-
     fun netInvested(account: Account, t: Long = Long.MAX_VALUE): Long? =
         Ledger.netInvestedAt(account, t, valuationsOf(account.id), flowsOf(account.id))
 
@@ -115,18 +113,6 @@ class LedgerData(
     fun netWorthChange(from: Long, to: Long): Long? =
         accountMovements(from, to).takeIf { it.isNotEmpty() }?.sumOf { it.change }
 
-    /** The net worth at [t] from the balances then, over the accounts counted today; null when none had one yet. */
-    fun netWorthAt(t: Long): Long? {
-        val balances = countedAccounts().mapNotNull { balanceAt(it.id, t) }
-        return if (balances.isEmpty()) null else balances.sum()
-    }
-
-    /** Whether a counted account has a valuation other than its opening one, or a flow, in (from, to]. */
-    fun hasRecordsIn(from: Long, to: Long): Boolean = countedAccounts().any { a ->
-        valuationsOf(a.id).any { it.at > from && it.at <= to && it.at != a.baselineAt } ||
-            flowsOf(a.id).any { it.at > from && it.at <= to }
-    }
-
     fun snapshotTotals(snapshotId: String): Ledger.Totals =
         Ledger.snapshotTotals(itemsOf(snapshotId), { valuationById[it] }, ::isLiability)
 
@@ -143,9 +129,6 @@ class LedgerData(
         snapshots = snapshots.filter { it.id != snapshotId },
         snapshotItems = snapshotItems.filter { it.snapshotId != snapshotId },
     )
-
-    /** Points where the balance (and, for investments, net invested) can change. */
-    fun accountSeries(account: Account): List<SeriesPoint> = accountHistory(account).series
 
     /** Replay the two sorted streams once for both the chart and its reconciliation rows. */
     fun accountHistory(account: Account): AccountHistory {

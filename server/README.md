@@ -58,8 +58,8 @@ assetboard-server version
 | `ASSETBOARD_ADDR` | `:8090` | 监听地址 |
 | `ASSETBOARD_DATA_DIR` | `./data` | 数据目录 |
 | `ASSETBOARD_DB` | `<data-dir>/assetboard.db` | 数据库路径 |
-| `ASSETBOARD_ACCESS_TTL` | `15m` | 访问令牌有效期 |
-| `ASSETBOARD_REFRESH_TTL` | `720h` | 刷新令牌有效期（每次轮换重新计时） |
+| `ASSETBOARD_ACCESS_TTL` | `1h` | 访问令牌有效期（`expiresIn: 3600`） |
+| `ASSETBOARD_REFRESH_TTL` | `87600h` | 刷新令牌有效期（默认 10 年，每次轮换重新计时） |
 | `ASSETBOARD_MAX_BLOB_BYTES` | `33554432` | 单份快照上限（32 MiB） |
 | `ASSETBOARD_HISTORY` | `10` | 每个用户保留的版本数（含当前） |
 | `ASSETBOARD_TRUST_PROXY` | `false` | 信任 `X-Forwarded-For`；只有放在 Caddy 后面时才开 |
@@ -78,10 +78,12 @@ assetboard-server version
 |---|---|---|---|
 | `GET` | `/healthz` | 否 | `{"status":"ok","version":"0.1.0"}` |
 | `POST` | `/v1/auth/login` | 否 | `{username,password}` → 令牌与用户 |
-| `POST` | `/v1/auth/refresh` | 否 | `{refreshToken}` → 新的一对令牌 |
+| `POST` | `/v1/auth/refresh` | 否 | `{refreshToken}` → 新的一对令牌（支持 `Idempotency-Key` 防止重试误触发家族撤销） |
 | `POST` | `/v1/auth/logout` | 否 | `{refreshToken}`，撤销整个令牌家族，204 |
 | `POST` | `/v1/auth/password` | 是 | `{oldPassword,newPassword}`，修改密码，返回新的令牌与用户 |
 | `GET` | `/v1/me` | 是 | 当前用户 |
+| `GET` | `/v1/me/ai` | 是 | 获取该账号同步的 AI 配置（`baseUrl`、`model`、`apiKey`、`updatedAt`） |
+| `PUT` | `/v1/me/ai` | 是 | 更新该账号同步的 AI 配置（按 `updatedAt` 覆盖较旧值） |
 | `GET` | `/v1/sync/meta` | 是 | 版本、哈希、格式版本、大小；没有快照时 `revision: 0` |
 | `GET` | `/v1/sync` | 是 | 最新快照原文；没有时 404 |
 | `PUT` | `/v1/sync` | 是 | 上传新快照，见下 |
@@ -94,7 +96,7 @@ assetboard-server version
 {
   "accessToken": "…",
   "refreshToken": "…",
-  "expiresIn": 900,
+  "expiresIn": 3600,
   "user": {"id":"…","username":"alice"}
 }
 ```
@@ -134,14 +136,14 @@ X-Updated-At: 1793075494
 
 - 密码：Argon2id（32 MiB / 3 轮 / 并行度 1），参数写在 PHC 字符串里，以后可以调高而不影响旧密码。
 - 令牌：32 字节随机数，数据库只存 SHA-256；不是 JWT，删除一行即可撤销。
-  - 访问令牌 15 分钟。
-  - 刷新令牌 30 天，每次使用都轮换；**旧刷新令牌再次出现会撤销整个家族**（视为泄露）。
+  - 访问令牌默认 1 小时（`ASSETBOARD_ACCESS_TTL` 可调）。
+  - 刷新令牌默认 10 年（`ASSETBOARD_REFRESH_TTL` 可调），每次使用都轮换；**旧刷新令牌再次出现会撤销整个家族**（视为泄露），客户端重试可携带 `Idempotency-Key` 避免网络抖动误撤销。
   - 改密码、禁用账号会撤销该用户全部会话。App 内改密码需要旧密码；成功后这次请求会拿到一对新令牌，当前设备保持登录，其他设备需要重新登录。旧密码错误按用户限流（默认 5 次 / 5 分钟）。
 - 登录限流：每个 IP 与用户名组合 10 次 / 5 分钟，每 IP 总计 20 次 / 5 分钟（进程内固定窗口）。某个来源输错不会锁住其他来源；成功登录会清除该来源与账号组合的计数。达到限制时返回 `Retry-After`。
 - 用户名 3–32 位（字母、数字、`.` `_` `-`，不区分大小写）；密码 8–256 字节。
 - 服务只应在 TLS 后面运行；默认只监听本机回环地址，由 Caddy 反代。
 - 日志只记录方法、路径、状态码、耗时、IP，不记录请求体、密码或令牌。
-- 数据在磁盘上是明文。请限制 VPS 的 SSH 访问、保护 `/opt/assetboard/data` 和备份目录。
+- 数据（含账本快照与 `user_ai_configs` 中的账号同步 AI API Key）在磁盘上是明文，按账号严格隔离。请限制 VPS 的 SSH 访问、保护 `/opt/assetboard/data` 和备份目录。
 
 网页服务默认不信任客户端提供的 IP。只有网页服务仅监听本机、且前置代理始终用真实来源地址**覆盖** `X-Gain-Client-IP` 时，才设置 `TRUST_PROXY=1`；例如 Caddy 在网页的 `reverse_proxy` 中配置 `header_up X-Gain-Client-IP {remote_host}`。同步服务也需启用 `-trust-proxy`。否则用户可伪造来源地址绕过按 IP 的限制。
 

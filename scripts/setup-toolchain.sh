@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs everything needed to build asset-board into the user's home directory (no sudo):
-# JDK 21, Android SDK (platform 36, build-tools, platform-tools) and Gradle, then generates the
+# JDK 21, Android SDK (platforms 36 & 37.0, build-tools, platform-tools) and Gradle, then generates the
 # Gradle wrapper. Running this accepts the Android SDK licenses.
 set -euo pipefail
 
@@ -53,6 +53,7 @@ echo ">> Android SDK licenses and packages"
 (yes || true) | sdkmanager "${SDK_PROXY[@]}" --licenses >/dev/null || true
 (yes || true) | sdkmanager "${SDK_PROXY[@]}" "platform-tools" "platforms;android-36" "platforms;android-37.0" "build-tools;36.1.0"
 test -d "$SDK/platforms/android-36" || { echo "platform android-36 missing after install" >&2; exit 1; }
+test -d "$SDK/platforms/android-37.0" || { echo "platform android-37.0 missing after install" >&2; exit 1; }
 
 if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
   echo ">> Gradle $GRADLE_VERSION"

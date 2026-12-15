@@ -119,11 +119,6 @@ class SettingsViewModel(container: AppContainer) : RestoreViewModel(container) {
         message.value = "已备份至 ${FixedBackupStorage.displayLocation(container.settings)}/$name"
     }
 
-    fun updateHolidays() = action {
-        val updated = container.holidays.updateOnline()
-        message.value = if (updated) "节假日数据已检查" else "没能更新节假日数据，请检查网络后再试"
-    }
-
     fun reset(scope: ResetScope) = action {
         val saved = when (scope) {
             ResetScope.LEDGER_HISTORY -> container.backup.resetLedgerHistory()

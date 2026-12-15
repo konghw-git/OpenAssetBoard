@@ -7,8 +7,8 @@
 
 ## 文件
 
-- 一个 JSON 文件 `asset-board-backup.json`，写到你通过系统文件选择器指定的文件夹。
-- **每次备份覆盖同一个文件**，目录里不会越积越多。每天自动备份一次（WorkManager），与手动备份写同一份。
+- 一个 JSON 文件 `asset-board-backup.json`，默认零配置写入固定目录 `Documents/日盈`（系统不可写时回退至 `Download/日盈`，亦可在设置里改为自选 SAF 目录）。
+- **每次备份覆盖同一个文件**，目录里不会越积越多。数据写入后触发 3 秒防抖实时自动备份，切后台时自动落盘，另配每天一次 WorkManager 兜底备份，均与手动备份写同一份文件。
 - 恢复前会把当前数据另存为恢复前副本（新的覆盖旧的，只留最近一次），可以回到最近一次恢复之前的状态。
 
 ## 格式
@@ -61,7 +61,7 @@
 
 登录自建账号后，**同一个 `BackupFile` 也是同步载荷**：客户端整份上传，服务器按 revision 保存（默认保留最近 10 个，可用 `ASSETBOARD_HISTORY` 调大）；两边都改过时客户端下载远端快照、与本地做记录级 LWW 合并，再把结果上传。服务器不解析账本，只校验顶层的 `formatVersion` / `schemaVersion` 并原样保存。协议与部署见 [`server/README.md`](../server/README.md)，合并语义见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
 
-同步的写回也在同一道 `WriteGate` 内：先落下编辑器文字，再导出、拉取、合并，校验失败或事务失败时本地库不动；合并前另存一份 `asset-presync` 副本。客户端在下载前比对云端快照的 `formatVersion` / `schemaVersion`，比本机新时提示升级且绝不覆盖。
+同步的写回也在同一道 `WriteGate` 内：先落下编辑器文字，再导出、拉取、合并，校验失败或事务失败时本地库不动；合并前另存一份 `asset-board-presync.json`（多档案隔离为 `asset-board-<profileId>-presync.json`）副本。客户端在下载前比对云端快照的 `formatVersion` / `schemaVersion`，比本机新时提示升级且绝不覆盖。
 
 ## 原子替换
 

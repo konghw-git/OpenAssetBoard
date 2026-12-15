@@ -71,8 +71,6 @@ object TodoViews {
     fun count(view: TodoView, todos: List<Todo>, today: LocalDate): Int =
         if (view == TodoView.LOGBOOK) 0 else todos.count { isOpen(it) && matches(view, it, today) }
 
-    fun countInList(listId: String, todos: List<Todo>): Int = todos.count { isOpen(it) && it.listId == listId }
-
     /** Open rows plus today's finished rows, both filtered by [predicate]. */
     private fun rows(todos: List<Todo>, today: LocalDate, zone: ZoneId, predicate: (Todo) -> Boolean): List<ViewRow> =
         todos.filter { (isOpen(it) || doneOn(it, today, zone)) && predicate(it) }

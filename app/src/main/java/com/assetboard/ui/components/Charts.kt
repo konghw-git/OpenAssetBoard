@@ -9,7 +9,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -45,42 +44,6 @@ import com.assetboard.domain.Money
 import com.assetboard.ui.theme.AppTheme
 import kotlin.math.abs
 import kotlin.math.max
-
-data class DonutSlice(val value: Float, val color: Color)
-
-@Composable
-fun DonutChart(
-    slices: List<DonutSlice>,
-    modifier: Modifier = Modifier,
-    thickness: Dp = 18.dp,
-    highlighted: Int? = null,
-    track: Color = MaterialTheme.colorScheme.surfaceVariant,
-    center: @Composable BoxScope.() -> Unit = {},
-) {
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(800, easing = FastOutSlowInEasing)) }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = thickness.toPx()
-            val inset = stroke / 2 + 4.dp.toPx()
-            val arcSize = Size(size.minDimension - inset * 2, size.minDimension - inset * 2)
-            val topLeft = Offset((size.width - arcSize.width) / 2, (size.height - arcSize.height) / 2)
-            drawArc(track, 0f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
-            val total = slices.sumOf { it.value.toDouble() }.toFloat()
-            if (total <= 0f) return@Canvas
-            val gap = if (slices.size > 1) 2.2f else 0f
-            var start = -90f
-            slices.forEachIndexed { i, s ->
-                val sweep = 360f * s.value / total
-                val w = if (highlighted == i) stroke * 1.35f else stroke
-                val drawn = (sweep - gap).coerceAtLeast(0.6f) * progress.value
-                drawArc(s.color, start + gap / 2, drawn, false, topLeft, arcSize, style = Stroke(w, cap = StrokeCap.Butt))
-                start += sweep * progress.value
-            }
-        }
-        center()
-    }
-}
 
 data class ChartPoint(val x: Long, val y: Long)
 

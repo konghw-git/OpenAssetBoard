@@ -69,7 +69,6 @@ internal object WColors {
     val warn = ColorProvider(day = Color(0xFFB0782A), night = Color(0xFFEBC06A))
     val flame = ColorProvider(day = Color(0xFFE8572A), night = Color(0xFFFFB27A))
     val white = ColorProvider(Color.White)
-    val whiteMuted = ColorProvider(Color(0xD9FFFFFF))
     /** The warm glass of the net worth card. */
     val auroraInk = ColorProvider(day = Color(0xFF2E1A14), night = Color(0xFFFFF4EC))
     val auroraMuted = ColorProvider(day = Color(0xFF7D5A4C), night = Color(0xFFE6C3B1))

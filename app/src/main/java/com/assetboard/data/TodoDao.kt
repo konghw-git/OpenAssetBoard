@@ -92,7 +92,6 @@ interface TodoDao {
     @Update suspend fun updateSection(section: TodoSection)
     @Update suspend fun updateSections(sections: List<TodoSection>)
     @Update suspend fun updateTodo(todo: Todo)
-    @Update suspend fun updateTodos(todos: List<Todo>)
     @Update suspend fun updateChecklistItem(item: ChecklistItem)
     @Update suspend fun updateChecklistItems(items: List<ChecklistItem>)
     @Query("DELETE FROM checklist_items WHERE id = :id") suspend fun deleteChecklistItem(id: String)
@@ -123,7 +122,6 @@ interface DiaryDao {
     @Query("SELECT * FROM diary_entries WHERE id = :id") suspend fun entry(id: String): DiaryEntry?
     @Query("SELECT * FROM diary_entries WHERE deleted_at IS NULL AND date >= :from AND date <= :to ORDER BY date")
     fun observeLiveBetween(from: String, to: String): Flow<List<DiaryEntry>>
-    @Query("SELECT * FROM diary_entries WHERE id = :id") fun observeEntry(id: String): Flow<DiaryEntry?>
     @Query("SELECT date FROM diary_entries WHERE deleted_at IS NULL AND body != '' AND date >= :from AND date <= :to")
     fun observeDatesWithText(from: String, to: String): Flow<List<String>>
     @Query("SELECT * FROM diary_entries WHERE deleted_at IS NULL AND body != '' AND substr(date, 6) = :monthDay AND date != :exclude ORDER BY date DESC")

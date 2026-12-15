@@ -31,7 +31,7 @@ body:
     attributes:
       label: App version
       description: Shown in Settings, under the app name.
-      placeholder: 0.4.0
+      placeholder: 1.5.7
     validations:
       required: true
 

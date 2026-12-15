@@ -4,7 +4,7 @@
 
 ## How I checked it
 
-- [ ] `./gradlew testDebugUnitTest` passes
+- [ ] `scripts/dev-test.sh --all` passes (or `./gradlew testDebugUnitTest`, `web` & `server` tests)
 - [ ] Tried the change on a device or emulator (if it touches the UI)
 - [ ] Updated `app/schemas/` and migration tests (if the data model changed)
 - [ ] Updated `CHANGELOG.md` (if user-visible)

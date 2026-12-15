@@ -48,7 +48,6 @@
     linear-gradient(135deg, #fff8f3 0%, #ffeee4 52%, #fff3ec 100%);
   --aurora-ink: #2a1611;
   --aurora-muted: #6e4d40;
-  --aurora-accent: #d94d23;
   --aurora-pane: rgba(255, 255, 255, 0.62);
   --aurora-pane-hover: rgba(255, 255, 255, 0.80);
   --aurora-pane-rim: rgba(255, 255, 255, 0.90);
@@ -71,7 +70,6 @@
   --shadow-overlay: 0 4px 16px rgba(20, 32, 28, 0.10), 0 28px 72px rgba(20, 32, 28, 0.22);
 
   /* Radii & Motion */
-  --r-sm: 10px;
   --r-md: 16px;
   --r-card: 22px;
   --r-hero: 28px;
@@ -110,7 +108,6 @@
     linear-gradient(135deg, #2d1a14 0%, #241316 52%, #2c1c13 100%);
   --aurora-ink: #fff5ee;
   --aurora-muted: #e5c3b2;
-  --aurora-accent: #ffb27a;
   --aurora-pane: rgba(255, 255, 255, 0.08);
   --aurora-pane-hover: rgba(255, 255, 255, 0.13);
   --aurora-pane-rim: rgba(255, 224, 203, 0.22);
@@ -1036,11 +1033,6 @@ summary:focus-visible {
   border-radius: var(--r-pill);
   background: var(--track);
   overflow: hidden;
-}
-
-.alloc-fill {
-  height: 100%;
-  border-radius: var(--r-pill);
 }
 
 /* --- Inset-Grouped Accounts Panel --- */

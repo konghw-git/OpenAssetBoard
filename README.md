@@ -13,7 +13,7 @@
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 [![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#安装)
-[![Web](https://img.shields.io/badge/Web-浏览器-1E5B4F?style=flat-square)](#网页端)
+[![Web](https://img.shields.io/badge/Web-浏览器-1E5B4F?style=flat-square)](#网页端只读资产看板)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#技术栈)
 
 [打开日盈网页版](https://gain.magnusk.top/) · [下载 Android 版](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
@@ -97,10 +97,10 @@
 
 ### AI 助手（Android）
 
-- 底栏中央的 **AI** 入口复用现有 API Key、接口地址和模型设置。支持连续提问、流式回答、停止生成、失败重试和本机对话历史。
-- 按问题查阅所选的资产、待办、日记与笔记，分析资产结构、建议待办优先级、搜索笔记；来源卡片可直接打开原记录。资料范围可调整，改变范围会新开对话。
-- 日记生成和修改先展示完整预览，确认后再保存；保存前检查原文版本，已有正文保留在日记草稿中。AI 不直接修改资产或待办，也不提供实时行情。
-- 提问与查阅到的资料发送到你配置的模型服务。对话按本机档案隔离，不随账号同步或进入备份，保留最近 20 个会话、每个最近 60 条消息；可以在对话历史中删除。
+- 底栏中央的 **AI** 入口复用现有 API Key、接口地址和模型设置。支持连续提问、原生并行 Function Calling、推理/思考模型思考流（`reasoning_content` 可折叠展示）、流式回答、停止生成、失败重试和本机对话历史。
+- 按所选资料范围按需注册 14 个本地工具，查阅资产、账单、待办、日记、打卡/健康/周复盘与笔记；来源卡片可直接打开原记录。扩大资料范围可直接应用于当前对话，缩小范围时自动新开对话以保护隐私。
+- 所有写入均遵循**写前确认**：日记生成/修改先展示行级 Diff 与全文预览（支持确认前微调），确认时核对原文版本并将修改前正文留存到草稿；记账、新建/完成待办、新建/追加笔记先生成待确认提案卡片，用户点击「确认执行」后才经写入闸门落库。不提供实时行情。
+- 提问与查阅到的资料发送到你配置的模型服务。对话按本机档案隔离，不随账号同步或进入备份，保留最近 20 个会话、每个最近 60 条消息；支持搜索、重命名与删除。
 
 [实现与开源参考](docs/ai-assistant.md)
 
@@ -274,7 +274,7 @@ app/src/main/java/com/assetboard/
 
 欢迎 issue 和 PR，也欢迎在 [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) 里聊聊你是怎么用它的。提交前请看 [CONTRIBUTING.md](CONTRIBUTING.md)：
 
-- `./gradlew testDebugUnitTest` 全部通过。
+- `scripts/dev-test.sh --all` 全部通过（Android 全测、截图比对、`lintRelease`、Web 语法与单测、Go 同步服务测试）。
 - 计算规则相关的改动请在 `domain/` 的纯函数里加测试，不要在界面层做计算。
 - 涉及数据模型或备份格式的改动需要同时更新 `app/schemas/` 与迁移测试。
 - 界面文案目前是中文硬编码，暂不打算做多语言界面；README 的中英两版是例外。

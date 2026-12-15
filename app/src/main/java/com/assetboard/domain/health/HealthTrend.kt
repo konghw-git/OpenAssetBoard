@@ -3,7 +3,6 @@ package com.assetboard.domain.health
 import com.assetboard.data.BodyMeasurement
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
-import kotlin.math.abs
 
 /**
  * Measurements over a period, measured between two real weigh-ins like
@@ -126,6 +125,4 @@ object HealthTrend {
         daysAgo <= 7 -> "上次称重 · $daysAgo 天前"
         else -> "已经 $daysAgo 天没记录了"
     }
-
-    fun daysBetweenDates(from: String, to: String): Long = abs(ChronoUnit.DAYS.between(LocalDate.parse(from), LocalDate.parse(to)))
 }

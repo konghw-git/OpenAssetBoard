@@ -101,8 +101,6 @@ data class ExtraColors(
     val heroStart: Color,
     val heroMid: Color,
     val heroEnd: Color,
-    /** The cool light that enters the hero card from one corner. */
-    val heroGlow: Color,
     val onHero: Color,
     val onHeroMuted: Color,
     val onHeroAccent: Color,
@@ -127,20 +125,17 @@ private val DarkPalette = listOf(
 )
 
 /**
- * The warm glass of the net worth card: a translucent [wash] over the page, [fields] of amber,
- * coral, persimmon and rose drifting under it, ink dark enough to read on all of them, and a
- * [flame] gradient for the figure's currency sign and the card's one button.
+ * The warm glass of the net worth card: a translucent [wash] over the page, ink dark enough to
+ * read on it, and a [flame] gradient for the figure's currency sign and the card's one button.
  */
 @Immutable
 data class Aurora(
     val wash: List<Color>,
-    val fields: List<Color>,
     val fieldAlpha: Float,
     val ink: Color,
     val inkMuted: Color,
     val accent: Color,
     val flame: List<Color>,
-    val onFlame: Color,
     /** The big figure's ink, deepening toward the warm end. */
     val figure: List<Color>,
     /** The small panes on the card and their lit edge. */
@@ -152,13 +147,11 @@ data class Aurora(
 
 private val LightAurora = Aurora(
     wash = listOf(Color(0xD9FFF8F3), Color(0xCCFFEEE5), Color(0xD4FFF2EB)),
-    fields = listOf(Color(0xFFFF9A3C), Color(0xFFFF5E4D), Color(0xFFFFC15A), Color(0xFFF2557A)),
     fieldAlpha = 0.36f,
     ink = Color(0xFF2A1611),
     inkMuted = Color(0xFF6E4D40),
     accent = Color(0xFFE05226),
     flame = listOf(Color(0xFFFF8A3D), Color(0xFFF2453D)),
-    onFlame = Color.White,
     figure = listOf(Color(0xFF2A1611), Color(0xFF8A2E14)),
     pane = Color(0x8FFFFFFF),
     paneRim = Color(0xEBFFFFFF),
@@ -168,13 +161,11 @@ private val LightAurora = Aurora(
 
 private val DarkAurora = Aurora(
     wash = listOf(Color(0xB82C1913), Color(0xB0241215), Color(0xBA2D1C12)),
-    fields = listOf(Color(0xFFFF8A3D), Color(0xFFE5483E), Color(0xFFFFB347), Color(0xFFD94A78)),
     fieldAlpha = 0.30f,
     ink = Color(0xFFFFF5EE),
     inkMuted = Color(0xFFE6C4B3),
     accent = Color(0xFFFFB27A),
     flame = listOf(Color(0xFFFF9A4D), Color(0xFFF0503F)),
-    onFlame = Color.White,
     figure = listOf(Color(0xFFFFF6EF), Color(0xFFFFC7A0)),
     pane = Color(0x1EFFFFFF),
     paneRim = Color(0x47FFE4D2),
@@ -183,55 +174,23 @@ private val DarkAurora = Aurora(
 )
 
 /**
- * The brass of the gilded decks. The frame is brushed metal, the face is deep enamel so the gold
- * reads warm against it, and the light is the warm cream the app already uses for the hero card.
+ * Brass accents retained as a subtle keepsake on the glass decks.
  */
 @Immutable
 data class Gilded(
     /** The frame, lit from one corner to the other. */
     val rim: List<Color>,
-    /** The dark cut line outside the frame and under its ornaments. */
-    val rimDark: Color,
-    /** The enamel inside the frame, top to bottom. */
-    val face: List<Color>,
-    /** The name plate and other lit brass. */
-    val plate: List<Color>,
-    /** Lettering on enamel. */
-    val ink: Color,
-    /** Lettering cut into brass. */
-    val onPlate: Color,
-    /** Quiet lettering on enamel. */
-    val muted: Color,
-    /** The gem holding a count. */
-    val gem: List<Color>,
-    /** Light shed behind the front card and along the table's edge. */
-    val glow: Color,
-    /** The dark table the deck lies on. */
-    val table: List<Color>,
-    val tableGlow: Color,
     /** Highlights in the dust and the foil sweep. */
     val spark: Color,
 )
 
 private val LightGilded = Gilded(
     rim = listOf(Color(0xFF4A3312), Color(0xFFB08A3F), Color(0xFFF8E6AD), Color(0xFFC79A45), Color(0xFF6B4B1B), Color(0xFFE8CA82)),
-    rimDark = Color(0xFF2A1B07),
-    face = listOf(Color(0xFF1C3E33), Color(0xFF0E241C), Color(0xFF071610)),
-    plate = listOf(Color(0xFFFBF0C4), Color(0xFFD8A94F), Color(0xFFA3721F)),
-    ink = Color(0xFFF4DFA4),
-    onPlate = Color(0xFF2A1B07),
-    muted = Color(0xFFD2BE93),
-    gem = listOf(Color(0xFFF9E9B5), Color(0xFFCFA24B), Color(0xFF8A6424)),
-    glow = Color(0xFFF0C868),
-    table = listOf(Color(0xFF13271F), Color(0xFF0B1812), Color(0xFF050D09)),
-    tableGlow = Color(0xFF2F6B54),
     spark = Color(0xFFFFE7A8),
 )
 
 private val DarkGilded = LightGilded.copy(
     rim = listOf(Color(0xFF5A3F16), Color(0xFFC79A45), Color(0xFFFFF0BE), Color(0xFFD8AC55), Color(0xFF7A5720), Color(0xFFF0D28C)),
-    face = listOf(Color(0xFF143128), Color(0xFF0A1E17), Color(0xFF040E0A)),
-    table = listOf(Color(0xFF0F2019), Color(0xFF07120D), Color(0xFF030907)),
 )
 
 private fun extraColors(dark: Boolean, upIsRed: Boolean): ExtraColors {
@@ -243,7 +202,6 @@ private fun extraColors(dark: Boolean, upIsRed: Boolean): ExtraColors {
         heroStart = if (dark) Color(0xFF17352D) else Color(0xFF10372E),
         heroMid = if (dark) Color(0xFF123027) else Color(0xFF1B5547),
         heroEnd = if (dark) Color(0xFF0C1F1A) else Color(0xFF2A7560),
-        heroGlow = if (dark) Color(0xFF3E8F7A) else Color(0xFF5FC2A4),
         onHero = Color(0xFFF5FAF6),
         onHeroMuted = Color(0xFFCFE2D8),
         onHeroAccent = Color(0xFFEBD197),

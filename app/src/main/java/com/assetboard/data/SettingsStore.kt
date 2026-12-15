@@ -198,14 +198,6 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         return raw ?: DEFAULT_AI_MODEL
     }
 
-    fun setAiModel(value: String) {
-        if (_aiModel.value == value) return
-        prefs.edit { putString(aiModelSlot, value) }
-        _aiModel.value = value
-        bumpAiUpdatedAt()
-        onAiConfigChanged?.invoke()
-    }
-
     /** Saves all three AI fields in one atomic update and triggers one account sync. */
     fun setAiConfig(apiKey: String, baseUrl: String, model: String) {
         val cleanKey = apiKey.trim()

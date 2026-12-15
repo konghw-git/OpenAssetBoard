@@ -573,11 +573,6 @@ class BackupManager(
         preview(parse(read(uri)))
     }
 
-    /** The same preview for a snapshot that just came down from the server. */
-    suspend fun inspectJson(text: String): BackupPreview = withContext(Dispatchers.IO) {
-        preview(parse(text))
-    }
-
     private suspend fun preview(file: BackupFile): BackupPreview {
         return BackupPreview(
             formatVersion = file.formatVersion,

@@ -25,8 +25,6 @@ object Dates {
 
     fun dateToPicker(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-    fun atToPicker(at: Long): Long = dateToPicker(localDate(at))
-
     /** Today means "right now"; any other day means the end of that day. */
     fun pickedAt(date: LocalDate, now: Long = AppClock.millis()): Long =
         if (date == localDate(now)) now else endOfDay(date)

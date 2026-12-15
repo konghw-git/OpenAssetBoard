@@ -130,7 +130,6 @@ interface LedgerDao {
     @Update suspend fun updateValuation(valuation: Valuation)
     @Update suspend fun updateFlow(flow: MoneyFlow)
     @Update suspend fun updateSnapshot(snapshot: Snapshot)
-    @Update suspend fun updateSnapshotItem(item: SnapshotItem)
 
     @Delete suspend fun deleteGroup(group: AccountGroup)
     @Delete suspend fun deleteAccount(account: Account)

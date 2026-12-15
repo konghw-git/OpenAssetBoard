@@ -1,12 +1,8 @@
-* text=auto
+# Normalize all text files to LF across WSL/Linux and Windows.
+* text=auto eol=lf
 
-# Gradle wrapper scripts need platform-specific line endings
-/gradlew text eol=lf
+# Windows batch scripts require CRLF.
 *.bat text eol=crlf
-*.sh text eol=lf
 
-# The Bash release script reads version metadata and notes from these files.
-/app/build.gradle.kts text eol=lf
-/CHANGELOG.md text eol=lf
-
+# Binary archives.
 *.jar binary

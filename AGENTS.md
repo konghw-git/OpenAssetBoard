@@ -1,42 +1,75 @@
-# AGENTS.md
+# OpenAssetBoard（日盈 · Gain）工程规范与渐进式文档入口（多 Agent 共用）
 
-日盈（Gain / `OpenAssetBoard`）：本地优先的个人生活与资产看板，包含三个部分：
+本地优先的个人生活与资产看板一体化仓库，包含三个协同交付部分，Claude Code / Codex / Antigravity 共用本文件：
 
-- `app/` — Android 客户端（Kotlin + Jetpack Compose，资产 / 待办 / AI / 日记 / 笔记五大模块，数据本地 SQLite，同步可选）
-- `web/` — 只读「日盈资产看板」（Node.js 24+ 代理 + 原生前端，仅登录查看资产，**无写入接口**，线上入口 `https://gain.magnusk.top/`）
-- `server/` — 可选自建 Go 同步服务（账号认证 + 哑快照存储）
+- `app/` — Android 客户端（Kotlin + Jetpack Compose，资产 / 待办 / AI / 日记 / 笔记五大模块，本地 SQLite，同步可选）
+- `web/` — 只读「日盈资产看板」（Node.js 24+ 代理 + 原生前端，严格无写入接口，线上 `https://gain.magnusk.top/`）
+- `server/` — 可选自建 Go 同步服务（账号认证 + 哑快照存储 + 同步 AI 配置）
 
-## 按需查阅（渐进式披露）
+> **核心工程目标**：把一次盘点做到 60 秒以内，把资产、待办、AI 辅助、日记与笔记做到**本地优先、数据零损、口径诚实、交互克制**。一切架构取舍、性能优化、视觉打磨与测试门禁均以此为准——不因贪省事留技术债，也不堆砌偏离核心体验的冗余代码。
 
-不要通读全部文档，按任务主题下钻对应文件：
+---
 
-| 涉及主题 | 先读文档 |
-|---|---|
-| 测试、截图验收与发布门禁 | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| Android 与 Web 视觉规范、材质、动效与无障碍 | [DESIGN.md](DESIGN.md) |
+## 1. 六条不可违背的工程底线
+
+1. **数据安全与写入闸门**：所有业务写入必须经 `data/` 仓储方法与 `WriteGate.write`（严禁界面层或 Worker 直调 DAO）；恢复、导入、同步落库前全量校验，失败整体回滚。任何数据模型或备份结构变更，必须同步推进 `AppDatabase.SCHEMA_VERSION`、`Migrations`、`MigrationTest`、`BackupManager.FORMAT_VERSION` 与 `BackupFixtureTest`（编译自动导出 `app/schemas/`）。
+2. **纯计算单源口径**：余额、净投入、累计盈亏、净值趋势、健康与热量换算一律写在 `domain/` 纯函数中并配纯 JVM 单测；严禁在 UI 层自行计算或引入第二套口径。
+3. **固定时间与截图基线纪律**：应用代码一律经 `domain/AppClock` 读取时间（门禁自动拦截直接调用 `System.currentTimeMillis()` / `LocalDate.now()` 等）。截图只比对、严禁擅自运行 `-Proborazzi.test.record=true` 重录基准；确认是有意视觉改动后，仅通过 `scripts/dev-test.sh --accept` 收纳并再次跑门禁确认。
+4. **测试护栏只增不弱 & 先复现再修复**：修 Bug 必须先写失败复现测试、确认改动前失败后再修复；严禁未经用户明确批准删除或放宽既有测试断言与 `lintRelease` 门禁。
+5. **Web 严格只读、零内联样式与线上部署保护**：`web/` 严禁暴露任何写入路由（如 `PUT /api/sync`），并强制 `style-src 'self'`（前端禁止内联 `style=""` 属性，由 `web/test/server.test.mjs` 守卫）。更新线上 `us-vps:/opt/assetboard-web/` 时只替换 `package.json`、`server.mjs` 与 `public/`，严禁删改预置 `node` 二进制。
+6. **隐私、凭据与仓库安全**：严禁提交真实备份文件、`.env`、签名密钥（`*.jks` / `keystore.properties`）或线上运维文档（`SERVER-OPS.md`）。**未经用户明确指令绝不 `git push` 或发布 Release**；对照旧实现用 `git show HEAD:<path>`，不用 `git stash` / `checkout` 动工作区；提交信息用英文简明祈使句。
+
+---
+
+## 2. 按改动粒度的分级验证（避免盲跑全量，但收尾必过唯一门禁）
+
+| 改动范围 | 建议验证命令 |
+| :--- | :--- |
+| 语法快速校验 | `scripts/dev-test.sh --compile` |
+| 单模块 / 单测迭代（纯 JVM 或 Robolectric） | `scripts/dev-test.sh <TestClass> ['<Class.method>']` |
+| 界面 / 排版 / 主题改动 | `scripts/dev-test.sh --shots '<ScreenshotTest>'`（只看 `app/build/outputs/roborazzi/*_actual.png` / `*_compare.png`） |
+| 中途批量回归（跳过慢截图类） | `scripts/dev-test.sh --fast` |
+| 仅改 Web 看板 / 仅改 Go 同步服务 | `(cd web && npm run check && npm test)` · `(cd server && go test ./...)` |
+| **唯一交付门禁（提交 / 发版前必跑）** | `scripts/dev-test.sh --all`（覆盖 Android 全测、全量截图比对、`AppClock` 守卫、`lintRelease`、`web` 语法与单测、`server` `go test`） |
+
+> 门禁带内容指纹缓存（`*.md` 与 `docs/` 改动不使缓存失效）；如需强制重跑加 `--rerun`。详细避雷清单与实机验收见 [docs/PITFALLS.md](docs/PITFALLS.md)。
+
+---
+
+## 3. 渐进式文档路由（按当前任务查阅，勿通读全文）
+
+| 任务类型 | 唯一入口 |
+| :--- | :--- |
+| 跨会话架构事实、三端代码地图、持久化与环境真相 | [docs/PROJECT_MEMORY.md](docs/PROJECT_MEMORY.md) |
+| 分级验证清单、Compose / 同步 / Web / 发版深坑避雷 | [docs/PITFALLS.md](docs/PITFALLS.md) |
+| 贡献边界、代码分层规范与正式发版 Runbook | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 编译期常量、默认服务地址与迁移映射 | [docs/constants.md](docs/constants.md) |
-| 资产余额、净投入、盈亏与趋势口径 | [docs/calculations.md](docs/calculations.md) |
-| 备份格式（v17 / Schema v15）与恢复流程 | [docs/backup-format.md](docs/backup-format.md) |
+| Android 与 Web 视觉规范、材质、动效与无障碍 | [DESIGN.md](DESIGN.md) |
+| 资产余额、净投入、累计盈亏与趋势口径 | [docs/calculations.md](docs/calculations.md) |
+| 备份格式（v17 / Schema v15）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
 | 多设备记录级 LWW 合并、墓碑与 canonical 哈希 | [docs/sync-merge-semantics.md](docs/sync-merge-semantics.md) |
-| 写入闸门与数据纪元 | [docs/write-gate.md](docs/write-gate.md) |
-| 中央 AI 助手实现与 Live 验收 | [docs/ai-assistant.md](docs/ai-assistant.md) |
-| 提醒投递与健康 / 饮食规则 | [docs/reminders.md](docs/reminders.md) · [docs/health.md](docs/health.md) |
-| 同步服务 API、安全模型与 VPS 部署 | [server/README.md](server/README.md) |
+| 中央 AI 助手（工具集、思考流、写前确认与 Live 验收） | [docs/ai-assistant.md](docs/ai-assistant.md) |
+| 提醒准时机制与健康 / 饮食计算规则 | [docs/reminders.md](docs/reminders.md) · [docs/health.md](docs/health.md) |
+| 只读 Web 资产看板架构、严格 CSP 与 VPS 部署 | [web/README.md](web/README.md) |
+| Go 同步服务 API、安全模型与 VPS 部署 | [server/README.md](server/README.md) |
 
-## 验证改动
+---
 
-- 统一用 `scripts/dev-test.sh`（自动加载 `~/.local/share/dev-dl/android-env.sh` 的 JDK 21 / Android SDK，不要用系统 Java 11）：先 `--compile`，再跑目标测试类，看界面用 `--shots`，收尾用 `--all`（覆盖 Android 全测、166 张截图比对、`lintRelease` 与 `web` 测试）。
-- Web 改动可单独先跑 `cd web && npm run check && npm test`；服务端改动在 `server/` 跑 `go test ./...`。
-- 修 bug 先写复现测试并确认改动前失败。需对照旧实现时，临时取 `git show HEAD:<path>` 对比后再恢复，不要用 `stash` 或 `checkout` 动工作区。
-- 截图只看 `app/build/outputs/roborazzi/*_actual.png`（无输出即与基准一致）。不要擅自重录基准（`-Proborazzi.test.record=true`）；确认有意改动后由 `scripts/dev-test.sh --accept` 收纳。
+## 4. 环境、目录速览与常用命令（WSL2 Ubuntu 24.04）
 
-## 容易踩的坑
+- **工具链**：统一通过 `scripts/dev-test.sh` 执行 Android 构建与测试（自动加载 `~/.local/share/dev-dl/android-env.sh` 的 JDK 21 / Android SDK，切勿用系统 Java 11）；Web 需要 Node.js 24+；服务端需要 Go 1.24+。
+- **目录速览**：
+  - `app/`：Android 客户端源码（`data/`、`domain/`、`reminder/`、`ui/`、`widget/`）、Room 导出 `schemas/` 与单元/UI/截图测试
+  - `web/`：只读 Web 资产看板（`server.mjs` + `public/` + `test/`）
+  - `server/`：可选自建 Go 同步服务（`cmd/` + `internal/{api,auth,store}`）
+  - `fixtures/sync/`：canonical JSON 与 LWW 合并长期回归向量
+  - `scripts/`：开发测试门禁、截图验收、备份比对、工具链与正式发版脚本
+  - `docs/`：项目共享记忆、避雷手册与各领域权威规范
 
-- **Web 只读与严格 CSP**：`web/server.mjs` 强制 `style-src 'self'` 且不暴露任何写入路由（`PUT /api/sync` 等）；前端不得写内联 `style=""` 属性，颜色与进度条一律用 CSS 类或 SVG 表达（由 `web/test/server.test.mjs` 守卫）。
-- **线上 Web 部署**：`us-vps:/opt/assetboard-web/node` 是预置 Node 二进制，更新时只替换 `package.json`、`server.mjs` 与 `public/`，切勿删改 `node`。
-- **Mira Git 网关下发布**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` / `relay.mirasim.ai`，在网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，普通 WSL 终端下走原生 Linux `gh` 凭据。
-- **跨 WSL 边界编辑**：如经 `\\wsl.localhost\…` 编辑过 `scripts/*.sh`，需补回 `chmod +x`。
-- **Compose 测试细节**：撤销条（snackbar）测试需 `mainClock.autoAdvance = false` 手动逐帧推进；可点击卡片会合并语义，量位置用 `useUnmergedTree = true`；`HorizontalPager` 页内焦点越界或文本框横向溢出都会带偏整页（见 `RowGestureTest`）。
-- **Compose 颜色常量**：`Color(...)` 保持 `0xAARRGGBB` 整型字面量，避免 R8 / ART 校验风险。
-- **时间读取**：应用代码一律经 `domain/AppClock` 读取时间，门禁会拦截直接调用 `System.currentTimeMillis()` / `LocalDate.now()`。
-- **数据模型变更**：同时升 `AppDatabase.SCHEMA_VERSION`、`Migrations`、迁移测试、`BackupManager.FORMAT_VERSION`，并用 `WRITE_BACKUP_FIXTURE=1` 生成新样本（见 `BackupFixtureTest`）；编译会自动导出 `app/schemas/`。
+```bash
+scripts/dev-test.sh --compile                      # 快速编译 Android 主工程与测试
+scripts/dev-test.sh --fast                         # 非截图全量单测
+scripts/dev-test.sh --all                          # 完整交付门禁（Android + 截图 + lint + Web + Go）
+(cd web && npm run check && npm test)              # 单独验证只读 Web 看板
+(cd server && go test ./...)                       # 单独验证 Go 同步服务
+```

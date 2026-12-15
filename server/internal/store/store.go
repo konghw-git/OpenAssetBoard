@@ -435,12 +435,6 @@ func (s *Store) RevokeFamilyByToken(ctx context.Context, hash []byte, now time.T
 	return err
 }
 
-func (s *Store) RevokeFamily(ctx context.Context, familyID string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, now.Unix(), familyID)
-	return err
-}
-
 // RevokeUserTokens ends every session a user has open, used when an admin disables the
 // account or resets its password.
 func (s *Store) RevokeUserTokens(ctx context.Context, userID string, now time.Time) error {

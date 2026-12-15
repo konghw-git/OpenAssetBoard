@@ -661,14 +661,3 @@ fun RescheduleDialog(
         )
     }
 }
-
-/** Small pill used for counts on entries. */
-@Composable
-fun CountText(n: Int, alert: Boolean = false) {
-    if (n <= 0) return
-    Text(
-        n.toString(),
-        style = MaterialTheme.typography.labelLarge,
-        color = if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}

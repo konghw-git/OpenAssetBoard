@@ -5,7 +5,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,9 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -48,8 +45,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.sin
 
 /**
  * The app's motion vocabulary. Everything that moves picks from here, so a card folding, a page
@@ -73,13 +68,6 @@ object Motion {
     fun <T> bouncy(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
     /** Fast, nearly critically damped spring for small controls and press release. */
     fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium)
-
-    /**
-     * Exponential deceleration projection from Apple's Designing Fluid Interfaces: predicts where
-     * a flick will rest so gestures snap toward intent rather than nearest static boundary.
-     */
-    fun project(velocityPxPerSec: Float, decelerationRate: Float = 0.996f): Float =
-        (velocityPxPerSec / 1000f) * decelerationRate / (1f - decelerationRate)
 }
 
 /** True when system animator duration scale is turned off (Reduced Motion accessibility setting). */
@@ -130,34 +118,6 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.97f
         label = "press",
     )
     hoverable(source).graphicsLayer { scaleX = scale; scaleY = scale }
-}
-
-/**
- * A single band of light that crosses the content from the left once, [delayMs] after it
- * appears: the gloss on a hero card as the page settles. Skipped under Reduced Motion.
- */
-fun Modifier.shine(delayMs: Int = 350, durationMs: Int = 1200, alpha: Float = 0.16f): Modifier = composed {
-    if (rememberReducedMotion()) return@composed this
-    val t = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        delay(delayMs.toLong())
-        t.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
-    }
-    drawWithContent {
-        drawContent()
-        val p = t.value
-        if (p <= 0f || p >= 1f) return@drawWithContent
-        val band = size.width * 0.38f
-        val x = -band + (size.width + band * 2) * p
-        val a = alpha * sin(p * PI).toFloat()
-        drawRect(
-            Brush.linearGradient(
-                listOf(Color.Transparent, Color.White.copy(alpha = a), Color.Transparent),
-                start = Offset(x, 0f),
-                end = Offset(x + band, size.height),
-            ),
-        )
-    }
 }
 
 /**

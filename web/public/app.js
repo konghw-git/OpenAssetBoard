@@ -639,11 +639,11 @@ function renderAccountsCard(d) {
 
   const visibleGroups = d.groups
     .map((g) => ({ ...g, rows: g.rows.filter(matches) }))
-    .filter((g) => g.rows.length > 0 || (!q && d.groups.length <= 8 && g.rows.length === 0));
+    .filter((g) => g.rows.length > 0);
 
   const visibleDisabled = d.disabledRows.filter(matches);
 
-  const groupsHtml = visibleGroups.filter((g) => g.rows.length > 0).map((g) => {
+  const groupsHtml = visibleGroups.map((g) => {
     const ci = gcIndex(g.group.colorIndex);
     const isOpen = q ? true : state.expandedGroups.has(g.group.id);
     const initial = g.group.name.slice(0, 1) || '账';
@@ -834,7 +834,7 @@ function renderDashboard() {
           ${renderSnapshotsCard(d)}
         </div>
       </div>
-      <footer class="board-footer">日盈 Web 资产看板 · v1.5.6 · 只读模式，数据实时同步自你的日盈云端账本</footer>
+      <footer class="board-footer">日盈 Web 资产看板 · 只读模式，数据实时同步自你的日盈云端账本</footer>
     </main>
   `;
 
@@ -902,7 +902,6 @@ function bindInteractiveCharts(d) {
     stage.addEventListener('pointermove', (e) => updateHover(pickIndex(e.clientX)));
     stage.addEventListener('pointerdown', (e) => updateHover(pickIndex(e.clientX)));
     stage.addEventListener('pointerleave', () => {
-      if (cursor) cursor.setAttribute('visibility', 'hidden');
       updateHover(points.length - 1);
       if (cursor) cursor.setAttribute('visibility', 'hidden');
     });

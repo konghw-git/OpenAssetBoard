@@ -43,7 +43,7 @@
 
 ### 1.3 全表矩阵
 
-Room 共 27 表 = 24 张同步表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。设备本地表不进快照、不写墓碑、不参与合并。
+Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。设备本地表不进快照、不写墓碑、不参与合并。
 
 | # | 备份字段 | rowKey 尾段 | 外键动作 | 自然键 | 旧版回填 `changedAt` 源（取 max） |
 |---|---|---|---|---|---|
@@ -235,7 +235,7 @@ merge(a, b) -> (merged, adjustments[])
 ### 6.4 校时与同步调度
 
 - `ServerClock` 从每次同步响应的 `Date` 头校准偏移（单日以内有效），`ChangeStamps.stamp()` 保持单调递增（`max(设备墙钟 + offset, lastIssued + 1)`），不影响界面展示时间；
-- 同步时机：进应用 6 秒后、回前台（30 秒去重）、编辑落库经 `WriteGate.onCommitted` 触发 10 秒防抖上传、可配周期（`5 仅前台 / 15 / 30 / 60 分钟 / 关闭`，默认 15 分钟，后台受 WorkManager 15 分钟下限约束）及手动同步。
+- 同步时机：进应用 800 ms 后首次拉取、回前台（10 秒去重；前台每 30 秒轮询一次）、编辑落库经 `WriteGate.onCommitted` 触发 2.5 秒防抖上传、可配周期（`5 仅前台 / 15 / 30 / 60 分钟 / 关闭`，默认 15 分钟，后台受 WorkManager 15 分钟下限约束）及手动同步。
 
 ---
 
@@ -260,7 +260,7 @@ merge(a, b) -> (merged, adjustments[])
 ### 7.3 实现与回归样本
 
 - Kotlin 实现位于 `app/src/main/java/com/assetboard/data/sync/CanonicalJson.kt`（`BackupManager.contentHash` 调用此实现；旧的 `canonicalize` 仅保留给 format 16 `legacy:` 戳回填，不可改动）。
-- 仓库根 `fixtures/sync/canonical-cases.json`（19 组规范化/边界用例）与 `fixtures/sync/merge-cases.json`（29 组合并场景与固定随机种子）作为长期回归样本，由 `CanonicalJsonTest`、`MergeTest`、`MergeScenarioTest` 在门禁中校验交换律、幂等性、确定性与性能预算。
+- 仓库根 `fixtures/sync/canonical-cases.json`（规范化与数字边界用例）与 `fixtures/sync/merge-cases.json`（多场景合并与固定随机种子向量）作为长期回归样本，由 `CanonicalJsonTest`、`MergeTest`、`MergeScenarioTest` 在门禁中校验交换律、幂等性、确定性与性能预算。
 
 ### 7.4 与服务端 raw hash 的关系
 

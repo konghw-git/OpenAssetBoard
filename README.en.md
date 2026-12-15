@@ -13,7 +13,7 @@ Open it and see what you're worth, what you have to do and what happened today. 
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 [![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#install)
-[![Web](https://img.shields.io/badge/Web-browser-1E5B4F?style=flat-square)](#web-client)
+[![Web](https://img.shields.io/badge/Web-browser-1E5B4F?style=flat-square)](#web-client-read-only-asset-dashboard)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#stack)
 
 [Open Gain on the web](https://gain.magnusk.top/) · [Download for Android](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
@@ -97,10 +97,10 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 ### AI assistant (Android)
 
-- The **AI** tab in the middle of the bottom bar reuses the existing API key, endpoint URL, and model settings. It supports multi-turn chat, streaming replies, stopping generation, retrying failed replies, and device-local chat history.
-- It reads only the data scopes you allow (assets, todos, diary, and notes) to analyze your ledger, suggest todo priorities, and search notes; source cards open the original local records directly. Changing scopes starts a new conversation.
-- Diary drafts and edits always show a full preview before saving; confirming checks that the entry has not changed underneath and preserves the previous text as a diary draft. The assistant never modifies assets or todos directly and does not provide live market quotes.
-- Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and can be deleted from the history sheet.
+- The **AI** tab in the middle of the bottom bar reuses the existing API key, endpoint URL, and model settings. It supports multi-turn chat, native parallel function calling, reasoning/thinking model streams (`reasoning_content` in a collapsible progress pill), streaming replies, stopping generation, retrying failed replies, and device-local chat history.
+- Registers up to 14 local tools according to your allowed data scopes (assets, bills, todos, diary, habits/health/weekly reviews, and notes); source cards open the original local records directly. Expanding scopes applies to the current conversation, while narrowing starts a new conversation to protect privacy.
+- Every write requires **explicit confirmation**: diary drafts and edits show a line-level diff and editable full-text preview before saving (checking entry revisions and keeping previous text as a diary draft); bills, new/completed todos, and new/appended notes produce action proposal cards that only write through `WriteGate` after you tap confirm. Does not provide live market quotes.
+- Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and supports search, renaming, and deletion.
 
 [Implementation and open-source references](docs/ai-assistant.md)
 
@@ -129,7 +129,7 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 - **Motion**: cards arrive one after another and tilt toward a holding finger, a ticked box spreads a ring of the theme colour, the net worth rolls up from zero as the overview opens, pages rise in from the right, and the tab bar's highlight glides with the pager.
 - **Ink green, mineral neutrals and champagne accents**, with dark mode, system theme, adjustable up/down colours and a two-pane layout on foldables.
 - **A clearer asset overview**: allocation available in the net worth card’s expandable breakdown, account details kept separate, with less repeated information and adaptive layouts for narrow screens, large text and large amounts.
-- **In-app updates**: Settings › 应用更新 downloads the latest GitHub release, checks its signature and hands it to the system installer, keeping your data; checks once a day by default, can be turned off.
+- **In-app updates**: Settings › 应用更新 downloads the latest GitHub release (with built-in direct and domestic mirror speed testing), checks its signature and hands it to the system installer, keeping your data; checks once a day by default, can be turned off.
 - **Launcher shortcuts** open a new bill, stocktake, quick todo or today's diary.
 
 <details>
@@ -245,7 +245,7 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 
 ## Roadmap
 
-- [x] Asset overview, stocktake, net worth trend, investment flows
+- [x] Asset overview, stocktake, net worth trend, investment flows, bookkeeping
 - [x] Todos, diary, daily habits, trash
 - [x] Backup / restore, reminders, widgets
 - [x] Health as an asset (weight, body fat, BMI), cash at hand
@@ -274,7 +274,7 @@ Rules written down can be argued with. These are the answers to "why is it calcu
 
 Issues and pull requests are welcome, and so is a note in [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) about how you actually use the app. See [CONTRIBUTING.md](CONTRIBUTING.md) first:
 
-- `./gradlew testDebugUnitTest` passes.
+- `scripts/dev-test.sh --all` passes (Android unit/UI tests, screenshot comparison, `lintRelease`, Web checks/tests, and Go server tests).
 - Rule changes belong in the pure functions under `domain/` with a test, not in the UI layer.
 - Changes to the data model or the backup format also update `app/schemas/` and the migration tests.
 - UI copy is hard-coded Chinese for now; multi-language UI is not planned. The two READMEs are the exception.

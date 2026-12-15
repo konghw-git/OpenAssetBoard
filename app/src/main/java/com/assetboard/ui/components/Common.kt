@@ -416,12 +416,3 @@ fun ErrorDialog(message: String?, onDismiss: () -> Unit) {
         confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
     )
 }
-
-/** Label + value pair used in headers ("总资产 38,482.13"). */
-@Composable
-fun Stat(label: String, cents: Long, modifier: Modifier = Modifier, color: Color = Color.Unspecified, labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, signed: Boolean = false) {
-    Column(modifier) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = labelColor)
-        MoneyText(cents, style = MaterialTheme.typography.titleMedium, color = color, signed = signed)
-    }
-}

@@ -1,13 +1,21 @@
-# Example site block. Add it to the Caddyfile that already serves this machine,
-# then validate and reload (no need to restart Caddy):
+# Example Caddy site block for unified 443 hosting (sync API + read-only web dashboard).
+# Validate and reload without restarting Caddy:
 #   caddy validate --config /etc/caddy/Caddyfile
 #   systemctl reload caddy
 #
-# If another service already owns 443 (for example a sing-box relay), give the
-# site an explicit port instead of the default; clients then use
-# https://asset.example.com:9443. Caddy still gets the certificate over HTTP-01
-# on port 80, so port 80 must be reachable.
-asset.example.com:9443 {
+# If another service already owns port 443, replace the site address with an explicit port
+# (e.g. gain.example.com:9443); Caddy still obtains certificates via HTTP-01 on port 80.
+gain.example.com {
     encode zstd gzip
-    reverse_proxy 127.0.0.1:18090
+
+    @sync path /v1 /v1/* /healthz
+    handle @sync {
+        reverse_proxy 127.0.0.1:18090
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:18091 {
+            header_up X-Gain-Client-IP {remote_host}
+        }
+    }
 }

@@ -9,8 +9,8 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Canonical text and hashing, held to the web implementation through fixtures/sync. A byte
- * difference here would make the two clients disagree about whether they hold the same data.
+ * Canonical text and hashing, verified against the RFC 8785 / ECMAScript test vectors in
+ * fixtures/sync so every client agrees byte-for-byte on content hashes.
  */
 class CanonicalJsonTest {
 
