@@ -36,6 +36,12 @@ class AssistantToolsTest {
 
     private fun tools(scopes: Set<String> = AssistantTools.DEFAULT_SCOPES) = AssistantTools(
         f.ledger, f.todos, f.diary, f.notes, f.editors, f.gate, scopes,
+        habits = f.habits,
+        health = f.health,
+        food = f.food,
+        countdowns = CountdownRepository(f.db, f.gate, clock = { f.now }),
+        weeks = f.weeks,
+        goal = GoalRepository(f.db, f.gate, clock = { f.now }),
     )
 
     private suspend fun AssistantTools.call(name: String, vararg args: Pair<String, String>): JsonObject =
@@ -57,7 +63,7 @@ class AssistantToolsTest {
         val scopes = mutableSetOf("notes")
         val tools = tools(scopes)
         scopes += "diary"
-        assertEquals(setOf("search_notes", "read_note"), tools.tools().map { it.name }.toSet())
+        assertEquals(setOf("search_notes", "read_note", "propose_note"), tools.tools().map { it.name }.toSet())
         failsWith("未允许访问日记") { tools.apply(DiaryProposal("fake", day.toString(), "", "偷偷写入")) }
         assertNull(f.diary.entryOn(day))
         assertTrue(tools.sources.isEmpty())
@@ -520,5 +526,159 @@ class AssistantToolsTest {
         val monday = tools.call("read_diary", "date" to "2026-12-07")
         assertEquals("周一", monday["weekday"]!!.jsonPrimitive.content)
         assertEquals(1, monday["weekdayIso"]!!.jsonPrimitive.int)
+    }
+
+    @Test fun readBillsSummarizesExpensesIncomeAndCategoryShares() = f.run {
+        val cashGroup = f.ledger.createGroup("现金", false, 0)
+        val cash = f.ledger.createAccount(AccountDraft(cashGroup, "支付宝"), f.at("2026-10-01"), 50_000, null)
+        f.ledger.saveBill(MoneyFlow(newId(), FlowKind.EXPENSE, cash, null, 3_500, at = f.at("2026-10-20", "12:00"), note = "午饭", createdAt = f.now, category = "food"), null)
+        f.ledger.saveBill(MoneyFlow(newId(), FlowKind.EXPENSE, cash, null, 1_500, at = f.at("2026-10-21", "09:00"), note = "地铁", createdAt = f.now, category = "transport"), null)
+        f.ledger.saveBill(MoneyFlow(newId(), FlowKind.INCOME, null, cash, 100_000, at = f.at("2026-10-15", "10:00"), note = "兼职", createdAt = f.now, category = "parttime"), null)
+        val result = tools().call("read_bills", "from" to "2026-10-01", "to" to "2026-10-31")
+        assertEquals(3, result["billCount"]!!.jsonPrimitive.int)
+        assertEquals("50.00", result["totalExpenseYuan"]!!.jsonPrimitive.content)
+        assertEquals("1,000.00", result["totalIncomeYuan"]!!.jsonPrimitive.content)
+        assertEquals("+950.00", result["netBalanceYuan"]!!.jsonPrimitive.content)
+        assertEquals("餐饮", result["expenseByCategory"]!!.jsonArray.first().jsonObject["category"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun readDiariesRangeReturnsMultipleDaysInOneCall() = f.run {
+        f.diary.saveBody(day, null, null, "周二写了代码。")
+        f.diary.saveBody(day.minusDays(2), null, null, "周日去公园散步。")
+        val res = tools().call("read_diaries_range", "from" to day.minusDays(6).toString(), "to" to day.toString())
+        assertEquals(2, res["diaryCount"]!!.jsonPrimitive.int)
+        assertEquals(2, res["items"]!!.jsonArray.size)
+    }
+
+    @Test fun writeActionProposalsRemainInertUntilConfirmedAndThenWriteOnce() = f.run {
+        val cashGroup = f.ledger.createGroup("现金", false, 0)
+        f.ledger.createAccount(AccountDraft(cashGroup, "微信零钱"), f.at("2026-10-01"), 20_000, null)
+        val t = tools()
+        val todoResp = t.call("propose_todo", "title" to "整理报销单", "planDate" to day.toString(), "important" to "true")
+        assertEquals("awaiting_user_confirmation", todoResp["status"]!!.jsonPrimitive.content)
+        assertTrue(f.todos.loadOnce().todos.isEmpty())
+
+        val billResp = t.call("propose_bill", "kind" to "expense", "amountYuan" to "28.5", "category" to "餐饮", "date" to day.toString(), "note" to "咖啡")
+        assertEquals("awaiting_user_confirmation", billResp["status"]!!.jsonPrimitive.content)
+        assertTrue(f.ledger.loadOnce().flows.isEmpty())
+
+        val noteResp = t.call("propose_note", "mode" to "create", "content" to "咖啡豆清单\n耶加雪菲味道不错。")
+        assertEquals("awaiting_user_confirmation", noteResp["status"]!!.jsonPrimitive.content)
+        assertTrue(f.notes.observeNotes().first().isEmpty())
+
+        assertEquals(3, t.actions.size)
+        val todoAction = t.actions[0]
+        val billAction = t.actions[1]
+        val noteAction = t.actions[2]
+
+        val appliedTodo = t.applyAction(todoAction)
+        assertTrue(appliedTodo is com.assetboard.data.ai.ActionApplyResult.Applied)
+        assertEquals(1, f.todos.loadOnce().todos.size)
+        // Re-applying must be rejected as conflict.
+        assertTrue(t.applyAction(todoAction) is com.assetboard.data.ai.ActionApplyResult.Conflict)
+
+        assertTrue(t.applyAction(billAction) is com.assetboard.data.ai.ActionApplyResult.Applied)
+        assertEquals(1, f.ledger.loadOnce().flows.size)
+        assertEquals(2_850L, f.ledger.loadOnce().flows.single().amount)
+
+        assertTrue(t.applyAction(noteAction) is com.assetboard.data.ai.ActionApplyResult.Applied)
+        assertEquals(1, f.notes.observeNotes().first().size)
+    }
+
+    @Test fun readDiariesRangeReportsReturnedAndHasMoreWhenTruncated() = f.run {
+        for (i in 0 until 25) {
+            f.diary.saveBody(day.minusDays(i.toLong()), null, null, "第 $i 天记录：" + "很长的生活感悟".repeat(80))
+        }
+        val res = tools().call("read_diaries_range", "from" to day.minusDays(25).toString(), "to" to day.toString())
+        val items = res["items"]!!.jsonArray
+        assertTrue("Expected rows to be bounded below 25, got ${items.size}", items.size < 25)
+        assertEquals(items.size, res["returned"]?.jsonPrimitive?.int)
+        assertEquals(true, res["hasMore"]?.jsonPrimitive?.boolean)
+    }
+
+    @Test fun proposeCompleteTodoReturnsConflictWhenTodoModifiedBeforeConfirmation() = f.run {
+        val id = f.todos.create(TodoDraft(title = "寄快递", planDate = day))
+        val t = tools()
+        t.call("propose_complete_todo", "id" to id)
+        val action = t.actions.single()
+        f.todos.setDeadline(id, day.plusDays(3))
+        val outcome = t.applyAction(action)
+        assertTrue("Expected Conflict when todo stateSeq changed, got $outcome", outcome is com.assetboard.data.ai.ActionApplyResult.Conflict)
+        assertTrue(com.assetboard.domain.todo.TodoViews.isOpen(f.todos.todo(id)!!))
+    }
+
+    @Test fun readAssetsAndReadBillsKeepDistinctSources() = f.run {
+        val cashGroup = f.ledger.createGroup("现金", false, 0)
+        val cash = f.ledger.createAccount(AccountDraft(cashGroup, "储蓄卡"), f.at("2026-10-01"), 50_000, null)
+        f.ledger.saveBill(MoneyFlow(newId(), FlowKind.EXPENSE, cash, null, 2_000, at = f.at("2026-10-20", "12:00"), note = "午饭", createdAt = f.now, category = "food"), null)
+        val t = tools()
+        t.call("read_assets")
+        t.call("read_bills", "from" to "2026-10-01", "to" to "2026-10-31")
+        assertTrue(t.sources.any { it.title == "资产总览" })
+        assertTrue(t.sources.any { it.title.startsWith("资产与账单") })
+    }
+
+    @Test fun readAssetsIncludesNetWorthGoalAndRecentStocktakes() = f.run {
+        val group = f.ledger.createGroup("现金", false, 0)
+        val acct = f.ledger.createAccount(AccountDraft(group, "银行卡"), f.at("2026-10-01"), 500_000, null)
+        f.ledger.createSnapshot(f.at("2026-10-10"), listOf(StocktakeEntry(acct, 550_000)))
+        f.ledger.createSnapshot(f.at("2026-10-20"), listOf(StocktakeEntry(acct, 600_000)))
+        GoalRepository(f.db, f.gate, clock = { f.now }).set(1_200_000)
+        val res = tools().call("read_assets")
+        assertEquals("12,000.00", res["netWorthGoalYuan"]?.jsonPrimitive?.content)
+        assertEquals("50.00%", res["goalProgressPercent"]?.jsonPrimitive?.content)
+        val stocktakes = res["recentStocktakes"]!!.jsonArray
+        assertEquals(2, stocktakes.size)
+        assertEquals("+500.00", stocktakes[1].jsonObject["changeFromPrevYuan"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun readLifeSummaryReturnsHabitsHealthFoodCountdownsAndWeekReview() = f.run {
+        val hKey = f.habits.add("早睡", "bedtime", 0xFF2E7D32L)
+        val habit = f.habits.observeDay(day).first().shown.first { it.key == hKey }
+        f.habits.toggle(habit, displayedDate = day)
+        f.health.save(MeasurementDraft(null, day, weightG = 68_500, bodyFatBp = 1850, note = "晨起空腹"))
+        f.food.save(FoodDraft(null, day, "鸡胸肉沙拉", null, null, null, energyCal = 450_000, inKj = false, null, null, null, null))
+        CountdownRepository(f.db, f.gate, clock = { f.now }).save(null, "体检复查", day.plusDays(10), yearly = false, pinned = true)
+        f.weeks.saveBody(Weeks.start(day), null, null, "本周节奏稳健，坚持了四次跑步。")
+        val res = tools().call("read_life_summary", "from" to day.minusDays(6).toString(), "to" to day.toString())
+        val habitRow = res["habits"]!!.jsonArray.first { it.jsonObject["habit"]!!.jsonPrimitive.content == "早睡" }.jsonObject
+        assertEquals(1, habitRow["done"]!!.jsonPrimitive.int)
+        assertEquals("68.5", res["health"]!!.jsonArray.single().jsonObject["weightKg"]!!.jsonPrimitive.content)
+        assertEquals("450", res["food"]!!.jsonArray.single().jsonObject["totalKcal"]!!.jsonPrimitive.content)
+        assertEquals("体检复查", res["countdowns"]!!.jsonArray.single().jsonObject["title"]!!.jsonPrimitive.content)
+        assertTrue(res["weekReview"]!!.jsonPrimitive.content.contains("坚持了四次跑步"))
+    }
+
+    @Test fun proposeNoteAppendChecksRevisionAndAppendsCleanly() = f.run {
+        val noteId = f.notes.create("读书摘录\n第一段思考。", null)
+        val t = tools()
+        val resp = t.call("propose_note", "mode" to "append", "noteId" to noteId, "content" to "第二段补充。")
+        assertEquals("awaiting_user_confirmation", resp["status"]!!.jsonPrimitive.content)
+        val action = t.actions.single()
+        assertEquals("append_note", action.kind)
+        val applied = t.applyAction(action)
+        assertTrue(applied is com.assetboard.data.ai.ActionApplyResult.Applied)
+        val updated = f.notes.note(noteId)!!
+        assertTrue(updated.body.contains("第一段思考。"))
+        assertTrue(updated.body.contains("第二段补充。"))
+    }
+
+    @Test fun applyDiaryProposalSupportsEditedAfterTextAndRejectsBlankEdit() = f.run {
+        f.diary.saveBody(day, null, null, "原来的日记")
+        val t = tools()
+        val proposal = t.proposal("AI 起草的日记")
+        assertTrue(t.apply(proposal, editedAfter = "   ") is BodySave.Conflict)
+        val saved = t.apply(proposal, editedAfter = "用户微调后的日记  ")
+        assertTrue(saved is BodySave.Saved)
+        assertEquals("用户微调后的日记", f.diary.entryOn(day)!!.body)
+    }
+
+    @Test fun searchDiariesFallsBackToApproximateKeywords() = f.run {
+        f.diary.saveBody(day.minusDays(3), null, null, "下午去西湖边慢跑了五公里，顺便喝了美式。")
+        val res = tools().call("search_diaries", "query" to "我的西湖跑步记录")
+        val items = res["items"]!!.jsonArray
+        assertEquals(1, items.size)
+        assertEquals(day.minusDays(3).toString(), items.single().jsonObject["date"]!!.jsonPrimitive.content)
+        assertTrue(items.single().jsonObject["excerpt"]!!.jsonPrimitive.content.contains("西湖"))
     }
 }

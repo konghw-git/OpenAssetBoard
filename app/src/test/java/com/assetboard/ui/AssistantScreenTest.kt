@@ -363,6 +363,238 @@ class AssistantScreenTest {
         compose.onNodeWithText("复制正文").assertIsEnabled()
     }
 
+    @Test fun structuredTodoProposalWritesOnlyAfterExplicitConfirmation() {
+        val gateway = ScriptedGateway(listOf(
+            call("propose_todo", "title" to "预约体检", "important" to "true"),
+            "已为你起草新建待办，请在下方确认执行。",
+        ))
+        val c = container(gateway)
+        show(c)
+        send("帮我加个重要待办：预约体检")
+        awaitText("新建待办")
+        awaitText("确认执行")
+        assertTrue(runBlocking { c.todos.loadOnce().todos.isEmpty() })
+        compose.onNodeWithText("确认执行").performScrollTo().performClick()
+        awaitText("已执行")
+        val saved = runBlocking { c.todos.loadOnce().todos }
+        assertEquals(1, saved.size)
+        assertEquals("预约体检", saved.single().title)
+        assertTrue(saved.single().important)
+    }
+
+    @Test fun expandingScopesKeepsTheCurrentConversationIntact() {
+        val gateway = ScriptedGateway(listOf("先聊完待办。"))
+        val c = container(gateway)
+        runBlocking {
+            c.assistantHistory.save(listOf(AssistantConversation(
+                "todo-only", "待办沟通",
+                listOf(
+                    AssistantMessage("q", "user", "看看待办"),
+                    AssistantMessage("a", "assistant", "先聊完待办。"),
+                ),
+                scopes = setOf("todos"), createdAt = 1, updatedAt = 2,
+            )))
+        }
+        show(c)
+        awaitText("先聊完待办。")
+        compose.onNodeWithText("资料范围 · ", substring = true).performClick()
+        awaitText("允许查阅的资料")
+        compose.onNodeWithText("笔记").performClick()
+        compose.onNodeWithText("使用所选范围").performClick()
+        awaitText("先聊完待办。")
+        compose.onNodeWithText("资料范围 · 待办、笔记").assertExists()
+    }
+
+    @Test fun reasoningStreamPreservesTrailingTokensWithinThrottleWindow() {
+        val gateway = object : AiGateway {
+            override suspend fun complete(system: String, user: String): String = error("Expected streamChat")
+            override suspend fun streamChat(
+                system: String,
+                history: List<ChatTurn>,
+                onText: suspend (String) -> Unit,
+                onReasoning: suspend (String) -> Unit,
+            ): String {
+                onReasoning("第一段思考，")
+                onReasoning("第一段思考，尾部关键结论。")
+                onText("回答完毕。")
+                return "回答完毕。"
+            }
+        }
+        val c = container(gateway)
+        show(c)
+        send("请深度分析")
+        awaitText("回答完毕。")
+        compose.onNodeWithText("已深度思考", substring = true).performClick()
+        awaitText("第一段思考，尾部关键结论。")
+    }
+
+    @Test fun traceAccordionCanBeManuallyCollapsedWhileRunning() {
+        val state = AssistantState(
+            loaded = true,
+            currentId = "chat",
+            busy = true,
+            progress = "深度思考中…",
+            conversations = listOf(
+                AssistantConversation(
+                    "chat",
+                    "思考中",
+                    listOf(
+                        AssistantMessage(
+                            "m1",
+                            "assistant",
+                            "",
+                            reasoning = "正在推演每一步细节内容",
+                            status = "streaming",
+                        ),
+                    ),
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+            ),
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(state, "deepseek-reasoner", "api.deepseek.com", configured = true, network = true)
+            }
+        }
+        compose.onNodeWithText("正在推演每一步细节内容").assertExists()
+        compose.onNodeWithText("正在深度思考", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("正在推演每一步细节内容").assertDoesNotExist()
+    }
+
+    @Test fun hidingAmountsInEmptyChatBlocksAssetSendAndAutoSwitchesForNonAssetPrompt() {
+        val gateway = ScriptedGateway(listOf("今天先做最重要的待办。"))
+        val c = container(gateway)
+        c.settings.setBool(c.settings.hideAmounts, true)
+        show(c)
+        compose.onNodeWithTag("assistant-input").performTextInput("帮我看资产")
+        compose.onNodeWithContentDescription("发送").assertIsNotEnabled()
+        compose.onNodeWithText("安排今天的待办优先级").performClick()
+        awaitText("今天先做最重要的待办。")
+        compose.onNodeWithText("含资产资料的对话已隐藏").assertDoesNotExist()
+        assertFalse(gateway.requests.single().system.substringAfter("可用工具：").contains("read_assets（"))
+    }
+
+    @Test fun completedAnswerWithAppliedActionHidesRegenerateButton() {
+        val gateway = ScriptedGateway(listOf(
+            call("propose_todo", "title" to "交电费"),
+            "已起草新建待办，请确认。",
+        ))
+        val c = container(gateway)
+        show(c)
+        send("提醒我交电费")
+        awaitText("确认执行")
+        compose.onNodeWithText("确认执行").performScrollTo().performClick()
+        awaitText("已执行")
+        compose.onNodeWithText("重新生成").assertDoesNotExist()
+    }
+
+    @Test fun markdownTableColumnsAlignAndQuoteBarStretchesToContentHeight() {
+        val markdown = """
+            | Account | Balance |
+            | --- | --- |
+            | CheckingAccountPrimarySalaryCard | 128,450 |
+            | Cash | 800 |
+
+            > Line 1 of multi-line quote block
+            > Line 2 of multi-line quote block
+            > Line 3 of multi-line quote block
+            > Line 4 of multi-line quote block
+        """.trimIndent()
+        val state = AssistantState(
+            loaded = true,
+            currentId = "chat",
+            conversations = listOf(
+                AssistantConversation(
+                    "chat",
+                    "表格与引用",
+                    listOf(AssistantMessage("m1", "assistant", markdown)),
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+            ),
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(state, "qwen-plus", "dashscope.aliyuncs.com", configured = true, network = true)
+            }
+        }
+        compose.waitForIdle()
+        val headerX = compose.onNodeWithText("Balance", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val row1X = compose.onNodeWithText("128,450", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val row2X = compose.onNodeWithText("800", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        assertEquals("Column 2 header and row 1 must share the same left edge", headerX, row1X, 1f)
+        assertEquals("Column 2 row 1 and row 2 must share the same left edge", row1X, row2X, 1f)
+        val barBounds = compose.onNodeWithTag("markdown-quote-bar", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val quoteBounds = compose.onNodeWithText("Line 1 of multi-line quote block", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Quote bar height (${barBounds.height}) should stretch to quote text height (${quoteBounds.height})",
+            barBounds.height >= quoteBounds.height * 0.85f,
+        )
+    }
+
+    @Test fun clickingUserBubbleConfirmsBeforeOverwritingExistingDraft() {
+        val gateway = ScriptedGateway(listOf("收到。"))
+        val c = container(gateway)
+        show(c)
+        send("旧的提问内容")
+        awaitText("收到。")
+        compose.onNodeWithTag("assistant-input").performTextInput("正在编辑的新草稿")
+        compose.onNodeWithContentDescription("复用提问").performClick()
+        awaitText("替换输入框内容？")
+        compose.onNodeWithText("取消").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("正在编辑的新草稿").assertExists()
+        compose.onNodeWithContentDescription("复用提问").performClick()
+        awaitText("替换输入框内容？")
+        compose.onNodeWithText("替换").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("正在编辑的新草稿").assertDoesNotExist()
+    }
+
+    @Test fun savingApiKeyFromConfigSheetResumesQueuedQuestion() {
+        val gateway = ScriptedGateway(listOf("配置完成后自动回答。"))
+        val c = container(gateway)
+        c.settings.setAiApiKey("")
+        show(c)
+        compose.onNodeWithTag("assistant-input").performTextInput("配置好再发")
+        compose.onNodeWithContentDescription("发送").performClick()
+        awaitText("AI 助手配置")
+        compose.onNode(hasText("API Key") and hasSetTextAction()).performTextInput("sk-live-test")
+        compose.onNodeWithText("保存配置").performScrollTo().performClick()
+        awaitText("配置完成后自动回答。")
+        assertEquals(1, gateway.requests.size)
+    }
+
+    @Test fun historySheetSupportsSearchAndRename() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        runBlocking {
+            c.assistantHistory.save(listOf(
+                AssistantConversation("c1", "第一段对话", listOf(AssistantMessage("m1", "user", "关于基金定投")), scopes = setOf("notes"), createdAt = 1, updatedAt = 40),
+                AssistantConversation("c2", "第二段对话", listOf(AssistantMessage("m2", "user", "周末爬山计划")), scopes = setOf("diary"), createdAt = 1, updatedAt = 30),
+                AssistantConversation("c3", "第三段对话", listOf(AssistantMessage("m3", "user", "待办清单整理")), scopes = setOf("todos"), createdAt = 1, updatedAt = 20),
+                AssistantConversation("c4", "第四段对话", listOf(AssistantMessage("m4", "user", "读书笔记复盘")), scopes = setOf("notes"), createdAt = 1, updatedAt = 10),
+            ))
+        }
+        show(c)
+        awaitText("关于基金定投")
+        compose.onNodeWithContentDescription("对话历史").performClick()
+        awaitText("本机对话")
+        compose.onNodeWithText("搜索对话标题或内容…").performTextInput("爬山")
+        compose.waitForIdle()
+        compose.onNodeWithText("第二段对话").assertExists()
+        compose.onNodeWithText("第一段对话").assertDoesNotExist()
+        compose.onNodeWithContentDescription("重命名对话 第二段对话").performClick()
+        awaitText("重命名对话")
+        compose.onNode(hasText("对话标题") and hasSetTextAction()).performTextInput("（已确认）")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        assertTrue(runBlocking { c.assistantHistory.load().any { it.id == "c2" && it.title.contains("已确认") } })
+    }
+
     private fun openDiarySource(c: AppContainer, date: java.time.LocalDate) {
         c.settings.setBool(c.settings.networkEnabled, false)
         runBlocking {

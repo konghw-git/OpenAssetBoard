@@ -432,6 +432,104 @@ class AssistantAgentTest {
         }
     }
 
+    @Test fun parallelReadOnlyToolsExecuteInOneRoundAndReportSteps() = runBlocking {
+        val calls = mutableListOf<String>()
+        val steps = mutableListOf<AssistantToolStep>()
+        val batch = """[{"tool":"read_assets","args":{}},{"tool":"read_todos","args":{"status":"open"}}]"""
+        val replies = ArrayDeque(listOf(batch, "已同时核对资产与待办。"))
+        val out = AssistantAgent.runWithTrace(
+            history = request,
+            tools = listOf(
+                AiAgent.Tool("read_assets", "资产", "") { calls += "assets"; """{"netWorthYuan":"100.00"}""" },
+                AiAgent.Tool("read_todos", "待办", "") { calls += "todos"; """{"items":[]}""" },
+            ),
+            chat = { _, _, _ -> replies.removeFirst() },
+            onStep = { steps += it },
+        )
+        assertEquals("已同时核对资产与待办。", out)
+        assertEquals(setOf("assets", "todos"), calls.toSet())
+        assertTrue(steps.any { it.tool == "read_assets" && it.status == "done" })
+        assertTrue(steps.any { it.tool == "read_todos" && it.status == "done" })
+    }
+
+    @Test fun ordinaryBracesAndCommonEnglishWordsStreamWithoutStallingOrFalseRewrite() = runBlocking {
+        assertEquals("代码示例：{ val x = 1 }", AssistantAgent.preview("代码示例：{ val x = 1 }"))
+        val answer = "项目 deadline 在周五，短期 liability 占比很低，结构健康。"
+        var chats = 0
+        val out = AssistantAgent.run(
+            request,
+            listOf(AiAgent.Tool("read_assets", "资产", "") { "{}" }),
+            chat = { _, emit -> chats++; emit(answer); answer },
+        )
+        assertEquals(answer, out)
+        assertEquals(1, chats)
+    }
+
+    @Test fun fencedJsonAnswerIsReturnedDirectlyWithoutInvalidToolCallLoop() = runBlocking {
+        val jsonAnswer = "```json\n{\"status\": \"ok\", \"items\": [1, 2]}\n```"
+        var chats = 0
+        val out = AssistantAgent.run(
+            request,
+            listOf(AiAgent.Tool("read_assets", "资产", "") { "{}" }),
+            chat = { _, emit -> chats++; emit(jsonAnswer); jsonAnswer },
+        )
+        assertEquals(jsonAnswer, out)
+        assertEquals(1, chats)
+    }
+
+    @Test fun previewSuppressesEmbeddedToolJsonEvenAfterOrdinaryBraces() {
+        val partial = "示例代码 { val x = 1 }\n{\"tool\":\"read_assets\",\"args\":{}}"
+        val shown = AssistantAgent.preview(partial)
+        assertTrue(shown.contains("{ val x = 1 }"))
+        assertFalse("Trailing tool JSON must not leak into preview: $shown", shown.contains("\"tool\""))
+    }
+
+    @Test fun parallelTruncationInOtherToolDoesNotBlockProposeDiary() = runBlocking {
+        val batch = """[{"tool":"read_diary","args":{"date":"2026-10-20"}},{"tool":"read_assets","args":{}}]"""
+        val propose = call("propose_diary", mapOf("date" to "2026-10-20", "body" to "更新后的今天日记。"))
+        val replies = ArrayDeque(listOf(batch, propose, "已生成今天日记预览，尚未保存。"))
+        var proposed = false
+        val out = AssistantAgent.run(
+            request,
+            listOf(
+                AiAgent.Tool("read_diary", "日记", "") { """{"date":"2026-10-20","body":"原日记"}""" },
+                AiAgent.Tool("read_assets", "资产", "") { "A".repeat(AssistantAgent.MAX_TOOL_RESULT_CHARS) },
+                AiAgent.Tool("propose_diary", "起草", "") {
+                    proposed = true
+                    """{"proposalId":"p1","status":"awaiting_user_confirmation","saved":false}"""
+                },
+            ),
+            chat = { _, _ -> replies.removeFirst() },
+        )
+        assertTrue("propose_diary must still run when read_diary itself was not truncated", proposed)
+        assertEquals("已生成今天日记预览，尚未保存。", out)
+    }
+
+    @Test fun multiRoundReasoningAccumulatesAcrossRoundsWithoutOverwritingEarlierThoughts() = runBlocking {
+        val thoughts = mutableListOf<String>()
+        var round = 0
+        val out = AssistantAgent.runWithTrace(
+            history = request,
+            tools = listOf(AiAgent.Tool("read_assets", "资产", "") { """{"netWorthYuan":"100.00"}""" }),
+            chat = { _, _, emitReasoning ->
+                when (round++) {
+                    0 -> {
+                        emitReasoning("第一轮先查资产。")
+                        call("read_assets")
+                    }
+                    else -> {
+                        emitReasoning("第二轮整理结论。")
+                        "总资产 100 元。"
+                    }
+                }
+            },
+            onReasoning = { thoughts += it },
+        )
+        assertEquals("总资产 100 元。", out)
+        assertTrue("Earlier reasoning round must be preserved", thoughts.last().contains("第一轮先查资产。"))
+        assertTrue("Later reasoning round must be preserved", thoughts.last().contains("第二轮整理结论。"))
+    }
+
     private fun call(name: String, args: Map<String, String> = emptyMap()): String = JsonObject(mapOf(
         "tool" to JsonPrimitive(name),
         "args" to JsonObject(args.mapValues { JsonPrimitive(it.value) }),

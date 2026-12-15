@@ -6,7 +6,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.assetboard.data.ai.AssistantConversation
 import com.assetboard.data.ai.AssistantHistoryStore
 import com.assetboard.data.ai.AssistantMessage
+import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
 import java.io.File
 import java.io.IOException
@@ -177,6 +179,33 @@ class AssistantHistoryTest {
         file().writeText("unfinished replacement")
         assertEquals(listOf(saved), store().load())
         assertFalse(File(file().path + ".bak").exists())
+    }
+
+    @Test fun loadExpiresPendingActionsMarksRunningStepsErrorAndPreservesReasoning() = runBlocking {
+        val store = store()
+        val pendingAction = AssistantActionProposal("act-1", "create_todo", "新建待办", "买牛奶")
+        val appliedAction = AssistantActionProposal("act-2", "record_bill", "记一笔支出", "餐饮 -30 元")
+        val msg = AssistantMessage(
+            id = "a1",
+            role = "assistant",
+            text = "正在整理",
+            reasoning = "先核对清单和近期消费",
+            steps = listOf(
+                AssistantToolStep("s1", "read_todos", "查看待办清单", status = "done"),
+                AssistantToolStep("s2", "read_bills", "查阅账单收支", status = "running"),
+            ),
+            actions = listOf(pendingAction, appliedAction),
+            status = "streaming",
+            actionStates = mapOf(pendingAction.id to "pending", appliedAction.id to "applied"),
+        )
+        store.save(listOf(conversation().copy(messages = listOf(msg))))
+        val restored = store().load().single().messages.single()
+        assertEquals("interrupted", restored.status)
+        assertEquals("先核对清单和近期消费", restored.reasoning)
+        assertEquals("done", restored.steps[0].status)
+        assertEquals("error", restored.steps[1].status)
+        assertEquals("expired", restored.actionStates[pendingAction.id])
+        assertEquals("applied", restored.actionStates[appliedAction.id])
     }
 
     private fun conversation(id: String = "conversation") = AssistantConversation(

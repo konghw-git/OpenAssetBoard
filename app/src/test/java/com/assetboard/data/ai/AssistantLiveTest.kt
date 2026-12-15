@@ -108,7 +108,10 @@ class AssistantLiveTest {
                             val originalTodos = f.todos.loadOnce()
                             var latestTools: AssistantTools? = null
                             for (question in scenario.questions) {
-                                val data = AssistantTools(f.ledger, f.todos, f.diary, f.notes, f.editors, f.gate, scenario.scopes)
+                                val data = AssistantTools(
+                                    f.ledger, f.todos, f.diary, f.notes, f.editors, f.gate, scenario.scopes,
+                                    habits = f.habits, health = f.health, food = f.food, weeks = f.weeks,
+                                )
                                 latestTools = data
                                 val tools = data.tools().map { tool ->
                                     tool.copy(run = { args ->

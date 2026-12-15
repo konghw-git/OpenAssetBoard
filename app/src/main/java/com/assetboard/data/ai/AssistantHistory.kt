@@ -2,7 +2,9 @@ package com.assetboard.data.ai
 
 import android.content.Context
 import android.util.AtomicFile
+import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -23,8 +25,11 @@ data class AssistantMessage(
     val id: String,
     val role: String,
     val text: String,
+    val reasoning: String = "",
+    val steps: List<AssistantToolStep> = emptyList(),
     val sources: List<AssistantSource> = emptyList(),
     val proposals: List<DiaryProposal> = emptyList(),
+    val actions: List<AssistantActionProposal> = emptyList(),
     val status: String = "complete",
     val actionStates: Map<String, String> = emptyMap(),
 )
@@ -61,8 +66,12 @@ class AssistantHistoryStore(context: Context, profileId: String) {
                     }.toMutableMap()
                     // A previous process cannot authorize changes against today's records.
                     message.proposals.forEach { proposal -> states.putIfAbsent(proposal.id, "expired") }
+                    message.actions.forEach { action -> states.putIfAbsent(action.id, "expired") }
                     message.copy(
                         status = if (message.status == "streaming") "interrupted" else message.status,
+                        steps = message.steps.map { step ->
+                            if (step.status == "running") step.copy(status = "error") else step
+                        },
                         actionStates = states,
                     )
                 })

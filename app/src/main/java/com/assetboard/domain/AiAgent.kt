@@ -20,7 +20,7 @@ object AiAgent {
     const val FORCED_ROUNDS = 2
 
     /** One message of the conversation so far: "user" or "assistant". */
-    data class Turn(val role: String, val content: String)
+    data class Turn(val role: String, val content: String, val reasoning: String? = null)
 
     /** One tool the model may call: its name, a one-line description and how to run it. */
     data class Tool(

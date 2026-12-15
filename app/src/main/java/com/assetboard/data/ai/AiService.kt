@@ -53,13 +53,21 @@ interface AiGateway {
     suspend fun streamChat(system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit): String =
         chat(system, history).also { onText(it) }
 
+    /** Variant that also surfaces reasoning tokens from thinking models (DeepSeek-R1, QwQ, Qwen3, etc.). */
+    suspend fun streamChat(
+        system: String,
+        history: List<ChatTurn>,
+        onText: suspend (String) -> Unit,
+        onReasoning: suspend (String) -> Unit,
+    ): String = streamChat(system, history, onText)
+
     /** A tiny exchange to prove the key, URL and model work; returns the model's greeting. */
     suspend fun testConnection(endpoint: AiEndpoint, onText: suspend (String) -> Unit = {}): String =
         stream(PROBE_PROMPT, PROBE_MESSAGE, onText)
 }
 
 /** One message of an agent conversation; [role] is "user" or "assistant". */
-data class ChatTurn(val role: String, val content: String)
+data class ChatTurn(val role: String, val content: String, val reasoning: String? = null)
 
 @Serializable
 private data class ChatMessage(val role: String, val content: String)
@@ -75,7 +83,11 @@ private data class ChatChoice(
 )
 
 @Serializable
-private data class ChatDelta(val content: String? = null)
+private data class ChatDelta(
+    val content: String? = null,
+    val reasoning_content: String? = null,
+    val reasoning: String? = null,
+)
 
 @Serializable
 private data class ChatResponse(val choices: List<ChatChoice> = emptyList(), val error: ApiErrorDetail? = null)
@@ -111,9 +123,15 @@ class AiService(private val settings: SettingsStore) : AiGateway {
     private fun fixedSession(endpoint: AiEndpoint): AiGateway {
         return object : AiGateway {
             override suspend fun complete(system: String, user: String): String =
-                request(endpoint, system, listOf(ChatTurn("user", user))) {}
+                request(endpoint, system, listOf(ChatTurn("user", user)), {}, {})
             override suspend fun streamChat(system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit): String =
-                request(endpoint, system, history, onText)
+                request(endpoint, system, history, onText, {})
+            override suspend fun streamChat(
+                system: String,
+                history: List<ChatTurn>,
+                onText: suspend (String) -> Unit,
+                onReasoning: suspend (String) -> Unit,
+            ): String = request(endpoint, system, history, onText, onReasoning)
         }
     }
 
@@ -127,13 +145,21 @@ class AiService(private val settings: SettingsStore) : AiGateway {
 
     override suspend fun streamChat(
         system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit,
-    ): String = request(AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value), system, history, onText)
+    ): String = request(AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value), system, history, onText, {})
+
+    override suspend fun streamChat(
+        system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit, onReasoning: suspend (String) -> Unit,
+    ): String = request(AiEndpoint(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value), system, history, onText, onReasoning)
 
     override suspend fun testConnection(endpoint: AiEndpoint, onText: suspend (String) -> Unit): String =
-        request(endpoint, PROBE_PROMPT, listOf(ChatTurn("user", PROBE_MESSAGE)), onText)
+        request(endpoint, PROBE_PROMPT, listOf(ChatTurn("user", PROBE_MESSAGE)), onText, {})
 
     private suspend fun request(
-        endpoint: AiEndpoint, system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit,
+        endpoint: AiEndpoint,
+        system: String,
+        history: List<ChatTurn>,
+        onText: suspend (String) -> Unit,
+        onReasoning: suspend (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val key = endpoint.apiKey.trim()
         if (key.isEmpty()) throw AiException("未配置 API Key，请先填写", missingKey = true)
@@ -161,8 +187,10 @@ class AiService(private val settings: SettingsStore) : AiGateway {
             call.execute().use { response ->
                 if (!response.isSuccessful) throw apiError(response.code, response.body.string())
                 val answer = StringBuilder()
+                val reasoning = StringBuilder()
                 var finished = false
                 var done = false
+                val isJson = response.header("Content-Type").orEmpty().contains("application/json", ignoreCase = true)
                 response.body.charStream().buffered().use { reader ->
                     val event = StringBuilder()
                     suspend fun consume() {
@@ -176,6 +204,12 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                             throw AiException(it.message ?: "AI 服务中断了输出")
                         }
                         val choice = reply.choices.firstOrNull() ?: return
+                        val thought = choice.delta?.reasoning_content ?: choice.delta?.reasoning
+                            ?: choice.message?.reasoning_content ?: choice.message?.reasoning
+                        if (!thought.isNullOrEmpty() && reasoning.length < 32_000) {
+                            reasoning.append(thought)
+                            onReasoning(reasoning.toString())
+                        }
                         (choice.delta?.content ?: choice.message?.content)?.takeIf { it.isNotEmpty() }?.let {
                             answer.append(it)
                             onText(answer.toString())
@@ -186,22 +220,34 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                             finished = true
                         }
                     }
-                    while (!done) {
-                        currentCoroutineContext().ensureActive()
-                        val line = reader.readLine() ?: break
-                        when {
-                            line.isEmpty() -> consume()
-                            line.startsWith("data:") -> {
-                                if (event.isNotEmpty()) event.append('\n')
-                                event.append(line.substring(5).removePrefix(" "))
-                            }
-                            line.trimStart().startsWith("{") && event.isEmpty() -> {
-                                // Non-SSE JSON fallback from compatible gateways that ignore stream=true.
-                                event.append(line)
+                    if (isJson) {
+                        val buffer = CharArray(4_096)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            event.append(buffer, 0, count)
+                            if (event.length > 256_000) throw AiException("AI 返回内容过长，请缩短问题后重试")
+                        }
+                        consume()
+                    } else {
+                        while (!done) {
+                            currentCoroutineContext().ensureActive()
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.isEmpty() -> consume()
+                                line.startsWith("data:") -> {
+                                    if (event.isNotEmpty()) event.append('\n')
+                                    event.append(line.substring(5).removePrefix(" "))
+                                }
+                                line.trimStart().startsWith("{") && event.isEmpty() -> {
+                                    // Non-SSE JSON fallback from compatible gateways that ignore stream=true.
+                                    event.append(line)
+                                }
                             }
                         }
+                        if (!done && event.isNotEmpty()) consume()
                     }
-                    if (!done && event.isNotEmpty()) consume()
                 }
                 if (!done && !finished) throw AiException("AI 输出意外中断，请重试")
                 answer.toString().trim('\r', '\n').takeIf { it.isNotEmpty() }

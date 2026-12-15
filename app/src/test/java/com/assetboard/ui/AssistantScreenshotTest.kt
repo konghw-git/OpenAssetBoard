@@ -18,7 +18,9 @@ import com.assetboard.PinnedClock
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.ai.AssistantConversation
 import com.assetboard.data.ai.AssistantMessage
+import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.ui.assistant.AssistantContent
 import com.assetboard.ui.assistant.AssistantState
@@ -60,6 +62,51 @@ class AssistantScreenshotTest {
     @Test
     @Config(qualifiers = "w320dp-h880dp-xxhdpi")
     fun narrowLargeTextDark() = conversation(ThemeMode.DARK, "assistant-narrow-dark", 1.3f)
+
+    @Test fun richMarkdownTraceAndActionProposalLight() = richConversation(ThemeMode.LIGHT, "assistant-rich-light")
+
+    @Test fun richMarkdownTraceAndActionProposalDark() = richConversation(ThemeMode.DARK, "assistant-rich-dark")
+
+    private fun richConversation(mode: ThemeMode, name: String) {
+        val markdown = """
+            ### 本月支出概览
+
+            | 分类 | 金额 | 占比 |
+            | --- | --- | --- |
+            | 餐饮与日常采购 | ¥1,280.00 | 56.0% |
+            | 交通 | ¥320.00 | 14.0% |
+
+            > 以上依据本地已记录账单统计，不包含未录入的零星现金支出。
+            > 建议先核对大额消费账户余额，再规划下月预算。
+        """.trimIndent()
+        val action = AssistantActionProposal(
+            id = "bill-1",
+            kind = "record_bill",
+            title = "记一笔支出",
+            summary = "餐饮 -38.00 元 · 微信零钱",
+            fields = linkedMapOf("类型" to "支出", "金额" to "-38.00 元", "分类" to "餐饮", "账户" to "微信零钱", "日期" to "2026-10-25"),
+        )
+        val steps = listOf(
+            AssistantToolStep("s1", "read_assets", "查阅资产与趋势", status = "done"),
+            AssistantToolStep("s2", "read_bills", "查阅账单收支", detail = "2026-10-01 ~ 2026-10-25", status = "done"),
+        )
+        val message = AssistantMessage(
+            id = "rich-answer",
+            role = "assistant",
+            text = markdown,
+            reasoning = "先并行核对总资产结构与近 30 天分类支出，再为这笔咖啡生成待确认记账卡片。",
+            steps = steps,
+            actions = listOf(action),
+            actionStates = mapOf(action.id to "pending"),
+        )
+        val conversation = AssistantConversation(
+            "rich", "分析支出并记账", listOf(message), scopes = setOf("assets", "todos", "diary", "notes"), createdAt = 1, updatedAt = 2,
+        )
+        show(mode, AssistantState(true, listOf(conversation), conversation.id))
+        compose.onNodeWithText("确认执行").assertIsDisplayed()
+        compose.onNodeWithText("本月支出概览").assertIsDisplayed()
+        capture(name)
+    }
 
     private fun conversation(mode: ThemeMode, name: String, fontScale: Float = 1f) {
         val source = AssistantSource(

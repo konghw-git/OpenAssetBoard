@@ -2,30 +2,52 @@ package com.assetboard.data.ai
 
 import com.assetboard.AppContainer
 import com.assetboard.data.BodySave
+import com.assetboard.data.CountdownRepository
 import com.assetboard.data.DiaryEntry
 import com.assetboard.data.DiaryRepository
 import com.assetboard.data.DiarySession
 import com.assetboard.data.EditorRegistry
+import com.assetboard.data.FlowKind
+import com.assetboard.data.FoodRepository
+import com.assetboard.data.GoalRepository
+import com.assetboard.data.HabitRepository
+import com.assetboard.data.HealthRepository
 import com.assetboard.data.LedgerRepository
+import com.assetboard.data.MoneyFlow
 import com.assetboard.data.Note
 import com.assetboard.data.NoteRepository
+import com.assetboard.data.NoteSession
+import com.assetboard.data.NoteText
+import com.assetboard.data.StaleAction
+import com.assetboard.data.TodoDraft
 import com.assetboard.data.TodoRepository
+import com.assetboard.data.WeekRepository
+import com.assetboard.data.Weeks
 import com.assetboard.data.WriteGate
+import com.assetboard.data.WriteRejected
+import com.assetboard.data.net.WeatherService
 import com.assetboard.data.newId
 import com.assetboard.domain.AiAgent
 import com.assetboard.domain.AppClock
+import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.Bills
+import com.assetboard.domain.Countdowns
+import com.assetboard.domain.Dates
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.Ledger
+import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
+import com.assetboard.domain.Mood
+import com.assetboard.domain.health.Energy
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.domain.todo.TodoViews
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -35,10 +57,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+
+/** Outcome of confirming a non-diary structured write action proposal. */
+sealed interface ActionApplyResult {
+    data class Applied(val summary: String, val source: AssistantSource? = null) : ActionApplyResult
+    data class Conflict(val reason: String) : ActionApplyResult
+}
 
 /**
- * One run's scoped access to local records. Results are bounded pages; no backup or whole-library
- * export is sent to the model. Write proposals remain inert until the user confirms the exact one.
+ * One run's scoped access to local records across assets, bills, todos, diary, life stats, and notes.
+ * Results are bounded; write proposals remain inert until the user explicitly confirms them.
  */
 class AssistantTools internal constructor(
     private val ledger: LedgerRepository,
@@ -48,10 +77,18 @@ class AssistantTools internal constructor(
     private val editors: EditorRegistry,
     private val gate: WriteGate,
     scopes: Set<String> = DEFAULT_SCOPES,
+    private val habits: HabitRepository? = null,
+    private val health: HealthRepository? = null,
+    private val food: FoodRepository? = null,
+    private val countdowns: CountdownRepository? = null,
+    private val weeks: WeekRepository? = null,
+    private val goal: GoalRepository? = null,
 ) {
     constructor(container: AppContainer, scopes: Set<String> = DEFAULT_SCOPES) : this(
         container.repository, container.todos, container.diary, container.notes,
         container.editors, container.gate, scopes,
+        container.habits, container.health, container.food,
+        container.countdowns, container.weeks, container.goal,
     )
 
     private val allowed = scopes.toSet()
@@ -59,26 +96,40 @@ class AssistantTools internal constructor(
     private val sourceRecords = linkedMapOf<Pair<String, String>, AssistantSource>()
     private val stagedSources = linkedMapOf<Pair<String, String>, AssistantSource>()
     private val proposalRecords = linkedMapOf<String, DiaryProposal>()
+    private val actionRecords = linkedMapOf<String, PendingAction>()
     private val consumed = mutableSetOf<String>()
     private val applyLock = Mutex()
     private val toolLock = Mutex()
     private val diaryReads = mutableMapOf<String, DiaryRead>()
+
     val sources: List<AssistantSource> get() = synchronized(sourceRecords) { sourceRecords.values.toList() }
     val proposals: List<DiaryProposal> get() = synchronized(proposalRecords) { proposalRecords.values.toList() }
+    val actions: List<AssistantActionProposal> get() = synchronized(actionRecords) { actionRecords.values.map { it.proposal } }
 
     init { require(allowed.all { it in DEFAULT_SCOPES }) { "未知的数据范围" } }
 
     fun tools(): List<AiAgent.Tool> = buildList {
-        if ("assets" in allowed) add(tool("read_assets", "assets", "读取本地账本计算的资产、负债、基金等账户余额和更新时间；用户提到账户或基金时须先读取再回答（结果不是实时行情）", "offset: 从 0 开始的账户序号（可省）", setOf("offset"), ::readAssets))
-        if ("todos" in allowed) add(tool("read_todos", "todos", "读取待办标记、日期与备注；规划优先级或有限时间安排时先读取全部未完成，不传 date，以免漏掉未排期重要项；仅用户明确查询某日视图时才按日期筛选", "status: open/completed/all（默认 open）；date: yyyy-MM-dd（可省，规划时默认不传）；offset: 序号（可省）", setOf("status", "date", "offset"), ::readTodos))
+        if ("assets" in allowed) {
+            add(tool("read_assets", "assets", "读取本地账本的资产负债汇总、净资产目标、近期盘点趋势与各账户余额和盈亏（非实时行情）", "offset: 从 0 开始的账户序号（可省）", setOf("offset"), ::readAssets))
+            add(tool("read_bills", "assets", "读取日期区间内的记账收支明细与分类汇总（默认最近 30 天），支持按收支类型和关键词筛选", "from/to: yyyy-MM-dd（可省）；kind: expense/income/all；query: 关键词（可省）；offset: 序号（可省）", setOf("from", "to", "kind", "query", "offset"), ::readBills))
+            add(tool("propose_bill", "assets", "生成等待用户确认的记账提案（支出或收入），用户确认前不会写库", "kind: expense/income（必填）；amountYuan: 金额元（必填）；category: 分类名或键（可省）；accountId: 账户id（可省）；date: yyyy-MM-dd（可省，默认今天）；note: 备注（可省）", setOf("kind", "amountYuan", "category", "accountId", "date", "note"), ::proposeBill))
+        }
+        if ("todos" in allowed) {
+            add(tool("read_todos", "todos", "读取待办事项、日期、清单与备注；规划优先级时默认不传 date 读取全部未完成项", "status: open/completed/all（默认 open）；date: yyyy-MM-dd（可省）；query: 关键词（可省）；offset: 序号（可省）", setOf("status", "date", "query", "offset"), ::readTodos))
+            add(tool("propose_todo", "todos", "生成等待用户确认的新建待办提案，用户确认前不会写库", "title: 标题（必填）；planDate/deadline: yyyy-MM-dd（可省）；important: true/false（可省）；listName: 清单名（可省）；notes: 备注（可省）", setOf("title", "planDate", "deadline", "important", "listName", "notes"), ::proposeTodo))
+            add(tool("propose_complete_todo", "todos", "生成等待用户确认的“标记待办完成”提案（需先通过 read_todos 获取真实 id）", "id: 待办真实 id（必填）", setOf("id"), ::proposeCompleteTodo))
+        }
         if ("diary" in allowed) {
-            add(tool("read_diary", "diary", "读取指定日期日记；长文按字符分页，修改前必须读完全部原文；未保存的编辑会明确标记", "date: yyyy-MM-dd（必填）；offset: 字符位置（可省）", setOf("date", "offset"), ::readDiary))
-            add(tool("search_diaries", "diary", "按关键词检索日记原文，返回真实日期及匹配片段", "query: 关键词（必填）；from/to: yyyy-MM-dd（可省）；offset: 结果序号（可省）", setOf("query", "from", "to", "offset"), ::searchDiaries))
+            add(tool("read_diary", "diary", "读取指定日期日记原文（含当天心情、天气、打卡、体重饮食概览）；修改前必须读完目标日期原文", "date: yyyy-MM-dd（必填）；offset: 字符位置（可省）", setOf("date", "offset"), ::readDiary))
+            add(tool("read_diaries_range", "diary", "一次读取一段日期（默认最近 7 天，最多 31 天）的日记摘录与每日心情/天气/打卡概览，适合周回顾与总结", "from/to: yyyy-MM-dd（可省，默认近 7 天）", setOf("from", "to"), ::readDiariesRange))
+            add(tool("search_diaries", "diary", "按关键词检索日记原文（支持近似词兜底），返回真实日期与匹配片段", "query: 关键词（必填）；from/to: yyyy-MM-dd（可省）；offset: 结果序号（可省）", setOf("query", "from", "to", "offset"), ::searchDiaries))
+            add(tool("read_life_summary", "diary", "读取一段时间内的每日指标打卡统计、体重体脂、饮食热量、倒数日清单与最近周复盘", "from/to: yyyy-MM-dd（可省，默认近 7 天）", setOf("from", "to"), ::readLifeSummary))
             add(tool("propose_diary", "diary", "生成等待用户确认的日记修改预览，不保存、不删除；须先完整读取同一天日记", "date: yyyy-MM-dd（必填）；body: 建议替换后的完整正文（必填，最多 30000 字符）", setOf("date", "body"), ::proposeDiary))
         }
         if ("notes" in allowed) {
-            add(tool("search_notes", "notes", "检索笔记并返回真实来源与片段；整句无匹配时有限尝试核心关键词，近似候选须核对原文；不填关键词时浏览最近笔记；按序号翻页", "query: 关键词（可省或空）；offset: 结果序号（可省）", setOf("query", "offset"), ::searchNotes))
-            add(tool("read_note", "notes", "读取真实笔记 id 的原文；长文按字符分页", "id: 笔记 id（必填）；offset: 字符位置（可省）", setOf("id", "offset"), ::readNote))
+            add(tool("search_notes", "notes", "检索笔记并返回真实来源、主题与片段；支持近似关键词兜底，省略关键词浏览最近笔记", "query: 关键词（可省或空）；offset: 结果序号（可省）", setOf("query", "offset"), ::searchNotes))
+            add(tool("read_note", "notes", "读取真实笔记 id 的全文；长文按字符分页", "id: 笔记 id（必填）；offset: 字符位置（可省）", setOf("id", "offset"), ::readNote))
+            add(tool("propose_note", "notes", "生成等待用户确认的新建笔记或向已有笔记追加内容的提案，确认前不写库", "mode: create/append（必填）；content: 笔记正文或追加内容（必填）；noteId: append 时必填；topicName: 可选主题名", setOf("mode", "noteId", "content", "topicName"), ::proposeNote))
         }
     }
 
@@ -93,7 +144,8 @@ class AssistantTools internal constructor(
         stagedSources.clear()
         val result = run(values)
         requireCurrentEpoch()
-        val items = (Json.parseToJsonElement(result) as JsonObject)["items"] as? JsonArray
+        val parsed = Json.parseToJsonElement(result) as JsonObject
+        val items = parsed["items"] as? JsonArray
         val returnedIds = items?.mapNotNull { item ->
             val row = item as JsonObject
             ((row["id"] ?: row["date"]) as? JsonPrimitive)?.content
@@ -107,22 +159,51 @@ class AssistantTools internal constructor(
     } }
 
     /** Only previews minted by this instance can be applied; restored chat history is read-only. */
-    suspend fun apply(proposal: DiaryProposal): BodySave = applyLock.withLock {
+    suspend fun apply(proposal: DiaryProposal, editedAfter: String? = null): BodySave = applyLock.withLock {
         requireScope("diary")
         if (synchronized(proposalRecords) { proposalRecords[proposal.id] } != proposal || proposal.id in consumed) {
             return@withLock BodySave.Conflict("这份建议已失效或已处理，请重新生成")
+        }
+        val finalAfter = (editedAfter ?: proposal.after).trimEnd()
+        if (finalAfter.isBlank() || finalAfter.length > MAX_BODY) {
+            return@withLock BodySave.Conflict("日记正文不能为空且不能超过 $MAX_BODY 字符")
         }
         if (gate.epochNow() != epoch.value || gate.frozen.value) {
             return@withLock BodySave.Conflict("数据已恢复或同步更新，请重新生成建议")
         }
         val result = withContext(epoch) {
             diary.applyAssistantProposal(
-                strictDate(proposal.date), proposal.entryId, proposal.expectedRev, proposal.before, proposal.after,
+                strictDate(proposal.date), proposal.entryId, proposal.expectedRev, proposal.before, finalAfter,
             )
         }
         if (result is BodySave.Saved) consumed += proposal.id
         result
     }
+
+    /** Apply a confirmed non-diary write proposal minted by this instance, through repositories and WriteGate. */
+    suspend fun applyAction(proposal: AssistantActionProposal): ActionApplyResult = applyLock.withLock {
+        val pending = synchronized(actionRecords) { actionRecords[proposal.id] }
+        if (pending == null || pending.proposal != proposal || proposal.id in consumed) {
+            return@withLock ActionApplyResult.Conflict("这份操作建议已失效或已处理，请重新生成")
+        }
+        requireScope(pending.scope)
+        if (gate.epochNow() != epoch.value || gate.frozen.value) {
+            return@withLock ActionApplyResult.Conflict("数据已恢复或同步更新，请重新生成建议")
+        }
+        val outcome = try {
+            withContext(epoch) { pending.apply() }
+        } catch (e: StaleAction) {
+            ActionApplyResult.Conflict(e.message ?: "记录已发生变化")
+        } catch (e: WriteRejected) {
+            ActionApplyResult.Conflict(e.message ?: "数据已恢复或同步更新")
+        } catch (e: LedgerException) {
+            ActionApplyResult.Conflict(e.message ?: "当前记录状态不允许执行此操作")
+        }
+        if (outcome is ActionApplyResult.Applied) consumed += proposal.id
+        outcome
+    }
+
+    // ------------------------------------------------------------ read tools
 
     private suspend fun readAssets(args: Map<String, String>): String {
         val offset = offset(args)
@@ -180,6 +261,17 @@ class AssistantTools internal constructor(
                 }
             }
         }
+        val netWorthGoal = goal?.observe()?.first()
+        val series = data.netWorthSeries()
+        val recentPoints = series.takeLast(8).mapIndexed { i, p ->
+            val prevIdx = series.size - minOf(series.size, 8) + i - 1
+            val prev = series.getOrNull(prevIdx)
+            buildJsonObject {
+                put("date", localDate(p.snapshot.at)?.toString())
+                put("netWorthYuan", Money.format(p.netWorth))
+                if (prev != null) put("changeFromPrevYuan", Money.format(p.netWorth - prev.netWorth, signed = true))
+            }
+        }
         return buildJsonObject {
             put("asOf", Instant.ofEpochMilli(now).toString())
             put("asOfLocalDate", localNow.toLocalDate().toString())
@@ -191,26 +283,103 @@ class AssistantTools internal constructor(
                 put("accountsWithoutFlowRecords", recordDates.values.count { it.flowAt == null })
                 put("oldestLatestRecordLocalDate", latestDates.minOrNull()?.toString())
                 put("newestLatestRecordLocalDate", latestDates.maxOrNull()?.toString())
-                put("basis", "本次查询日期不等于记录日期。汇总覆盖全部未停用账户，不限当前分页；每个账户的最近已记录日期见对应明细。记录日期为估值或流水的业务生效日期，不是本次查询时间，也不是实际录入时间。")
+                put("basis", "本次查询日期不等于记录日期。汇总覆盖全部未停用账户，不限当前分页；每个账户的最近已记录日期见对应明细。")
                 put("summary", "查询日期：${localNow.toLocalDate()}；该日期有估值或流水记录的账户为 $accountsRecordedToday/${accounts.size} 个。" +
                     if (accountsRecordedToday == 0) "没有当日记录，不能称为当日更新后的余额。" else "不能据此称所有账户均已在当日更新。")
             })
             put("basis", "本地已记录的余额，不是银行实时余额；盈亏基于已录入估值和流水，不代表全部资产变化")
             put("pnlBasis", "recordedCumulativePnlYuan 是余额减净投入 netInvestedYuan 的账本累计盈亏；净投入由期初成本加期初之后的净资金投入构成。期初成本可以来自建账前的真实持有成本，累计盈亏可能包含期初已带入的盈亏。baselineAt 只是账本起点，不是购入日期或收益产生期间；即便期初与最近估值在同一天，也不能据此断言首日、昨日或一天赚了这些金额。它不是单日收益，也不是实时收益。")
             put("recordTimeBasis", "lastRecordAt 是最近估值时间与最近流水时间的较晚者；它不证明存在流水。lastFlowAt 为 null 表示该账户没有已记录流水。时间戳带 Z 的为 UTC，请结合 timeZone 解读本地日期。")
-            put("assetsYuan", Money.format(totals.assets)); put("liabilitiesYuan", Money.format(-totals.liabilities))
+            put("assetsYuan", Money.format(totals.assets))
+            put("liabilitiesYuan", Money.format(-totals.liabilities))
             put("netWorthYuan", Money.format(totals.netWorth))
             put("availableCashYuan", Money.format(liquidity.cash))
             put("investmentAssetsYuan", Money.format(liquidity.invested))
             put("lockedNonInvestmentYuan", Money.format(liquidity.locked))
+            if (netWorthGoal != null) {
+                put("netWorthGoalYuan", Money.format(netWorthGoal))
+                if (netWorthGoal > 0) put("goalProgressPercent", Money.percent(totals.netWorth, netWorthGoal))
+            }
+            if (recentPoints.isNotEmpty()) put("recentStocktakes", JsonArray(recentPoints))
             put("liquidityBasis", "可用现金排除投资账户和未解锁账户；投资账户的锁定期另见 lockedUntil，不应当作现金")
             put("repaymentBasis", "用本账本内两个都计入净资产的账户偿还本金时，付款账户资产与负债同额减少，净资产不变；若从现金账户付款，付款账户的现金余额实际减少相同金额（从可用现金账户付款，可用现金同额减少）；这不是现金不变的账户重分类。利息与手续费另计。不能把负债余额凭空清零称为还款，也不能称为净资产增加。")
-            put("allocationBasis", "资产配置占比的分母统一为总资产 assetsYuan，不是净资产 netWorthYuan；负债与不计入总额的账户不计算资产占比，总资产不大于 0 时占比为 null。")
+            put("allocationBasis", "资产配置占比的分母统一为总资产 assetsYuan，不是净资产 netWorthYuan。")
             put("availableCashShareOfTotalAssets", if (totals.assets > 0) Money.percent(liquidity.cash, totals.assets) else null)
             put("investmentShareOfTotalAssets", if (totals.assets > 0) Money.percent(liquidity.invested, totals.assets) else null)
             put("lockedNonInvestmentShareOfTotalAssets", if (totals.assets > 0) Money.percent(liquidity.locked, totals.assets) else null)
             put("lastStocktakeAt", data.snapshots.maxOfOrNull { it.at }?.let { Instant.ofEpochMilli(it).toString() })
-            listPage(offset, accounts.size, rows, maxRowCharacters = 7_500)
+            listPage(offset, accounts.size, rows, maxRowCharacters = 7_000)
+        }.toString()
+    }
+
+    private suspend fun readBills(args: Map<String, String>): String {
+        val today = AppClock.today()
+        val to = args["to"]?.let(::strictDate) ?: today
+        val from = args["from"]?.let(::strictDate) ?: to.minusDays(29)
+        require(!from.isAfter(to)) { "from 不能晚于 to" }
+        require(ChronoUnit.DAYS.between(from, to) <= 366) { "账单查询范围最多 366 天" }
+        val kind = args["kind"] ?: "all"
+        require(kind in setOf("expense", "income", "all")) { "kind 仅支持 expense、income、all" }
+        val query = args["query"].orEmpty().trim()
+        require(query.length <= 100) { "query 不能超过 100 字符" }
+        val offset = offset(args)
+        val data = ledger.loadOnce()
+        val zone = AppClock.clock.zone
+        val matched = data.flows.filter { f ->
+            if (!f.kind.isBill) return@filter false
+            if (kind == "expense" && f.kind != FlowKind.EXPENSE) return@filter false
+            if (kind == "income" && f.kind != FlowKind.INCOME) return@filter false
+            val d = Instant.ofEpochMilli(f.at).atZone(zone).toLocalDate()
+            if (d.isBefore(from) || d.isAfter(to)) return@filter false
+            if (query.isEmpty()) true else {
+                f.note.orEmpty().contains(query, ignoreCase = true) ||
+                    Bills.category(f).label.contains(query, ignoreCase = true) ||
+                    data.accountById[Bills.accountOf(f)]?.name.orEmpty().contains(query, ignoreCase = true)
+            }
+        }.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt })
+
+        val totalExpense = matched.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
+        val totalIncome = matched.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount }
+        fun categoryShares(targetKind: FlowKind) = matched.filter { it.kind == targetKind }
+            .groupBy { Bills.category(it) }
+            .map { (cat, list) -> Triple(cat.label, list.sumOf { it.amount }, list.size) }
+            .sortedByDescending { it.second }
+            .take(10)
+            .map { (label, sum, count) ->
+                buildJsonObject {
+                    put("category", label)
+                    put("totalYuan", Money.format(sum))
+                    put("count", count)
+                }
+            }
+
+        source("assets", "bills", "资产与账单 ($from ~ $to)", "支出 ${Money.format(totalExpense)} 元 · 收入 ${Money.format(totalIncome)} 元")
+        val page = matched.drop(offset).take(LIST_PAGE).map { flow ->
+            val d = Instant.ofEpochMilli(flow.at).atZone(zone).toLocalDate()
+            val acctId = Bills.accountOf(flow)
+            val acctName = acctId?.let { data.accountById[it]?.name }.orEmpty()
+            buildJsonObject {
+                put("id", flow.id)
+                put("date", d.toString())
+                put("kind", if (flow.kind == FlowKind.INCOME) "income" else "expense")
+                put("category", Bills.category(flow).label)
+                put("amountYuan", Money.format(flow.amount))
+                put("account", acctName)
+                put("note", flow.note.orEmpty().take(160))
+            }
+        }
+        return buildJsonObject {
+            put("from", from.toString())
+            put("to", to.toString())
+            put("kind", kind)
+            if (query.isNotEmpty()) put("query", query)
+            put("billCount", matched.size)
+            put("totalExpenseYuan", Money.format(totalExpense))
+            put("totalIncomeYuan", Money.format(totalIncome))
+            put("netBalanceYuan", Money.format(totalIncome - totalExpense, signed = true))
+            put("expenseByCategory", JsonArray(categoryShares(FlowKind.EXPENSE)))
+            put("incomeByCategory", JsonArray(categoryShares(FlowKind.INCOME)))
+            listPage(offset, matched.size, page, maxRowCharacters = 6_500)
         }.toString()
     }
 
@@ -219,6 +388,8 @@ class AssistantTools internal constructor(
         val status = args["status"] ?: "open"
         require(status in setOf("open", "completed", "all")) { "status 仅支持 open、completed、all" }
         val date = args["date"]?.let(::strictDate)
+        val query = args["query"].orEmpty().trim()
+        require(query.length <= 100) { "query 不能超过 100 字符" }
         val data = todos.loadOnce()
         val rows = data.todos.filter { todo ->
             todo.deletedAt == null && when (status) {
@@ -227,7 +398,10 @@ class AssistantTools internal constructor(
                 else -> true
             } && (date == null || if (TodoViews.isLogged(todo)) {
                 todo.completedAt?.let { TodoViews.localDate(it) == date } == true
-            } else TodoViews.inToday(todo, date))
+            } else TodoViews.inToday(todo, date)) && (query.isEmpty() ||
+                todo.title.contains(query, ignoreCase = true) ||
+                todo.notes.contains(query, ignoreCase = true) ||
+                data.listById[todo.listId]?.name.orEmpty().contains(query, ignoreCase = true))
         }.sortedWith(compareBy({ !it.important }, { it.deadline ?: "9999" }, { it.planDate ?: "9999" }, { it.sortOrder }, { it.id }))
         val page = rows.drop(offset).take(LIST_PAGE).map { todo ->
             source("todo", todo.id, todo.title, todo.notes.take(EXCERPT))
@@ -249,15 +423,17 @@ class AssistantTools internal constructor(
                 }))
             }
         }
+        val activeLists = data.lists.filter { it.archivedAt == null }.map { it.name.take(80) }
         return buildJsonObject {
-            put("filter", "status=$status；date=${date ?: "不限"}；排序为重要标记、截止日、计划日，不自动修改优先级")
+            put("filter", "status=$status；date=${date ?: "不限"}；排序为重要标记、截止日、计划日")
             put("hasStructuredDurationEstimates", false)
-            put("durationBasis", "待办没有结构化预计耗时。不能从标题、重要标记或截止日推定耗时，也禁止替任务编造具体分钟数（包括“限时几分钟内完成”或猜测“是否只需几分钟搞定”）；用户未给估时时，先按记录给出优先顺序，再请用户补充耗时，或说明在可用时间内按优先级先推进第一项但不承诺能完成。只有备注明确记录的耗时可以引用。")
+            put("durationBasis", "待办没有结构化预计耗时。不能从标题、重要标记或截止日推定耗时，也禁止替任务编造具体分钟数；用户未给估时时先按记录给出优先顺序，再请用户补充耗时。")
             put("planningBasis", if (status == "open") {
-                "返回顺序是列表排序，不是必须照做的执行次序；说明依据时一律用中文“截止日期”“计划日期”“重要标记”，不得输出英文键名。无截止日表示时间约束未知，不能称为没有时间缓冲。" +
-                    if (date != null) "本次仅筛选所选日期，可能遗漏未排期的重要事项；安排优先级或有限时段时应另查不带日期的全部未完成项。"
-                    else "本次包含未排期的重要事项，规划时应综合比较；不要仅因用户说今天有空就缩成今日视图。"
-            } else "已完成事项按实际完成记录判断；计划日期和标题本身不证明已经完成。")
+                "返回顺序是列表排序，不是必须照做的执行次序；无截止日仅表示未设置。" +
+                    if (date != null) "本次仅筛选所选日期，可能遗漏未排期的重要事项；安排优先级时应另查不带日期的全部未完成项。"
+                    else "本次包含未排期的重要事项，规划时应综合比较。"
+            } else "已完成事项按实际完成记录判断。")
+            if (activeLists.isNotEmpty()) put("availableLists", JsonArray(activeLists.map(::JsonPrimitive)))
             listPage(offset, rows.size, page)
         }.toString()
     }
@@ -278,6 +454,7 @@ class AssistantTools internal constructor(
             diaryReads[date.toString()] = read.copy(through = if (offset <= through) maxOf(through, textPageEnd(body, offset)) else through)
         } else diaryReads.remove(date.toString())
         source("diary", date.toString(), "$date 日记", body.take(EXCERPT))
+        val dayContext = dayContextJson(date, entry)
         return buildJsonObject {
             put("date", date.toString()); put("entryId", entry?.id)
             put("weekday", Recurrence.weekName(date.dayOfWeek)); put("weekdayIso", date.dayOfWeek.value)
@@ -285,14 +462,166 @@ class AssistantTools internal constructor(
             put("unsavedEditor", pending.isNotEmpty())
             put("canPropose", pending.isEmpty() && body.length <= MAX_BODY && diaryReads[date.toString()]?.through == body.length)
             put("notice", if (pending.isNotEmpty()) "以下是尚未保存的编辑原文；请先保存并重新读取，再提出修改" else "修改前须读取全部分页；提出建议不会保存")
+            if (dayContext.isNotEmpty()) put("dayContext", dayContext)
             textPage(body, offset)
         }.toString()
+    }
+
+    private suspend fun readDiariesRange(args: Map<String, String>): String {
+        val today = AppClock.today()
+        val to = args["to"]?.let(::strictDate) ?: today
+        val from = args["from"]?.let(::strictDate) ?: to.minusDays(6)
+        require(!from.isAfter(to)) { "from 不能晚于 to" }
+        require(ChronoUnit.DAYS.between(from, to) <= 31) { "批量读取日记范围最多 31 天" }
+        val entries = diary.observeBetween(from, to).first().filter { it.deletedAt == null }.sortedByDescending { it.date }
+        val rows = entries.map { entry ->
+            val d = LocalDate.parse(entry.date)
+            val preview = entry.body.take(400)
+            source("diary", entry.date, "${entry.date} 日记", entry.body.take(EXCERPT))
+            val ctx = dayContextJson(d, entry)
+            buildJsonObject {
+                put("date", entry.date)
+                put("weekday", Recurrence.weekName(d.dayOfWeek))
+                put("excerpt", preview)
+                put("excerptOnly", entry.body.length > 400)
+                put("bodyLength", entry.body.length)
+                if (ctx.isNotEmpty()) put("dayContext", ctx)
+            }
+        }
+        val page = boundedRows(rows, maxCharacters = 8_500)
+        return buildJsonObject {
+            put("from", from.toString())
+            put("to", to.toString())
+            put("totalDays", ChronoUnit.DAYS.between(from, to) + 1)
+            put("diaryCount", rows.size)
+            put("returned", page.size)
+            put("hasMore", page.size < rows.size)
+            put("notice", if (page.size < rows.size) {
+                "因长度限制仅返回最近 ${page.size}/${rows.size} 篇摘要，请缩小日期范围查看其余日记；修改某天日记前仍须用 read_diary 读完该日全文。"
+            } else {
+                "摘要仅用于回顾；修改某天日记前仍须用 read_diary 读完该日全文。"
+            })
+            put("items", JsonArray(page))
+        }.toString()
+    }
+
+    private suspend fun readLifeSummary(args: Map<String, String>): String {
+        val today = AppClock.today()
+        val to = args["to"]?.let(::strictDate) ?: today
+        val from = args["from"]?.let(::strictDate) ?: to.minusDays(6)
+        require(!from.isAfter(to)) { "from 不能晚于 to" }
+        require(ChronoUnit.DAYS.between(from, to) <= 31) { "生活汇总范围最多 31 天" }
+        val days = generateSequence(from) { it.plusDays(1) }.takeWhile { !it.isAfter(to) }.toList()
+
+        val habitItems = if (habits != null) {
+            val doneByLabel = linkedMapOf<String, Int>()
+            val dueByLabel = linkedMapOf<String, Int>()
+            for (d in days) {
+                val h = habits.observeDay(d).first()
+                for (item in h.shown) {
+                    dueByLabel[item.label] = (dueByLabel[item.label] ?: 0) + 1
+                    if (item.key in h.checked) doneByLabel[item.label] = (doneByLabel[item.label] ?: 0) + 1
+                }
+            }
+            dueByLabel.map { (label, due) ->
+                buildJsonObject {
+                    put("habit", label)
+                    put("done", doneByLabel[label] ?: 0)
+                    put("due", due)
+                }
+            }
+        } else emptyList()
+
+        val healthItems = if (health != null) {
+            days.mapNotNull { d ->
+                health.onDate(d)?.let { m ->
+                    buildJsonObject {
+                        put("date", d.toString())
+                        put("weightKg", "%.1f".format(m.weightG / 1000.0))
+                        m.bodyFatBp?.let { put("bodyFatPercent", "%.1f".format(it / 100.0)) }
+                        m.note?.takeIf { it.isNotBlank() }?.let { put("note", it.take(100)) }
+                    }
+                }
+            }
+        } else emptyList()
+
+        val foodItems = if (food != null) {
+            days.mapNotNull { d ->
+                val list = food.onDate(d)
+                if (list.isEmpty()) null else buildJsonObject {
+                    val kcal = list.sumOf { Energy.energyOf(it) } / 1000.0
+                    put("date", d.toString())
+                    put("totalKcal", "%.0f".format(kcal))
+                    put("entries", list.take(6).mapNotNull { it.name?.takeIf(String::isNotBlank) }.joinToString("、").take(160))
+                }
+            }
+        } else emptyList()
+
+        val countdownItems = if (countdowns != null) {
+            countdowns.all().take(12).map { c ->
+                val target = LocalDate.parse(c.date)
+                val next = if (c.yearly) Countdowns.nextOccurrence(target, today) else target
+                val left = ChronoUnit.DAYS.between(today, next)
+                buildJsonObject {
+                    put("title", c.title.take(100))
+                    put("date", c.date)
+                    put("yearly", c.yearly)
+                    put("daysRemaining", left)
+                }
+            }
+        } else emptyList()
+
+        val weekReviewBody = weeks?.reviewOf(Weeks.start(to))?.body?.take(1_200).orEmpty()
+
+        return buildJsonObject {
+            put("from", from.toString())
+            put("to", to.toString())
+            put("habits", JsonArray(habitItems))
+            put("health", JsonArray(healthItems))
+            put("food", JsonArray(foodItems))
+            put("countdowns", JsonArray(countdownItems))
+            if (weekReviewBody.isNotBlank()) {
+                put("weekReviewStart", Weeks.start(to).toString())
+                put("weekReview", weekReviewBody)
+            }
+        }.toString()
+    }
+
+    private suspend fun dayContextJson(date: LocalDate, entry: DiaryEntry?): JsonObject = buildJsonObject {
+        Mood.of(entry?.mood)?.label?.let { put("mood", it) }
+        entry?.let { w ->
+            val temps = when {
+                w.tempMin != null && w.tempMax != null -> "${w.tempMin!!.toInt()}~${w.tempMax!!.toInt()}°C"
+                w.tempMax != null -> "${w.tempMax!!.toInt()}°C"
+                w.tempMin != null -> "${w.tempMin!!.toInt()}°C"
+                else -> null
+            }
+            val desc = listOfNotNull(WeatherService.describe(w.weatherCode).ifBlank { null }, temps, w.city)
+                .joinToString("，")
+            if (desc.isNotBlank()) put("weather", desc)
+        }
+        habits?.observeDay(date)?.first()?.takeIf { it.shown.isNotEmpty() }?.let { h ->
+            put("habits", "${h.done}/${h.due}：" + h.shown.joinToString("、") {
+                it.label + if (it.key in h.checked) "✓" else "✗"
+            })
+        }
+        health?.onDate(date)?.let { m ->
+            put("health", listOfNotNull(
+                "${"%.1f".format(m.weightG / 1000.0)}kg",
+                m.bodyFatBp?.let { "体脂 ${"%.1f".format(it / 100.0)}%" },
+            ).joinToString("，"))
+        }
+        food?.onDate(date)?.takeIf { it.isNotEmpty() }?.let { items ->
+            val kcal = items.sumOf { Energy.energyOf(it) } / 1000.0
+            put("food", "${items.size} 笔，共 ${"%.0f".format(kcal)} kcal")
+        }
     }
 
     private suspend fun searchNotes(args: Map<String, String>): String {
         val query = args["query"].orEmpty().trim()
         require(query.length <= 100) { "query 不能超过 100 字符" }
         val offset = offset(args)
+        val topicsById = notes.observeTopics().first().associateBy { it.id }
         val exact = if (query.isEmpty()) {
             notes.observeNotes().first().filter { it.deletedAt == null }
                 .sortedWith(compareByDescending<Note> { it.updatedAt }.thenBy { it.id })
@@ -307,6 +636,7 @@ class AssistantTools internal constructor(
             source("note", note.id, note.title, snippet)
             buildJsonObject {
                 put("id", note.id); put("title", note.title.take(160)); put("excerpt", snippet)
+                note.topicId?.let { topicsById[it]?.name }?.let { put("topic", it.take(80)) }
                 put("excerptOnly", snippet != note.body); put("bodyLength", note.body.length)
                 put("updatedAt", Instant.ofEpochMilli(note.updatedAt).toString())
                 if (approximate != null) put("matchedTerms", JsonArray(matched.map { JsonPrimitive(it) }))
@@ -317,28 +647,18 @@ class AssistantTools internal constructor(
             base.forEach { (key, value) -> put(key, value) }
             put("searchMode", when { query.isEmpty() -> "recent"; approximate != null -> "approximate_keywords"; else -> "exact" })
             put("candidateLimited", approximate?.limited == true)
+            if (topicsById.isNotEmpty()) put("availableTopics", JsonArray(topicsById.values.map { JsonPrimitive(it.name.take(80)) }))
             if (approximate != null) {
-                put("notice", "原查询没有连续匹配；以下仅为近似关键词候选，不保证表达同一意思，必须核对来源原文。" +
+                put("notice", "原查询没有连续匹配；以下仅为近似关键词候选，必须核对来源原文。" +
                     if (approximate.limited) "候选检索已达上限，不是全部笔记；hasMore 只表示本批候选是否还有下一页，请缩小或更换关键词继续查找。"
                     else "hasMore 只表示本批关键词候选是否还有下一页，不能据此断言不存在其他相关笔记。")
             }
         }.toString()
     }
 
-    /** A bounded lexical fallback, not an embedding or a claim to understand the whole library. */
     private suspend fun approximateNotes(query: String): ApproximateNotes {
-        val raw = NOTE_TOKENS.findAll(query).map { it.value }.toList()
-        val identifiers = raw.filter { word -> word.any(Char::isDigit) }.distinct()
-        val cores = raw.mapNotNull { token ->
-            val word = if (token.any { it.code in 0x3400..0x9fff }) {
-                NOTE_FILLERS.fold(token) { value, filler -> value.replace(filler, "") }.trim('的', '了', '我', '想', '请', '把', '是', '在')
-            } else token.lowercase(java.util.Locale.ROOT)
-            word.takeIf { it.length >= 2 && it !in NOTE_GENERIC }
-        }.distinct()
-        val pairs = cores.filter { it.all { char -> char.code in 0x3400..0x9fff } }.flatMap { word ->
-            word.windowed(2).filter { it !in NOTE_GENERIC }
-        }
-        val terms = (identifiers + cores + pairs).distinct().take(MAX_NOTE_TERMS)
+        val terms = extractTerms(query)
+        val identifiers = NOTE_TOKENS.findAll(query).map { it.value }.filter { word -> word.any(Char::isDigit) }.distinct().toList()
         val candidates = linkedMapOf<String, Note>()
         var limited = false
         for (term in terms) {
@@ -346,7 +666,6 @@ class AssistantTools internal constructor(
                 .filter { it.deletedAt == null }
             if (found.size > NOTE_CANDIDATES_PER_TERM) limited = true
             found.take(NOTE_CANDIDATES_PER_TERM).forEach { note ->
-                // Numbers and reference codes remain literal: a missing ID must not match a generic word.
                 if (identifiers.all { note.body.contains(it, ignoreCase = true) }) candidates[note.id] = note
             }
         }
@@ -361,14 +680,32 @@ class AssistantTools internal constructor(
         return ApproximateNotes(ranked.take(MAX_NOTE_CANDIDATES), terms, limited || ranked.size > MAX_NOTE_CANDIDATES)
     }
 
+    private fun extractTerms(query: String): List<String> {
+        val raw = NOTE_TOKENS.findAll(query).map { it.value }.toList()
+        val identifiers = raw.filter { word -> word.any(Char::isDigit) }.distinct()
+        val cores = raw.mapNotNull { token ->
+            val word = if (token.any { it.code in 0x3400..0x9fff }) {
+                NOTE_FILLERS.fold(token) { value, filler -> value.replace(filler, "") }.trim('的', '了', '我', '想', '请', '把', '是', '在')
+            } else token.lowercase(java.util.Locale.ROOT)
+            word.takeIf { it.length >= 2 && it !in NOTE_GENERIC }
+        }.distinct()
+        val pairs = cores.filter { it.all { char -> char.code in 0x3400..0x9fff } }.flatMap { word ->
+            word.windowed(2).filter { it !in NOTE_GENERIC }
+        }
+        return (identifiers + cores + pairs).distinct().take(MAX_NOTE_TERMS)
+    }
+
     private suspend fun readNote(args: Map<String, String>): String {
         val id = required(args, "id", 200)
         val offset = offset(args, MAX_OFFSET)
         val note = notes.note(id)?.takeIf { it.deletedAt == null } ?: throw IllegalArgumentException("笔记不存在或已删除")
         require(offset <= note.body.length) { "offset 超出正文长度，请从 0 重新读取" }
+        val topicName = note.topicId?.let { tid -> notes.observeTopics().first().firstOrNull { it.id == tid }?.name }
         source("note", note.id, note.title, note.body.drop(offset).take(EXCERPT))
         return buildJsonObject {
-            put("id", note.id); put("title", note.title.take(160)); put("updatedAt", Instant.ofEpochMilli(note.updatedAt).toString())
+            put("id", note.id); put("title", note.title.take(160))
+            topicName?.let { put("topic", it.take(80)) }
+            put("updatedAt", Instant.ofEpochMilli(note.updatedAt).toString())
             textPage(note.body, offset)
         }.toString()
     }
@@ -379,9 +716,29 @@ class AssistantTools internal constructor(
         val from = args["from"]?.let(::strictDate)
         val to = args["to"]?.let(::strictDate)
         require(from == null || to == null || !from.isAfter(to)) { "from 不能晚于 to" }
-        val matches = diary.searchResults(query, from, to, offset + SEARCH_PAGE + 1).first().filter { it.deletedAt == null }
+        val exact = diary.searchResults(query, from, to, offset + SEARCH_PAGE + 1).first().filter { it.deletedAt == null }
+        val (matches, approxTerms) = if (exact.isNotEmpty()) {
+            exact to emptyList()
+        } else {
+            val terms = extractTerms(query)
+            val candidates = linkedMapOf<String, DiaryEntry>()
+            for (term in terms) {
+                diary.searchResults(term, from, to, 16).first().filter { it.deletedAt == null }
+                    .forEach { candidates[it.id] = it }
+            }
+            val ranked = candidates.values.sortedByDescending { entry ->
+                terms.count { entry.body.contains(it, ignoreCase = true) }
+            }
+            ranked to terms
+        }
         val page = matches.drop(offset).take(SEARCH_PAGE).map { entry ->
-            val snippet = excerpt(entry.body, query)
+            val anchor = if (approxTerms.isEmpty()) query else {
+                approxTerms.filter { entry.body.contains(it, ignoreCase = true) }
+                    .minByOrNull { entry.body.indexOf(it, ignoreCase = true) }
+                    ?: approxTerms.firstOrNull()
+                    ?: query
+            }
+            val snippet = excerpt(entry.body, anchor)
             source("diary", entry.date, "${entry.date} 日记", snippet)
             buildJsonObject {
                 put("date", entry.date); put("entryId", entry.id); put("excerpt", snippet)
@@ -390,6 +747,8 @@ class AssistantTools internal constructor(
         }
         return searchPage(query, offset, matches.size, page)
     }
+
+    // ------------------------------------------------------------ write proposals (confirmation required)
 
     private suspend fun proposeDiary(args: Map<String, String>): String {
         val date = strictDate(required(args, "date", 10))
@@ -412,6 +771,218 @@ class AssistantTools internal constructor(
             put("notice", "仅生成修改预览。用户点击确认前不会改变日记，不得声称已保存。")
         }.toString()
     }
+
+    private suspend fun proposeTodo(args: Map<String, String>): String {
+        val title = required(args, "title", 200).trim()
+        val planDate = args["planDate"]?.takeIf { it.isNotBlank() }?.let(::strictDate)
+        val deadline = args["deadline"]?.takeIf { it.isNotBlank() }?.let(::strictDate)
+        val important = args["important"]?.equals("true", ignoreCase = true) == true
+        val notesText = args["notes"].orEmpty().trim().take(2_000)
+        val listName = args["listName"]?.trim()?.takeIf { it.isNotEmpty() }
+        val data = todos.loadOnce()
+        val matchedList = listName?.let { name ->
+            data.lists.firstOrNull { it.archivedAt == null && it.name.equals(name, ignoreCase = true) }
+        }
+        val fields = linkedMapOf<String, String>()
+        fields["标题"] = title
+        planDate?.let { fields["计划日期"] = it.toString() }
+        deadline?.let { fields["截止日期"] = it.toString() }
+        if (important) fields["重要"] = "标星重要"
+        matchedList?.let { fields["清单"] = it.name }
+        if (notesText.isNotEmpty()) fields["备注"] = notesText.take(120)
+        val summary = buildString {
+            append(title)
+            val meta = listOfNotNull(
+                planDate?.let { "计划 $it" },
+                deadline?.let { "截止 $it" },
+                if (important) "重要" else null,
+                matchedList?.name,
+            )
+            if (meta.isNotEmpty()) append(" · ").append(meta.joinToString(" · "))
+        }
+        val proposal = AssistantActionProposal(
+            id = newId(),
+            kind = "create_todo",
+            title = "新建待办",
+            summary = summary,
+            fields = fields,
+        )
+        registerAction(proposal, scope = "todos") {
+            val id = todos.create(
+                TodoDraft(
+                    title = title,
+                    notes = notesText,
+                    listId = matchedList?.id,
+                    planDate = planDate,
+                    deadline = deadline,
+                    important = important,
+                ),
+            )
+            ActionApplyResult.Applied("已新建待办「$title」", AssistantSource("todo", id, title, notesText.take(EXCERPT)))
+        }
+        return proposalReply(proposal.id, "仅生成新建待办预览，用户点击确认后才会写入。")
+    }
+
+    private suspend fun proposeCompleteTodo(args: Map<String, String>): String {
+        val id = required(args, "id", 200).trim()
+        val todo = todos.todo(id)?.takeIf { it.deletedAt == null } ?: throw IllegalArgumentException("待办不存在或已删除")
+        require(TodoViews.isOpen(todo)) { "这条待办已经完成或结束" }
+        val expectedSeq = todo.stateSeq
+        val proposal = AssistantActionProposal(
+            id = newId(),
+            kind = "complete_todo",
+            title = "标记完成待办",
+            summary = todo.title,
+            fields = linkedMapOf("待办" to todo.title),
+        )
+        registerAction(proposal, scope = "todos") {
+            val latest = todos.todo(id)?.takeIf { it.deletedAt == null }
+                ?: return@registerAction ActionApplyResult.Conflict("这条待办已被删除")
+            if (!TodoViews.isOpen(latest)) {
+                return@registerAction ActionApplyResult.Conflict("这条待办已经完成")
+            }
+            if (latest.stateSeq != expectedSeq) {
+                return@registerAction ActionApplyResult.Conflict("这条待办在确认前已被修改")
+            }
+            todos.complete(id, expectedSeq)
+            ActionApplyResult.Applied("已完成待办「${todo.title}」", AssistantSource("todo", id, todo.title))
+        }
+        return proposalReply(proposal.id, "仅生成完成待办预览，用户点击确认后才会标记完成。")
+    }
+
+    private suspend fun proposeBill(args: Map<String, String>): String {
+        val kindStr = required(args, "kind", 20).lowercase()
+        require(kindStr in setOf("expense", "income")) { "kind 仅支持 expense 或 income" }
+        val isIncome = kindStr == "income"
+        val flowKind = if (isIncome) FlowKind.INCOME else FlowKind.EXPENSE
+        val amountRaw = required(args, "amountYuan", 24).trim().removePrefix("¥").removePrefix("￥")
+        val amountCents = Money.parse(amountRaw)?.takeIf { it > 0 } ?: throw IllegalArgumentException("金额必须是大于 0 的数字")
+        val date = args["date"]?.takeIf { it.isNotBlank() }?.let(::strictDate) ?: AppClock.today()
+        val note = args["note"]?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
+        val data = ledger.loadOnce()
+        val usable = Bills.usableAccounts(data)
+        val requestedAccountId = args["accountId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val account = if (requestedAccountId != null) {
+            usable.firstOrNull { it.id == requestedAccountId }
+                ?: throw IllegalArgumentException("指定的账户不可用于记账或不存在")
+        } else {
+            val suggestedId = Bills.suggestAccount(data, null)
+            usable.firstOrNull { it.id == suggestedId }
+                ?: throw IllegalArgumentException("当前没有可用于记账的非投资账户，请先在资产页添加账户")
+        }
+        val catArg = args["category"]?.trim().orEmpty()
+        val categories = Bills.categories(isIncome)
+        val category = categories.firstOrNull { it.key.equals(catArg, ignoreCase = true) || it.label == catArg }
+            ?: categories.last()
+        val signedYuan = "${if (isIncome) "+" else "-"}${Money.format(amountCents)} 元"
+        val fields = linkedMapOf(
+            "类型" to flowKind.label,
+            "金额" to signedYuan,
+            "分类" to category.label,
+            "账户" to account.name,
+            "日期" to date.toString(),
+        )
+        if (note != null) fields["备注"] = note
+        val proposal = AssistantActionProposal(
+            id = newId(),
+            kind = "record_bill",
+            title = "记一笔${flowKind.label}",
+            summary = "${category.label} $signedYuan · ${account.name}" + (note?.let { " · $it" } ?: ""),
+            fields = fields,
+        )
+        registerAction(proposal, scope = "assets") {
+            val now = AppClock.millis()
+            val at = Bills.at(date, now, now, AppClock.clock.zone)
+            val flow = MoneyFlow(
+                id = newId(),
+                kind = flowKind,
+                fromAccountId = if (isIncome) null else account.id,
+                toAccountId = if (isIncome) account.id else null,
+                amount = amountCents,
+                at = at,
+                note = note,
+                createdAt = now,
+                category = category.key,
+            )
+            ledger.saveBill(flow, before = null)
+            ActionApplyResult.Applied(
+                "已记一笔${flowKind.label}：${category.label} $signedYuan（${account.name}）",
+                AssistantSource("account", account.id, account.name, "${category.label} $signedYuan"),
+            )
+        }
+        return proposalReply(proposal.id, "仅生成记账预览，用户点击确认后才会写入账本。")
+    }
+
+    private suspend fun proposeNote(args: Map<String, String>): String {
+        val mode = required(args, "mode", 20).lowercase()
+        require(mode in setOf("create", "append")) { "mode 仅支持 create 或 append" }
+        val content = required(args, "content", MAX_BODY).trim()
+        if (mode == "create") {
+            val topicName = args["topicName"]?.trim()?.takeIf { it.isNotEmpty() }
+            val matchedTopic = topicName?.let { name ->
+                notes.observeTopics().first().firstOrNull { it.name.equals(name, ignoreCase = true) }
+            }
+            val title = NoteText.title(content)
+            val fields = linkedMapOf("标题" to title, "内容预览" to content.take(180))
+            matchedTopic?.let { fields["主题"] = it.name }
+            val proposal = AssistantActionProposal(
+                id = newId(),
+                kind = "create_note",
+                title = "新建笔记",
+                summary = title + (matchedTopic?.let { " · ${it.name}" } ?: ""),
+                fields = fields,
+            )
+            registerAction(proposal, scope = "notes") {
+                val id = notes.create(content, source = null, topicId = matchedTopic?.id)
+                ActionApplyResult.Applied("已新建笔记「$title」", AssistantSource("note", id, title, content.take(EXCERPT)))
+            }
+            return proposalReply(proposal.id, "仅生成新建笔记预览，用户点击确认后才会保存。")
+        } else {
+            val noteId = required(args, "noteId", 200).trim()
+            val note = notes.note(noteId)?.takeIf { it.deletedAt == null } ?: throw IllegalArgumentException("目标笔记不存在或已删除")
+            require(editors.none { it is NoteSession && it.noteId == noteId && it.dirty }) { "这篇笔记有未保存的编辑，请先保存后再追加" }
+            val expectedRev = note.bodyRev
+            val fields = linkedMapOf("目标笔记" to note.title, "追加内容" to content.take(180))
+            val proposal = AssistantActionProposal(
+                id = newId(),
+                kind = "append_note",
+                title = "追加到笔记",
+                summary = "追加到「${note.title}」",
+                fields = fields,
+            )
+            registerAction(proposal, scope = "notes") {
+                val latest = notes.note(noteId)?.takeIf { it.deletedAt == null }
+                    ?: return@registerAction ActionApplyResult.Conflict("这篇笔记已被删除")
+                if (editors.any { it is NoteSession && it.noteId == noteId && it.dirty }) {
+                    return@registerAction ActionApplyResult.Conflict("这篇笔记正在编辑中，请先保存后再操作")
+                }
+                when (val saved = notes.saveBody(noteId, expectedRev, NoteText.join(latest.body, content), emptyList(), latest.topicId)) {
+                    is BodySave.Saved -> ActionApplyResult.Applied(
+                        "已追加内容到笔记「${latest.title}」",
+                        AssistantSource("note", noteId, latest.title, content.take(EXCERPT)),
+                    )
+                    is BodySave.Conflict -> ActionApplyResult.Conflict(saved.reason)
+                }
+            }
+            return proposalReply(proposal.id, "仅生成追加笔记预览，用户点击确认后才会写入。")
+        }
+    }
+
+    private fun registerAction(proposal: AssistantActionProposal, scope: String, apply: suspend () -> ActionApplyResult) {
+        synchronized(actionRecords) {
+            require(actionRecords.size < MAX_ACTIONS) { "本轮操作建议已达到上限，请先处理已有建议" }
+            actionRecords[proposal.id] = PendingAction(proposal, scope, apply)
+        }
+    }
+
+    private fun proposalReply(id: String, notice: String): String = buildJsonObject {
+        put("proposalId", id)
+        put("status", "awaiting_user_confirmation")
+        put("saved", false)
+        put("notice", notice)
+    }.toString()
+
+    // ------------------------------------------------------------ helpers
 
     private fun requireScope(scope: String) { require(scope in allowed) { "未允许访问${scopeLabel(scope)}" } }
     private fun requireCurrentEpoch() {
@@ -447,7 +1018,6 @@ class AssistantTools internal constructor(
         put("nextOffset", if (end < body.length) JsonPrimitive(end) else JsonNull)
     }
 
-    /** Account for JSON escaping too: control-heavy text must not be truncated by the agent. */
     private fun textPageEnd(body: String, offset: Int): Int {
         var low = offset
         var high = minOf(body.length, offset + TEXT_PAGE)
@@ -490,6 +1060,7 @@ class AssistantTools internal constructor(
     }
 
     private data class DiaryRead(val entry: DiaryEntry?, val body: String, val through: Int)
+    private data class PendingAction(val proposal: AssistantActionProposal, val scope: String, val apply: suspend () -> ActionApplyResult)
     private data class AccountRecordDates(val valuationAt: Long?, val flowAt: Long?, val hasRecordOnQueryDate: Boolean) {
         val lastAt: Long? get() = listOfNotNull(valuationAt, flowAt).maxOrNull()
     }
@@ -510,6 +1081,7 @@ class AssistantTools internal constructor(
         private const val MAX_SEARCH_OFFSET = 10_000
         private const val MAX_OFFSET = 1_000_000
         private const val MAX_PROPOSALS = 4
+        private const val MAX_ACTIONS = 8
         private const val EXCERPT = 220
         private const val NOTE_LIMIT = 500
         private const val DAY_MS = 86_400_000L

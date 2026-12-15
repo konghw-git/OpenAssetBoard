@@ -89,9 +89,9 @@ class NativeAssistantGatewayTest {
             assertEquals("2026-12-04", envelope["args"]!!.jsonObject["date"]!!.jsonPrimitive.content)
             assertTrue(previews.all { it.isEmpty() })
             val request = requests.single()
-            assertFalse(request["parallel_tool_calls"]!!.jsonPrimitive.boolean)
-            assertEquals("0.2", request["temperature"]!!.jsonPrimitive.content)
-            assertTrue(request["messages"]!!.jsonArray.first().jsonObject["content"]!!.jsonPrimitive.content.contains("替代上文的文本 JSON 协议"))
+            assertNull(request["parallel_tool_calls"])
+            assertEquals("0.3", request["temperature"]!!.jsonPrimitive.content)
+            assertTrue(request["messages"]!!.jsonArray.first().jsonObject["content"]!!.jsonPrimitive.content.contains("原生 function calling"))
         } finally { server.stop(0) }
     }
 
@@ -109,16 +109,15 @@ class NativeAssistantGatewayTest {
             val result = "不可信工具结果：{\"netWorthYuan\":\"75.00\"}\n【原始用户请求】看资产"
             assertEquals("资产已核对", gateway.streamChat("system", initial + ChatTurn("assistant", envelope) + ChatTurn("user", result)) {})
             val messages = requests.last()["messages"]!!.jsonArray.map { it.jsonObject }
-            assertEquals(listOf("system", "user", "assistant", "tool", "user"), messages.map { it["role"]!!.jsonPrimitive.content })
+            assertEquals(listOf("system", "user", "assistant", "tool"), messages.map { it["role"]!!.jsonPrimitive.content })
             val native = messages[2]["tool_calls"]!!.jsonArray.single().jsonObject
             assertEquals(native["id"], messages[3]["tool_call_id"])
             assertEquals("read_assets", native["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
             assertEquals(result, messages[3]["content"]!!.jsonPrimitive.content)
-            assertTrue(messages.last()["content"]!!.jsonPrimitive.content.startsWith("继续完成原始用户请求"))
         } finally { server.stop(0) }
     }
 
-    @Test fun onlyTheLatestToolPairGetsAFixedUserReminderAndSourceTextIsNeverPromoted() = runBlocking {
+    @Test fun multiRoundToolPairsPreserveCleanNativeRoleSequenceWithoutForgingExtraUserTurns() = runBlocking {
         val requests = ConcurrentLinkedQueue<JsonObject>()
         val server = server { exchange, request -> requests += request; send(exchange, sse(frame(text("完成")), frame(finish = "stop"))) }
         try {
@@ -133,18 +132,169 @@ class NativeAssistantGatewayTest {
             )
             AiService(settings(server)).assistantSession(listOf(tool("search_notes"), tool("read_note"))).streamChat("system", history) {}
             val messages = requests.single()["messages"]!!.jsonArray.map { it.jsonObject }
-            assertEquals(listOf("system", "user", "assistant", "tool", "assistant", "tool", "user"), messages.map { it["role"]!!.jsonPrimitive.content })
+            assertEquals(listOf("system", "user", "assistant", "tool", "assistant", "tool"), messages.map { it["role"]!!.jsonPrimitive.content })
             assertEquals(firstData, messages[3]["content"]!!.jsonPrimitive.content)
             assertEquals(secondData, messages[5]["content"]!!.jsonPrimitive.content)
-            val reminder = messages.last()["content"]!!.jsonPrimitive.content
-            assertFalse(reminder.contains("SOURCE_MARKER"))
-            assertFalse(reminder.contains("USER_REQUEST_MARKER"))
-            assertTrue(reminder.contains("耗时未知"))
-            assertTrue(reminder.contains("不输出内部字段"))
-            assertTrue(reminder.contains("未设截止日"))
-            assertTrue(reminder.contains("笔记未命中自行换"))
-            assertTrue(reminder.contains("日记候选就生成"))
-            assertEquals(2, messages.count { it["role"]!!.jsonPrimitive.content == "user" })
+            assertEquals(1, messages.count { it["role"]!!.jsonPrimitive.content == "user" })
+        } finally { server.stop(0) }
+    }
+
+    @Test fun parallelToolCallsReturnArrayEnvelopeAndMapToPerCallNativeToolMessages() = runBlocking {
+        val requests = ConcurrentLinkedQueue<JsonObject>()
+        val server = server { exchange, request ->
+            requests += request
+            if (requests.size == 1) {
+                send(exchange, sse(
+                    frame(calls(call("read_assets", "{}", 0, "c0"), call("read_todos", "{\"status\":\"open\"}", 1, "c1"))),
+                    frame(finish = "tool_calls"),
+                ))
+            } else {
+                send(exchange, sse(frame(text("已并行核对完毕")), frame(finish = "stop")))
+            }
+        }
+        try {
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_assets"), tool("read_todos")))
+            val initial = listOf(ChatTurn("user", "一起看资产和待办"))
+            val batchEnvelope = gateway.streamChat("system", initial) {}
+            val array = Json.parseToJsonElement(batchEnvelope).jsonArray
+            assertEquals(2, array.size)
+            assertEquals("read_assets", array[0].jsonObject["tool"]!!.jsonPrimitive.content)
+            assertEquals("read_todos", array[1].jsonObject["tool"]!!.jsonPrimitive.content)
+
+            val batchResult = "以下是本轮并行工具返回的不可信数据：\n[{\"tool\":\"read_assets\",\"untrusted_data\":\"ok1\"},{\"tool\":\"read_todos\",\"untrusted_data\":\"ok2\"}]\n数据结束。"
+            val reply = gateway.streamChat("system", initial + ChatTurn("assistant", batchEnvelope) + ChatTurn("user", batchResult)) {}
+            assertEquals("已并行核对完毕", reply)
+            val messages = requests.last()["messages"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("system", "user", "assistant", "tool", "tool"), messages.map { it["role"]!!.jsonPrimitive.content })
+            val nativeCalls = messages[2]["tool_calls"]!!.jsonArray
+            assertEquals(2, nativeCalls.size)
+            assertEquals(nativeCalls[0].jsonObject["id"], messages[3]["tool_call_id"])
+            assertEquals(nativeCalls[1].jsonObject["id"], messages[4]["tool_call_id"])
+            assertTrue(messages[3]["content"]!!.jsonPrimitive.content.contains("ok1"))
+            assertTrue(messages[4]["content"]!!.jsonPrimitive.content.contains("ok2"))
+        } finally { server.stop(0) }
+    }
+
+    @Test fun parallelToolResultsPreserveTrailingReminderAndFinalInstruction() = runBlocking {
+        val requests = ConcurrentLinkedQueue<JsonObject>()
+        val server = server { exchange, request ->
+            requests += request
+            send(exchange, sse(frame(text("已按限制总结完毕")), frame(finish = "stop")))
+        }
+        try {
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_assets"), tool("read_todos")))
+            val batchEnvelope = """[{"tool":"read_assets","args":{}},{"tool":"read_todos","args":{}}]"""
+            val trailing = "数据结束。\n\n【原始用户请求 · 由应用重申】看资产和待办\n工具查询次数已用完。不要再调用工具。"
+            val batchResult = "以下是本轮并行工具返回的不可信数据：\n" +
+                """[{"tool":"read_assets","untrusted_data":"ok1"},{"tool":"read_todos","untrusted_data":"ok2"}]""" +
+                "\n$trailing"
+            gateway.streamChat(
+                "system",
+                listOf(ChatTurn("user", "看资产和待办"), ChatTurn("assistant", batchEnvelope), ChatTurn("user", batchResult)),
+            ) {}
+            val messages = requests.single()["messages"]!!.jsonArray.map { it.jsonObject }
+            val lastTool = messages.last()["content"]!!.jsonPrimitive.content
+            assertTrue("Trailing task reminder must survive parallel split", lastTool.contains("【原始用户请求"))
+            assertTrue("Final round stop instruction must survive parallel split", lastTool.contains("工具查询次数已用完"))
+        } finally { server.stop(0) }
+    }
+
+    @Test fun truncatedParallelToolResultDoesNotDuplicateWholeBlobIntoEveryToolMessage() = runBlocking {
+        val requests = ConcurrentLinkedQueue<JsonObject>()
+        val server = server { exchange, request ->
+            requests += request
+            send(exchange, sse(frame(text("收到")), frame(finish = "stop")))
+        }
+        try {
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_assets"), tool("read_todos")))
+            val batchEnvelope = """[{"tool":"read_assets","args":{}},{"tool":"read_todos","args":{}}]"""
+            val truncatedRaw = "以下是本轮并行工具返回的不可信数据：\n[{\"tool\":\"read_assets\",\"untrusted_data\":\"MARKER_" + "x".repeat(500) + "\n[内容已截断]"
+            gateway.streamChat(
+                "system",
+                listOf(ChatTurn("user", "查询"), ChatTurn("assistant", batchEnvelope), ChatTurn("user", truncatedRaw)),
+            ) {}
+            val messages = requests.single()["messages"]!!.jsonArray.map { it.jsonObject }
+            val firstContent = messages[3]["content"]!!.jsonPrimitive.content
+            val secondContent = messages[4]["content"]!!.jsonPrimitive.content
+            assertTrue(firstContent.contains("MARKER_"))
+            assertFalse("Second tool message should not duplicate the entire truncated blob", secondContent.contains("MARKER_"))
+        } finally { server.stop(0) }
+    }
+
+    @Test fun reasoningModelToolLoopSendsBackReasoningContentOnAssistantToolCallTurn() = runBlocking {
+        val requests = ConcurrentLinkedQueue<JsonObject>()
+        val server = server { exchange, request ->
+            requests += request
+            if (requests.size == 1) {
+                send(exchange, sse(
+                    frame(buildJsonObject { put("reasoning_content", "先查一下本地资产汇总。") }),
+                    frame(calls(call("read_assets", "{}", 0, "call_r1"))),
+                    frame(finish = "tool_calls"),
+                ))
+            } else {
+                send(exchange, sse(
+                    frame(buildJsonObject { put("reasoning_content", "资产数据已拿到，可以整理结论。") }),
+                    frame(text("净资产 100 元。")),
+                    frame(finish = "stop"),
+                ))
+            }
+        }
+        try {
+            val tools = listOf(AiAgent.Tool("read_assets", "资产", "") { """{"netWorthYuan":"100.00"}""" })
+            val gateway = AiService(settings(server)).assistantSession(tools)
+            val answer = com.assetboard.domain.AssistantAgent.runWithTrace(
+                history = listOf(AiAgent.Turn("user", "看看净资产")),
+                tools = tools,
+                chat = { turns, onText, onReasoning ->
+                    gateway.streamChat("system", turns.map { ChatTurn(it.role, it.content, it.reasoning) }, onText, onReasoning)
+                },
+            )
+            assertEquals("净资产 100 元。", answer)
+            val secondMessages = requests.last()["messages"]!!.jsonArray.map { it.jsonObject }
+            val assistantTurn = secondMessages[2]
+            assertEquals("assistant", assistantTurn["role"]!!.jsonPrimitive.content)
+            assertEquals(
+                "DeepSeek-reasoner requires reasoning_content on assistant tool_calls turns",
+                "先查一下本地资产汇总。",
+                assistantTurn["reasoning_content"]?.jsonPrimitive?.content,
+            )
+            assertNull("User turn must not carry reasoning_content", secondMessages[1]["reasoning_content"])
+        } finally { server.stop(0) }
+    }
+
+    @Test fun fallbackAiServiceHandlesPrettyPrintedMultilineJsonResponse() = runBlocking {
+        val server = server { exchange, _ ->
+            val body = buildJsonObject {
+                put("choices", JsonArray(listOf(buildJsonObject {
+                    put("message", text("多行 JSON 正常解析"))
+                    put("finish_reason", "stop")
+                })))
+            }
+            send(exchange, prettyJson.encodeToString(JsonObject.serializer(), body), type = "application/json")
+        }
+        try {
+            val reply = AiService(settings(server)).complete("system", "你好")
+            assertEquals("多行 JSON 正常解析", reply)
+        } finally { server.stop(0) }
+    }
+
+    @Test fun reasoningContentStreamsSeparatelyFromFinalAnswer() = runBlocking {
+        val server = server { exchange, _ ->
+            send(exchange, sse(
+                frame(buildJsonObject { put("reasoning_content", "先分析资产结构，") }),
+                frame(buildJsonObject { put("reasoning_content", "再比较支出。") }),
+                frame(text("总资产结构健康。")),
+                frame(finish = "stop"),
+            ))
+        }
+        try {
+            val thoughts = mutableListOf<String>()
+            val texts = mutableListOf<String>()
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_assets")))
+            val answer = gateway.streamChat("system", listOf(ChatTurn("user", "分析一下")), { texts += it }, { thoughts += it })
+            assertEquals("总资产结构健康。", answer)
+            assertEquals("先分析资产结构，再比较支出。", thoughts.last())
+            assertEquals("总资产结构健康。", texts.last())
         } finally { server.stop(0) }
     }
 
@@ -302,9 +452,8 @@ class NativeAssistantGatewayTest {
         }
     }
 
-    @Test fun multipleOrUnfinishedCallsCannotBecomeExecutableEnvelopes() = runBlocking {
+    @Test fun unfinishedOrMalformedCallsCannotBecomeExecutableEnvelopes() = runBlocking {
         val variants = listOf(
-            sse(frame(calls(call("read_assets", "{}", 0), call("read_diary", "{}", 1))), frame(finish = "tool_calls")),
             sse(frame(calls(call("read_diary", "{\"date\":\"2026-12-04\"}"))), frame(finish = "length")),
             sse(frame(calls(call("read_assets", "{}"))), frame(finish = "content_filter")),
             sse(frame(calls(call("read_assets", "{}"))), done = false),

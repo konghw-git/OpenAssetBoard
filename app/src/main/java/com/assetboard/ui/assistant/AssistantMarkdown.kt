@@ -1,0 +1,557 @@
+package com.assetboard.ui.assistant
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+internal sealed interface MdBlock {
+    data class Heading(val level: Int, val text: String) : MdBlock
+    data class Paragraph(val text: String) : MdBlock
+    data class BulletItem(val indent: Int, val text: String) : MdBlock
+    data class NumberedItem(val indent: Int, val marker: String, val text: String) : MdBlock
+    data class CheckItem(val indent: Int, val checked: Boolean, val text: String) : MdBlock
+    data class Quote(val lines: List<String>) : MdBlock
+    data class CodeBlock(val lang: String, val code: String) : MdBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
+    data object Divider : MdBlock
+}
+
+internal object ChatMarkdownParser {
+    private val HEADING = Regex("""^\s{0,3}(#{1,6})\s+(.*)$""")
+    private val CHECK = Regex("""^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$""")
+    private val BULLET = Regex("""^(\s*)[-*+]\s+(.*)$""")
+    private val NUMBERED = Regex("""^(\s*)(\d+[.)])\s+(.*)$""")
+    private val QUOTE = Regex("""^\s*>\s?(.*)$""")
+    private val DIVIDER = Regex("""^\s*([-*_])(?:\s*\1){2,}\s*$""")
+    private val TABLE_SEP = Regex("""^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$""")
+
+    fun parse(raw: String): List<MdBlock> {
+        val lines = raw.replace("\r\n", "\n").split('\n')
+        val out = mutableListOf<MdBlock>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                i++
+                continue
+            }
+            // Fenced code block
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                val fence = trimmed.take(3)
+                val lang = trimmed.substring(3).trim()
+                val buf = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                    buf += lines[i]
+                    i++
+                }
+                if (i < lines.size) i++
+                out += MdBlock.CodeBlock(lang, buf.joinToString("\n"))
+                continue
+            }
+            // Table: header row + separator row
+            if ('|' in line && i + 1 < lines.size && TABLE_SEP.matches(lines[i + 1])) {
+                val headers = splitTableRow(line)
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size && lines[i].trim().isNotEmpty() && '|' in lines[i]) {
+                    rows += splitTableRow(lines[i])
+                    i++
+                }
+                if (headers.isNotEmpty()) {
+                    out += MdBlock.Table(headers, rows)
+                    continue
+                }
+            }
+            if (DIVIDER.matches(line)) {
+                out += MdBlock.Divider
+                i++
+                continue
+            }
+            HEADING.matchEntire(line)?.let { m ->
+                out += MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim())
+                i++
+                continue
+            }
+            CHECK.matchEntire(line)?.let { m ->
+                out += MdBlock.CheckItem(m.groupValues[1].length / 2, m.groupValues[2] != " ", m.groupValues[3])
+                i++
+                continue
+            }
+            BULLET.matchEntire(line)?.let { m ->
+                out += MdBlock.BulletItem(m.groupValues[1].length / 2, m.groupValues[2])
+                i++
+                continue
+            }
+            NUMBERED.matchEntire(line)?.let { m ->
+                out += MdBlock.NumberedItem(m.groupValues[1].length / 2, m.groupValues[2], m.groupValues[3])
+                i++
+                continue
+            }
+            if (QUOTE.matches(line)) {
+                val qLines = mutableListOf<String>()
+                while (i < lines.size) {
+                    val m = QUOTE.matchEntire(lines[i]) ?: break
+                    qLines += m.groupValues[1]
+                    i++
+                }
+                out += MdBlock.Quote(qLines)
+                continue
+            }
+            // Paragraph: collect contiguous plain lines
+            val para = mutableListOf<String>()
+            while (i < lines.size) {
+                val cur = lines[i]
+                val t = cur.trim()
+                if (t.isEmpty() || t.startsWith("```") || t.startsWith("~~~") ||
+                    DIVIDER.matches(cur) || HEADING.matches(cur) || CHECK.matches(cur) ||
+                    BULLET.matches(cur) || NUMBERED.matches(cur) || QUOTE.matches(cur) ||
+                    ('|' in cur && i + 1 < lines.size && TABLE_SEP.matches(lines[i + 1]))
+                ) break
+                para += cur
+                i++
+            }
+            if (para.isNotEmpty()) out += MdBlock.Paragraph(para.joinToString("\n"))
+        }
+        return out
+    }
+
+    private fun splitTableRow(line: String): List<String> =
+        line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+
+    private val INLINE_TOKEN = Regex(
+        """`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|(?<![*\p{IsLatin}\p{N}_])\*([^*\n]+?)\*(?!\*)""",
+    )
+
+    /** Produces a clean AnnotatedString with zero hidden Word-Joiner characters so copy/paste stays clean. */
+    fun inline(text: String, accent: Color, codeBg: Color): AnnotatedString = buildAnnotatedString {
+        var cursor = 0
+        for (match in INLINE_TOKEN.findAll(text)) {
+            if (match.range.first > cursor) append(text.substring(cursor, match.range.first))
+            val g = match.groups
+            when {
+                g[1] != null -> {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, background = codeBg))
+                    append(g[1]!!.value)
+                    pop()
+                }
+                g[2] != null -> {
+                    val url = g[3]?.value?.trim().orEmpty()
+                    if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = url,
+                                styles = TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                            ),
+                        ) {
+                            append(g[2]!!.value)
+                        }
+                    } else {
+                        append(g[2]!!.value)
+                    }
+                }
+                g[4] != null || g[5] != null -> {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
+                    append((g[4] ?: g[5])!!.value)
+                    pop()
+                }
+                g[6] != null -> {
+                    pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                    append(g[6]!!.value)
+                    pop()
+                }
+                g[7] != null -> {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    append(g[7]!!.value)
+                    pop()
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) append(text.substring(cursor))
+    }
+}
+
+@Composable
+internal fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val blocks = remember(text) { ChatMarkdownParser.parse(text) }
+    val codeBg = cs.surfaceContainerHighest.copy(alpha = 0.72f)
+    SelectionContainer {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            blocks.forEach { block ->
+                when (block) {
+                    is MdBlock.Heading -> {
+                        val style = when (block.level) {
+                            1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            text = remember(block.text, cs.primary, codeBg) { ChatMarkdownParser.inline(block.text, cs.primary, codeBg) },
+                            style = style,
+                            color = cs.onSurface,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
+                        )
+                    }
+                    is MdBlock.Paragraph -> {
+                        Text(
+                            text = remember(block.text, cs.primary, codeBg) { ChatMarkdownParser.inline(block.text, cs.primary, codeBg) },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = cs.onSurface,
+                            lineHeight = 25.sp,
+                        )
+                    }
+                    is MdBlock.BulletItem -> {
+                        Row(
+                            modifier = Modifier.padding(start = (block.indent.coerceAtMost(3) * 14).dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text("•", style = MaterialTheme.typography.bodyLarge, color = cs.primary, fontWeight = FontWeight.Bold, lineHeight = 25.sp)
+                            Text(
+                                text = remember(block.text, cs.primary, codeBg) { ChatMarkdownParser.inline(block.text, cs.primary, codeBg) },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = cs.onSurface,
+                                lineHeight = 25.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.NumberedItem -> {
+                        Row(
+                            modifier = Modifier.padding(start = (block.indent.coerceAtMost(3) * 14).dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(block.marker, style = MaterialTheme.typography.bodyLarge, color = cs.primary, fontWeight = FontWeight.Medium, lineHeight = 25.sp)
+                            Text(
+                                text = remember(block.text, cs.primary, codeBg) { ChatMarkdownParser.inline(block.text, cs.primary, codeBg) },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = cs.onSurface,
+                                lineHeight = 25.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.CheckItem -> {
+                        Row(
+                            modifier = Modifier.padding(start = (block.indent.coerceAtMost(3) * 14).dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                if (block.checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                contentDescription = null,
+                                tint = if (block.checked) cs.primary else cs.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 3.dp).size(18.dp),
+                            )
+                            Text(
+                                text = remember(block.text, cs.primary, codeBg) { ChatMarkdownParser.inline(block.text, cs.primary, codeBg) },
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    textDecoration = if (block.checked) TextDecoration.LineThrough else null,
+                                ),
+                                color = if (block.checked) cs.onSurfaceVariant else cs.onSurface,
+                                lineHeight = 25.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.Quote -> {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.surfaceContainerLow.copy(alpha = 0.7f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .heightIn(min = 20.dp)
+                                    .testTag("markdown-quote-bar")
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(cs.primary.copy(alpha = 0.65f)),
+                            )
+                            Text(
+                                text = remember(block.lines, cs.primary, codeBg) {
+                                    ChatMarkdownParser.inline(block.lines.joinToString("\n"), cs.primary, codeBg)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurfaceVariant,
+                                lineHeight = 22.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.CodeBlock -> CodeBlockCard(block.lang, block.code)
+                    is MdBlock.Table -> MarkdownTable(block.headers, block.rows)
+                    MdBlock.Divider -> HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = cs.outlineVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeBlockCard(lang: String, code: String) {
+    val cs = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainerHighest.copy(alpha = 0.6f),
+        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            DisableSelection {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(cs.surfaceContainerHigh.copy(alpha = 0.65f))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        lang.ifBlank { "代码" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 28.dp),
+                    ) {
+                        Icon(
+                            if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    code,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 20.sp,
+                    ),
+                    color = cs.onSurface,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
+    val cs = MaterialTheme.colorScheme
+    val codeBg = cs.surfaceContainerHighest.copy(alpha = 0.72f)
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val allRows = remember(headers, rows) { listOf(headers) + rows }
+    val rowCount = allRows.size
+    val headerBg = cs.surfaceContainerHigh.copy(alpha = 0.72f)
+    val zebraBg = cs.surfaceContainerLowest.copy(alpha = 0.4f)
+    val dividerColor = cs.outlineVariant.copy(alpha = 0.5f)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surface.copy(alpha = 0.7f),
+        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val minTableWidth = maxWidth
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                Layout(
+                    content = {
+                        // First [rowCount] children render per-row backgrounds and hairline dividers.
+                        for (r in 0 until rowCount) {
+                            val bg = when {
+                                r == 0 -> headerBg
+                                r % 2 == 0 -> zebraBg
+                                else -> Color.Transparent
+                            }
+                            Box(
+                                Modifier
+                                    .background(bg)
+                                    .drawBehind {
+                                        if (r > 0) {
+                                            drawLine(
+                                                color = dividerColor,
+                                                start = Offset(0f, 0f),
+                                                end = Offset(size.width, 0f),
+                                                strokeWidth = 0.5.dp.toPx(),
+                                            )
+                                        }
+                                    },
+                            )
+                        }
+                        // Remaining [rowCount * colCount] children are the table cells in row-major order.
+                        for (r in 0 until rowCount) {
+                            val row = allRows[r]
+                            for (c in 0 until colCount) {
+                                val cell = row.getOrElse(c) { "" }
+                                Text(
+                                    text = remember(cell, cs.primary, codeBg) {
+                                        ChatMarkdownParser.inline(cell, cs.primary, codeBg)
+                                    },
+                                    style = if (r == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = cs.onSurface,
+                                )
+                            }
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val minColPx = 72.dp.roundToPx()
+                    val maxColPx = 180.dp.roundToPx()
+                    val padHPx = 10.dp.roundToPx()
+                    val colGapPx = 12.dp.roundToPx()
+                    val headerPadVPx = 8.dp.roundToPx()
+                    val dataPadVPx = 7.dp.roundToPx()
+                    val minTablePx = minTableWidth.roundToPx()
+
+                    val cellConstraints = Constraints(minWidth = minColPx, maxWidth = maxColPx)
+                    val cells = Array(rowCount) { r ->
+                        Array(colCount) { c ->
+                            measurables[rowCount + r * colCount + c].measure(cellConstraints)
+                        }
+                    }
+                    val colWidths = IntArray(colCount) { c ->
+                        var w = minColPx
+                        for (r in 0 until rowCount) w = maxOf(w, cells[r][c].width)
+                        w
+                    }
+                    val naturalWidth = padHPx * 2 + colWidths.sum() + colGapPx * (colCount - 1)
+                    if (naturalWidth < minTablePx) {
+                        val extra = minTablePx - naturalWidth
+                        val perCol = extra / colCount
+                        for (c in 0 until colCount) colWidths[c] += perCol
+                    }
+                    val rowHeights = IntArray(rowCount) { r ->
+                        val padV = if (r == 0) headerPadVPx else dataPadVPx
+                        var h = 0
+                        for (c in 0 until colCount) h = maxOf(h, cells[r][c].height)
+                        h + padV * 2
+                    }
+                    val totalWidth = maxOf(
+                        constraints.minWidth,
+                        minTablePx,
+                        padHPx * 2 + colWidths.sum() + colGapPx * (colCount - 1),
+                    )
+                    val totalHeight = rowHeights.sum()
+                    val rowBackgrounds = Array(rowCount) { r ->
+                        measurables[r].measure(Constraints.fixed(totalWidth, rowHeights[r]))
+                    }
+                    layout(totalWidth, totalHeight) {
+                        var y = 0
+                        for (r in 0 until rowCount) {
+                            rowBackgrounds[r].placeRelative(0, y)
+                            val padV = if (r == 0) headerPadVPx else dataPadVPx
+                            var x = padHPx
+                            for (c in 0 until colCount) {
+                                cells[r][c].placeRelative(x, y + padV)
+                                x += colWidths[c] + colGapPx
+                            }
+                            y += rowHeights[r]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Lightweight line-level diff model for diary modification previews. */
+internal data class DiffLine(val kind: Char, val text: String)
+
+internal fun computeLineDiff(before: String, after: String): List<DiffLine> {
+    if (before.isBlank()) return after.lines().filter { it.isNotEmpty() }.map { DiffLine('+', it) }
+    val a = before.replace("\r\n", "\n").lines()
+    val b = after.replace("\r\n", "\n").lines()
+    // Fast bounded LCS for normal diaries; fall back to side-by-side summary for very long entries.
+    if (a.size * b.size > 40_000) {
+        return a.map { DiffLine('-', it) } + b.map { DiffLine('+', it) }
+    }
+    val dp = Array(a.size + 1) { IntArray(b.size + 1) }
+    for (i in a.lastIndex downTo 0) {
+        for (j in b.lastIndex downTo 0) {
+            dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+    }
+    val result = mutableListOf<DiffLine>()
+    var i = 0
+    var j = 0
+    while (i < a.size && j < b.size) {
+        when {
+            a[i] == b[j] -> { result += DiffLine(' ', a[i]); i++; j++ }
+            dp[i + 1][j] >= dp[i][j + 1] -> { result += DiffLine('-', a[i]); i++ }
+            else -> { result += DiffLine('+', b[j]); j++ }
+        }
+    }
+    while (i < a.size) { result += DiffLine('-', a[i]); i++ }
+    while (j < b.size) { result += DiffLine('+', b[j]); j++ }
+    return result
+}

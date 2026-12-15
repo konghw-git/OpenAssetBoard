@@ -65,8 +65,8 @@ data class AiProviderPreset(
 
 val AI_PROVIDER_PRESETS = listOf(
     AiProviderPreset("百炼 · Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-    AiProviderPreset("百炼 · DeepSeek", "https://dashscope.aliyuncs.com/compatible-mode/v1", "deepseek-v3"),
-    AiProviderPreset("DeepSeek 官方", "https://api.deepseek.com/v1", "deepseek-chat"),
+    AiProviderPreset("DeepSeek 对话", "https://api.deepseek.com/v1", "deepseek-chat"),
+    AiProviderPreset("DeepSeek 思考", "https://api.deepseek.com/v1", "deepseek-reasoner"),
     AiProviderPreset("硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
     AiProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
 )
