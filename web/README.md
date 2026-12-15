@@ -16,7 +16,7 @@
 | `server.mjs` | 零第三方依赖的 Node.js 24+ HTTP 服务与上游同步服务代理、会话持久化、并发 token 刷新去重 |
 | `public/ledger.js` | 与 Android `domain/Ledger.kt` 同口径的纯前端账本计算模块（余额、净投入、盈亏、趋势、流动性） |
 | `public/app.js` | 原生 ESM 界面渲染、交互式趋势图/环形图联动、搜索筛选与只读账户详情面板 |
-| `public/style.css` | 与 Android 端同源的浅/深双主题样式与 Liquid Glass 浮层（见 [DESIGN.md](../DESIGN.md)） |
+| `public/style.css` | 与 Android 端同源的浅/深双主题样式与 Liquid Glass 浮层（见 [docs/DESIGN.md](../docs/DESIGN.md)） |
 | `public/index.html` · `icon.svg` · `manifest.webmanifest` | 静态入口与 PWA 清单 |
 | `test/ledger.test.mjs` · `test/server.test.mjs` | 账本口径测试与 CSP / 只读路由 / 会话刷新守卫测试 |
 

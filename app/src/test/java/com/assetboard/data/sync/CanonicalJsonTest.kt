@@ -6,11 +6,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.io.File
 
 /**
  * Canonical text and hashing, verified against the RFC 8785 / ECMAScript test vectors in
- * fixtures/sync so every client agrees byte-for-byte on content hashes.
+ * app/src/test/resources/sync so every client agrees byte-for-byte on content hashes.
  */
 class CanonicalJsonTest {
 
@@ -68,13 +67,9 @@ class CanonicalJsonTest {
     }
 
     private fun fixture(name: String): JsonObject {
-        var dir = File(System.getProperty("user.dir")).absoluteFile
-        while (true) {
-            val candidate = File(dir, "fixtures/sync/$name")
-            if (candidate.isFile) {
-                return Json.parseToJsonElement(candidate.readText()) as JsonObject
-            }
-            dir = dir.parentFile ?: error("fixtures/sync/$name not found")
+        val stream = requireNotNull(javaClass.getResourceAsStream("/sync/$name")) {
+            "sync/$name not found on test classpath"
         }
+        return Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }) as JsonObject
     }
 }

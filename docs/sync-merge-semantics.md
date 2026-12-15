@@ -260,7 +260,7 @@ merge(a, b) -> (merged, adjustments[])
 ### 7.3 实现与回归样本
 
 - Kotlin 实现位于 `app/src/main/java/com/assetboard/data/sync/CanonicalJson.kt`（`BackupManager.contentHash` 调用此实现；旧的 `canonicalize` 仅保留给 format 16 `legacy:` 戳回填，不可改动）。
-- 仓库根 `fixtures/sync/canonical-cases.json`（规范化与数字边界用例）与 `fixtures/sync/merge-cases.json`（多场景合并与固定随机种子向量）作为长期回归样本，由 `CanonicalJsonTest`、`MergeTest`、`MergeScenarioTest` 在门禁中校验交换律、幂等性、确定性与性能预算。
+- 测试资源 `app/src/test/resources/sync/canonical-cases.json`（规范化与数字边界用例）与 `app/src/test/resources/sync/merge-cases.json`（多场景合并与固定随机种子向量）作为长期回归样本，由 `CanonicalJsonTest`、`MergeTest`、`MergeScenarioTest` 在门禁中校验交换律、幂等性、确定性与性能预算。
 
 ### 7.4 与服务端 raw hash 的关系
 

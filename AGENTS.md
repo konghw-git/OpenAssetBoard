@@ -42,9 +42,9 @@
 | :--- | :--- |
 | 跨会话架构事实、三端代码地图、持久化与环境真相 | [docs/PROJECT_MEMORY.md](docs/PROJECT_MEMORY.md) |
 | 分级验证清单、Compose / 同步 / Web / 发版深坑避雷 | [docs/PITFALLS.md](docs/PITFALLS.md) |
-| 贡献边界、代码分层规范与正式发版 Runbook | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| 贡献边界、代码分层规范与正式发版 Runbook | [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) |
 | 编译期常量、默认服务地址与迁移映射 | [docs/constants.md](docs/constants.md) |
-| Android 与 Web 视觉规范、材质、动效与无障碍 | [DESIGN.md](DESIGN.md) |
+| Android 与 Web 视觉规范、材质、动效与无障碍 | [docs/DESIGN.md](docs/DESIGN.md) |
 | 资产余额、净投入、累计盈亏与趋势口径 | [docs/calculations.md](docs/calculations.md) |
 | 备份格式（v17 / Schema v15）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
 | 多设备记录级 LWW 合并、墓碑与 canonical 哈希 | [docs/sync-merge-semantics.md](docs/sync-merge-semantics.md) |
@@ -59,12 +59,12 @@
 
 - **工具链**：统一通过 `scripts/dev-test.sh` 执行 Android 构建与测试（自动加载 `~/.local/share/dev-dl/android-env.sh` 的 JDK 21 / Android SDK，切勿用系统 Java 11）；Web 需要 Node.js 24+；服务端需要 Go 1.24+。
 - **目录速览**：
-  - `app/`：Android 客户端源码（`data/`、`domain/`、`reminder/`、`ui/`、`widget/`）、Room 导出 `schemas/` 与单元/UI/截图测试
+  - `app/`：Android 客户端源码（`data/`、`domain/`、`reminder/`、`ui/`、`widget/`）、Room 导出 `schemas/` 与单元/UI/截图测试（含 `src/test/resources/sync/` 合并回归向量）
   - `web/`：只读 Web 资产看板（`server.mjs` + `public/` + `test/`）
   - `server/`：可选自建 Go 同步服务（`cmd/` + `internal/{api,auth,store}`）
-  - `fixtures/sync/`：canonical JSON 与 LWW 合并长期回归向量
   - `scripts/`：开发测试门禁、截图验收、备份比对、工具链与正式发版脚本
-  - `docs/`：项目共享记忆、避雷手册与各领域权威规范
+  - `docs/`：项目共享记忆、避雷手册、视觉规范、英文 README 与各领域权威规范
+  - `.github/`：贡献指南（`CONTRIBUTING.md`）、安全策略（`SECURITY.md`）与 Issue/PR 模板
 
 ```bash
 scripts/dev-test.sh --compile                      # 快速编译 Android 主工程与测试

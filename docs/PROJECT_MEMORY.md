@@ -13,9 +13,9 @@
 | 踩坑避雷清单与分级验证手册 | [docs/PITFALLS.md](PITFALLS.md) |
 | 版本号、SDK、签名配置与编译常量 | [app/build.gradle.kts](../app/build.gradle.kts) · [gradle/libs.versions.toml](../gradle/libs.versions.toml) · [docs/constants.md](constants.md) |
 | 数据库 Schema 与备份格式契约 | [AppDatabase.kt](../app/src/main/java/com/assetboard/data/AppDatabase.kt) · [BackupManager.kt](../app/src/main/java/com/assetboard/data/backup/BackupManager.kt) · [docs/backup-format.md](backup-format.md) |
-| 同步 LWW 合并与 canonical 哈希向量 | [docs/sync-merge-semantics.md](sync-merge-semantics.md) · [fixtures/sync/](../fixtures/sync/) |
-| 视觉规范与组件原语 | [DESIGN.md](../DESIGN.md) · [ui/theme/Theme.kt](../app/src/main/java/com/assetboard/ui/theme/Theme.kt) · [ui/components/](../app/src/main/java/com/assetboard/ui/components/) |
-| 贡献约束与正式发版 Runbook | [CONTRIBUTING.md](../CONTRIBUTING.md) · [scripts/publish-release.sh](../scripts/publish-release.sh) |
+| 同步 LWW 合并与 canonical 哈希向量 | [docs/sync-merge-semantics.md](sync-merge-semantics.md) · [app/src/test/resources/sync/](../app/src/test/resources/sync/) |
+| 视觉规范与组件原语 | [docs/DESIGN.md](DESIGN.md) · [ui/theme/Theme.kt](../app/src/main/java/com/assetboard/ui/theme/Theme.kt) · [ui/components/](../app/src/main/java/com/assetboard/ui/components/) |
+| 贡献约束与正式发版 Runbook | [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) · [scripts/publish-release.sh](../scripts/publish-release.sh) |
 | Web 与 Go 同步服务文档 | [web/README.md](../web/README.md) · [server/README.md](../server/README.md) |
 
 ---
@@ -61,7 +61,7 @@
 - **不进入 Room / 备份 / 同步的数据**：
   - `SettingsStore` 中的设备偏好（深浅色、涨跌色、玻璃风格、隐藏金额等）与 Keystore 加密存储的本地刷新令牌 / AI Key；
   - `AssistantHistoryStore` 保存在 `noBackupFilesDir/assistant-history/<profileId SHA-256>.json`（最近 20 会话、每会话 60 条、上限 4 MiB），不随账号同步也不进备份。
-- **同步到自建服务端的明文载荷**：整份 `BackupFile` 快照与（用户启用云端同步时的）`user_ai_configs`（含 AI Endpoint / Model / API Key），服务端均按账号隔离但磁盘明文保存（安全权衡见 [SECURITY.md](../SECURITY.md) 与 [server/README.md](../server/README.md)）。
+- **同步到自建服务端的明文载荷**：整份 `BackupFile` 快照与（用户启用云端同步时的）`user_ai_configs`（含 AI Endpoint / Model / API Key），服务端均按账号隔离但磁盘明文保存（安全权衡见 [.github/SECURITY.md](../.github/SECURITY.md) 与 [server/README.md](../server/README.md)）。
 - **默认自动备份路径**：v1.5.0 起默认免选目录写入 `Documents/日盈`（回退 `Download/日盈`），并结合 3 秒防抖实时自动备份、切后台落盘与每日 WorkManager 兜底。
 
 ---
@@ -72,4 +72,4 @@
 - **正式签名密钥**：仓库外保存在 `~/.config/asset-board/{release.jks,keystore.properties}`；`scripts/publish-release.sh` 用固定 SHA-256 指纹校验成品 APK 证书，防止签名漂移导致覆盖升级失败。
 - **Mira Git 网关兼容**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` 或 `relay.mirasim.ai`，网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，常规终端下走 `gh auth git-credential`。
 - **线上部署边界（`gain.magnusk.top`）**：US VPS 由 Docker Caddy 在 443 统一接入并分流（`/v1`、`/v1/*`、`/healthz` → Go 同步服务 `127.0.0.1:18090`；其余路径 → Web 看板 `127.0.0.1:18091` 且覆盖 `X-Gain-Client-IP`）。`us-vps:/opt/assetboard-web/node` 为预置 Node 二进制，更新 Web 时严禁删改。
-- **历史兼容测试资产（勿误删）**：`app/schemas/1.json..15.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..17.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`RoundTwoShotTest` / `RoundThreeShotTest`（现役 UI 交互与截图回归）、`fixtures/sync/*.json`（canonical JSON 与 LWW 合并向量）。
+- **历史兼容测试资产（勿误删）**：`app/schemas/1.json..15.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..17.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`RoundTwoShotTest` / `RoundThreeShotTest`（现役 UI 交互与截图回归）、`app/src/test/resources/sync/*.json`（canonical JSON 与 LWW 合并向量）。

@@ -18,7 +18,7 @@
 
 [打开日盈网页版](https://gain.magnusk.top/) · [下载 Android 版](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 
-[English](README.en.md) · **简体中文**
+[English](docs/README.en.md) · **简体中文**
 
 </div>
 
@@ -272,14 +272,14 @@ app/src/main/java/com/assetboard/
 
 ## 参与贡献
 
-欢迎 issue 和 PR，也欢迎在 [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) 里聊聊你是怎么用它的。提交前请看 [CONTRIBUTING.md](CONTRIBUTING.md)：
+欢迎 issue 和 PR，也欢迎在 [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) 里聊聊你是怎么用它的。提交前请看 [CONTRIBUTING.md](.github/CONTRIBUTING.md)：
 
 - `scripts/dev-test.sh --all` 全部通过（Android 全测、截图比对、`lintRelease`、Web 语法与单测、Go 同步服务测试）。
 - 计算规则相关的改动请在 `domain/` 的纯函数里加测试，不要在界面层做计算。
 - 涉及数据模型或备份格式的改动需要同时更新 `app/schemas/` 与迁移测试。
 - 界面文案目前是中文硬编码，暂不打算做多语言界面；README 的中英两版是例外。
 
-安全问题的报告方式见 [SECURITY.md](SECURITY.md)。
+安全问题的报告方式见 [SECURITY.md](.github/SECURITY.md)。
 
 ## 致谢
 

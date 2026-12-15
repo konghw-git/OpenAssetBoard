@@ -11,10 +11,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
-import java.io.File
 
 /**
- * Kotlin's merge against the same fixtures the web implementation generates and reads
+ * Kotlin's merge against the canonical merge vectors in app/src/test/resources/sync
  * (docs/sync-merge-semantics.md §5.1). Exchanging, merging a result with itself and running the
  * merge twice must all leave the canonical bytes unchanged.
  */
@@ -75,13 +74,9 @@ class MergeTest {
         }
 
     private fun fixture(name: String): JsonObject {
-        var dir = File(System.getProperty("user.dir")).absoluteFile
-        while (true) {
-            val candidate = File(dir, "fixtures/sync/$name")
-            if (candidate.isFile) {
-                return Json.parseToJsonElement(candidate.readText()) as JsonObject
-            }
-            dir = dir.parentFile ?: error("fixtures/sync/$name not found")
+        val stream = requireNotNull(javaClass.getResourceAsStream("/sync/$name")) {
+            "sync/$name not found on test classpath"
         }
+        return Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }) as JsonObject
     }
 }

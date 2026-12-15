@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="96" alt="日盈 Gain">
+<img src="images/icon.png" width="96" alt="日盈 Gain">
 
 # 日盈 Gain · OpenAssetBoard
 
@@ -11,20 +11,20 @@
 Open it and see what you're worth, what you have to do and what happened today. Android needs no account and has no ads; sign in to a self-hosted sync service to sync across Android devices and view your read-only asset dashboard on the web.
 
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
-[![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](../LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#install)
 [![Web](https://img.shields.io/badge/Web-browser-1E5B4F?style=flat-square)](#web-client-read-only-asset-dashboard)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#stack)
 
 [Open Gain on the web](https://gain.magnusk.top/) · [Download for Android](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 
-**English** · [简体中文](README.md)
+**English** · [简体中文](../README.md)
 
 </div>
 
-<img src="docs/images/banner.webp" width="100%" alt="日盈 Gain — asset board, todo and diary">
+<img src="images/banner.webp" width="100%" alt="日盈 Gain — asset board, todo and diary">
 
-<img src="docs/images/24-overview-fold.webp" width="100%" alt="Asset overview on a foldable, two-pane layout">
+<img src="images/24-overview-fold.webp" width="100%" alt="Asset overview on a foldable, two-pane layout">
 
 ## Why another money app
 
@@ -56,7 +56,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Food and energy**: most food needs only a guessed kcal, with every nutrient optional; with a label, copy it (energy and the rest per 100 g/ml, then how much you had) and kJ turns into kcal by itself. Anything eaten before refills in one tap. The daily view compares logged intake with the basal metabolic rate estimated from the profile and weight. The weekly chart shows intake for the last seven days.
 - **Home-screen widgets**: four glass widgets that follow the system light/dark theme and resize freely. The asset board shows net worth, the change since the last stocktake, its line and the groups behind it, with a one-tap stocktake and an eye that hides amounts; Today ticks a todo off in place (tap again to undo) and opens a sheet over the home screen to rename, flag, push to tomorrow or delete; Notes edits a note right there, saved as you type; Countdown shows the days to the days that matter, birthdays repeating yearly. Settings → 桌面小组件 places any of them in one tap.
 
-<img src="docs/images/01-overview.webp" width="24%" alt="Asset overview"> <img src="docs/images/28-health.webp" width="24%" alt="Health"> <img src="docs/images/04-trend.webp" width="24%" alt="Net worth trend"> <img src="docs/images/07-account-investment.webp" width="24%" alt="Investment account">
+<img src="images/01-overview.webp" width="24%" alt="Asset overview"> <img src="images/28-health.webp" width="24%" alt="Health"> <img src="images/04-trend.webp" width="24%" alt="Net worth trend"> <img src="images/07-account-investment.webp" width="24%" alt="Investment account">
 
 ### Todo
 
@@ -73,7 +73,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Swipe actions**: swipe left to delete (the card breaks into dust; a small capsule at the bottom offers undo), right for complete, reschedule and the important flag; checklist items swipe away on their own. A swipe on a row works the row; the tabs turn from anywhere off the rows, or by sliding along the bottom bar. Pull the list down for a new todo, the assets page for a new bill.
 - **Trash and logbook**: deleted todos, lists, diary entries, weekly reviews and notes stay for 30 days; completed occurrences of repeating todos stay in the logbook.
 
-<img src="docs/images/11-todo-home.webp" width="24%" alt="Todo"> <img src="docs/images/12-todo-composer.webp" width="24%" alt="Quick capture"> <img src="docs/images/25-todo-unfold.webp" width="24%" alt="Todo on a foldable"> <img src="docs/images/15-todo-detail.webp" width="24%" alt="Todo detail">
+<img src="images/11-todo-home.webp" width="24%" alt="Todo"> <img src="images/12-todo-composer.webp" width="24%" alt="Quick capture"> <img src="images/25-todo-unfold.webp" width="24%" alt="Todo on a foldable"> <img src="images/15-todo-detail.webp" width="24%" alt="Todo detail">
 
 ### Diary
 
@@ -82,7 +82,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Calendar and search**: browse by month, search every entry, and revisit the same day in past years.
 - **Weekly review**: one per week, on the diary's timeline. The page opens with the week in numbers (diary days, daily habits, todos done, change in weight and net worth), then the week's seven entries and the notes taken from them, and the review itself at the bottom, saved as you type. Weight compares the two weeks' average weigh-ins; net worth uses account balances, including inline edits and flows, excluding the opening balance of newly tracked accounts. Each diary day links to its week, Monday and Sunday evening bring a nudge, and the calendar marks every week.
 
-<img src="docs/images/18-diary.webp" width="24%" alt="Diary"> <img src="docs/images/19-diary-calendar.webp" width="24%" alt="Calendar"> <img src="docs/images/20-diary-dark.webp" width="24%" alt="Diary, dark"> <img src="docs/images/23-reminder-guide.webp" width="24%" alt="Reminder setup check">
+<img src="images/18-diary.webp" width="24%" alt="Diary"> <img src="images/19-diary-calendar.webp" width="24%" alt="Calendar"> <img src="images/20-diary-dark.webp" width="24%" alt="Diary, dark"> <img src="images/23-reminder-guide.webp" width="24%" alt="Reminder setup check">
 
 ### Notes
 
@@ -93,7 +93,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Order and swipes**: long-press a note to drag it (or sort by last updated or created); swipe left to delete, right to pin or move to a topic. Each note is a clear glass card, its topic and time at the end of the title line over two lines of text, as on the home screen widget; the glass is clear or deep (a setting). Pull the list down to start a new note.
 - **Never loses text either**: the diary's autosave and conflict-to-draft rules; unsaved notes are committed before a restore.
 
-<img src="docs/images/32-notes.webp" width="24%" alt="Notes"> <img src="docs/images/33-note.webp" width="24%" alt="A note"> <img src="docs/images/34-extract.webp" width="24%" alt="Extract from the diary"> <img src="docs/images/35-week.webp" width="24%" alt="Weekly review">
+<img src="images/32-notes.webp" width="24%" alt="Notes"> <img src="images/33-note.webp" width="24%" alt="A note"> <img src="images/34-extract.webp" width="24%" alt="Extract from the diary"> <img src="images/35-week.webp" width="24%" alt="Weekly review">
 
 ### AI assistant (Android)
 
@@ -102,7 +102,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - Every write requires **explicit confirmation**: diary drafts and edits show a line-level diff and editable full-text preview before saving (checking entry revisions and keeping previous text as a diary draft); bills, new/completed todos, and new/appended notes produce action proposal cards that only write through `WriteGate` after you tap confirm. Does not provide live market quotes.
 - Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and supports search, renaming, and deletion.
 
-[Implementation and open-source references](docs/ai-assistant.md)
+[Implementation and open-source references](ai-assistant.md)
 
 ### Web client (Read-only Asset Dashboard)
 
@@ -110,19 +110,19 @@ The web client is a dedicated **read-only asset dashboard**: sign in with your G
 
 **Use it online at [gain.magnusk.top](https://gain.magnusk.top/)**. Sign in with an existing Gain account; public registration is not available.
 
-The client lives in [`web/`](web/). To run it locally with Node.js 24 or later:
+The client lives in [`web/`](../web/). To run it locally with Node.js 24 or later:
 
 ```bash
 cd web
 npm start
 ```
 
-Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses the project's configured sync server by default; set `ASSETBOARD_UPSTREAM` when starting it to use your own. See [`server/README.md`](server/README.md) for server deployment and account management.
+Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses the project's configured sync server by default; set `ASSETBOARD_UPSTREAM` when starting it to use your own. See [`server/README.md`](../server/README.md) for server deployment and account management.
 
 ### Shared
 
 - **Local first**: everything lives in SQLite on the phone by default. The backup is one JSON file written to a folder you pick and overwritten each time.
-- **Optional account and sync**: an administrator creates the account on your own server. Before signing in, the app checks that the server is reachable and shows the round trip, so a blocked network gets a "change networks" message instead of a long wait. Once you sign in, the whole backup is synced over HTTPS to that server; the account page can change the password with the old one, which signs other devices out and keeps this one signed in. One phone can switch between accounts, each with its own local database; without signing in, everything stays local. When both sides changed, records are merged automatically: the newer edit wins, and the losing text of a diary entry, note or weekly review is kept as a draft. There is no "keep this copy or the cloud" question. See [`server/README.md`](server/README.md).
+- **Optional account and sync**: an administrator creates the account on your own server. Before signing in, the app checks that the server is reachable and shows the round trip, so a blocked network gets a "change networks" message instead of a long wait. Once you sign in, the whole backup is synced over HTTPS to that server; the account page can change the password with the old one, which signs other devices out and keeps this one signed in. One phone can switch between accounts, each with its own local database; without signing in, everything stays local. When both sides changed, records are merged automatically: the newer edit wins, and the losing text of a diary entry, note or weekly review is kept as a draft. There is no "keep this copy or the cloud" question. See [`server/README.md`](../server/README.md).
 - **Versioned backup and restore**: format v17, reads v1–v16. Older clients must upgrade before syncing v17 data. Restore is still a deliberate whole-database replace: its rows take a fresh stamp, rows the file no longer has become tombstones, and the intent propagates through sync. It copies the current data aside first and runs behind a write gate so an in-flight old operation can't land in the restored data.
 - **Networking is optional and one switch away**: turn it off and the app makes no request at all — holidays come from built-in data and no weather is shown.
 - **Glass throughout**: every page sits on a few fields of colour that bloom in as it opens; cards, chips and buttons are translucent panes with a lit rim, and the tab bar is frosted glass floating over the pages. The net worth card is warm glass, amber, coral and persimmon drifting slowly under it and a spark of light running round its edge. The glass is clear or deep (a setting).
@@ -137,15 +137,15 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 
 <br>
 
-<img src="docs/images/02-overview-dark.webp" width="24%" alt="Asset overview, dark"> <img src="docs/images/09-account-edit.webp" width="24%" alt="Account settings"> <img src="docs/images/10-flow-buy.webp" width="24%" alt="Buy flow"> <img src="docs/images/08-account-cash.webp" width="24%" alt="Cash account">
+<img src="images/02-overview-dark.webp" width="24%" alt="Asset overview, dark"> <img src="images/09-account-edit.webp" width="24%" alt="Account settings"> <img src="images/10-flow-buy.webp" width="24%" alt="Buy flow"> <img src="images/08-account-cash.webp" width="24%" alt="Cash account">
 
-<img src="docs/images/03-stocktake.webp" width="24%" alt="Stocktake"> <img src="docs/images/30-cash.webp" width="24%" alt="Cash at hand"> <img src="docs/images/29-health-figures.webp" width="24%" alt="Body composition"> <img src="docs/images/31-health-dark.webp" width="24%" alt="Health, dark">
+<img src="images/03-stocktake.webp" width="24%" alt="Stocktake"> <img src="images/30-cash.webp" width="24%" alt="Cash at hand"> <img src="images/29-health-figures.webp" width="24%" alt="Body composition"> <img src="images/31-health-dark.webp" width="24%" alt="Health, dark">
 
-<img src="docs/images/13-todo-upcoming.webp" width="24%" alt="Upcoming"> <img src="docs/images/14-todo-list.webp" width="24%" alt="List with sections"> <img src="docs/images/17-todo-inbox.webp" width="24%" alt="Inbox"> <img src="docs/images/16-todo-dark.webp" width="24%" alt="Todo, dark">
+<img src="images/13-todo-upcoming.webp" width="24%" alt="Upcoming"> <img src="images/14-todo-list.webp" width="24%" alt="List with sections"> <img src="images/17-todo-inbox.webp" width="24%" alt="Inbox"> <img src="images/16-todo-dark.webp" width="24%" alt="Todo, dark">
 
-<img src="docs/images/05-trend-balance.webp" width="24%" alt="Assets and liabilities"> <img src="docs/images/06-trend-change.webp" width="24%" alt="Change"> <img src="docs/images/21-trash.webp" width="24%" alt="Trash"> <img src="docs/images/22-settings.webp" width="24%" alt="Settings">
+<img src="images/05-trend-balance.webp" width="24%" alt="Assets and liabilities"> <img src="images/06-trend-change.webp" width="24%" alt="Change"> <img src="images/21-trash.webp" width="24%" alt="Trash"> <img src="images/22-settings.webp" width="24%" alt="Settings">
 
-<img src="docs/images/26-account-icons.webp" width="49%" alt="Built-in account icons"> <img src="docs/images/27-account-icons-dark.webp" width="49%" alt="Built-in account icons, dark">
+<img src="images/26-account-icons.webp" width="49%" alt="Built-in account icons"> <img src="images/27-account-icons-dark.webp" width="49%" alt="Built-in account icons, dark">
 
 </details>
 
@@ -263,23 +263,23 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 
 Rules written down can be argued with. These are the answers to "why is it calculated that way":
 
-- [Calculation rules](docs/calculations.md) — balances, net invested, cumulative P&L, net worth trend, and why a fee is counted once
-- [The write gate and the data epoch](docs/write-gate.md) — why an operation from before a restore cannot land in restored data
-- [How reminders stay on time](docs/reminders.md) — exact alarms, strong reminders, recovery after a permission is revoked, tokens
-- [Backup and restore](docs/backup-format.md) — the file format (v17 / schema v15), atomic replacement, whole-database restore
-- [Sync merge semantics](docs/sync-merge-semantics.md) — record-level LWW merge, tombstones, invariant repair, and canonical hashing
-- [Health](docs/health.md) — one record a day, missed days, anchored periods, where the grade tables come from
+- [Calculation rules](calculations.md) — balances, net invested, cumulative P&L, net worth trend, and why a fee is counted once
+- [The write gate and the data epoch](write-gate.md) — why an operation from before a restore cannot land in restored data
+- [How reminders stay on time](reminders.md) — exact alarms, strong reminders, recovery after a permission is revoked, tokens
+- [Backup and restore](backup-format.md) — the file format (v17 / schema v15), atomic replacement, whole-database restore
+- [Sync merge semantics](sync-merge-semantics.md) — record-level LWW merge, tombstones, invariant repair, and canonical hashing
+- [Health](health.md) — one record a day, missed days, anchored periods, where the grade tables come from
 
 ## Contributing
 
-Issues and pull requests are welcome, and so is a note in [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) about how you actually use the app. See [CONTRIBUTING.md](CONTRIBUTING.md) first:
+Issues and pull requests are welcome, and so is a note in [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) about how you actually use the app. See [CONTRIBUTING.md](../.github/CONTRIBUTING.md) first:
 
 - `scripts/dev-test.sh --all` passes (Android unit/UI tests, screenshot comparison, `lintRelease`, Web checks/tests, and Go server tests).
 - Rule changes belong in the pure functions under `domain/` with a test, not in the UI layer.
 - Changes to the data model or the backup format also update `app/schemas/` and the migration tests.
 - UI copy is hard-coded Chinese for now; multi-language UI is not planned. The two READMEs are the exception.
 
-Security reports go through [SECURITY.md](SECURITY.md).
+Security reports go through [SECURITY.md](../.github/SECURITY.md).
 
 ## Credits
 
@@ -290,4 +290,4 @@ Security reports go through [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](../LICENSE)
