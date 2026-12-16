@@ -9,7 +9,19 @@ package com.assetboard.domain.notes
  * text imported from elsewhere is never lost or reordered.
  */
 object NoteMarkdown {
-    enum class Kind { BLANK, PARAGRAPH, HEADING, CHECKLIST, BULLET, NUMBERED, QUOTE, DIVIDER, FENCE, CODE }
+    enum class Kind { BLANK, PARAGRAPH, HEADING, CHECKLIST, BULLET, NUMBERED, QUOTE, DIVIDER, FENCE, CODE, TABLE_HEADER, TABLE_SEP, TABLE_ROW }
+
+    enum class TableAlign { LEFT, CENTER, RIGHT }
+
+    data class TableBlock(
+        val startLine: Int,
+        val endLine: Int,
+        val start: Int,
+        val end: Int,
+        val headers: List<String>,
+        val alignments: List<TableAlign>,
+        val rows: List<List<String>>,
+    )
 
     /**
      * One line and the offsets of what it is made of. All offsets are absolute in the note body.
@@ -47,6 +59,7 @@ object NoteMarkdown {
         val titleLine: Line?,
         val headings: List<Heading>,
         val tasks: List<Line>,
+        val tables: List<TableBlock> = emptyList(),
     ) {
         val doneTasks: Int = tasks.count { it.checked }
         /** A diary with only ordinary paragraphs can use the text field's native rendering. */
@@ -88,6 +101,8 @@ object NoteMarkdown {
     private val BULLET = Regex("""^([ \t]*)([-*+])([ \t]+)(.*)$""")
     private val NUMBERED = Regex("""^([ \t]*)(\d{1,9})([.)])([ \t]+)(.*)$""")
     private val QUOTE = Regex("""^([ \t]*)(>+)([ \t]?)(.*)$""")
+    private val TABLE_SEP = Regex("""^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?[ \t]*$""")
+    private val TABLE_SEP_SINGLE = Regex("""^[ \t]*\|[ \t]*:?-{1,}:?[ \t]*\|[ \t]*$""")
 
     private val BOLD_STAR = Regex("""\*\*([^*\n]+?)\*\*""")
     private val BOLD_UNDER = Regex("""__([^_\n]+?)__""")
@@ -130,18 +145,62 @@ object NoteMarkdown {
             if (nl < 0) break
             start = end + 1
         }
-        val titleLine = lines.firstOrNull { it.kind != Kind.BLANK && it.kind != Kind.DIVIDER && it.kind != Kind.FENCE && displayText(it).isNotEmpty() }
+        val tables = ArrayList<TableBlock>()
+        var li = 0
+        while (li < lines.size) {
+            val cur = lines[li]
+            if (cur.kind == Kind.PARAGRAPH && '|' in cur.raw && li + 1 < lines.size) {
+                val next = lines[li + 1]
+                if (next.kind == Kind.PARAGRAPH && isTableSeparator(next.raw)) {
+                    val headers = splitTableCells(cur.raw)
+                    if (headers.isNotEmpty() && headers.any { it.isNotEmpty() }) {
+                        val alignments = parseTableAlignments(next.raw)
+                        lines[li] = cur.copy(kind = Kind.TABLE_HEADER)
+                        lines[li + 1] = next.copy(kind = Kind.TABLE_SEP)
+                        val rows = ArrayList<List<String>>()
+                        var r = li + 2
+                        while (r < lines.size) {
+                            val cand = lines[r]
+                            if (cand.kind != Kind.PARAGRAPH || cand.raw.isBlank() || '|' !in cand.raw) break
+                            lines[r] = cand.copy(kind = Kind.TABLE_ROW)
+                            rows += splitTableCells(cand.raw)
+                            r++
+                        }
+                        val lastLine = lines[r - 1]
+                        tables += TableBlock(
+                            startLine = li,
+                            endLine = r - 1,
+                            start = cur.start,
+                            end = lastLine.end,
+                            headers = headers,
+                            alignments = alignments,
+                            rows = rows,
+                        )
+                        li = r
+                        continue
+                    }
+                }
+            }
+            li++
+        }
+        val titleLine = lines.firstOrNull {
+            it.kind != Kind.BLANK && it.kind != Kind.DIVIDER && it.kind != Kind.FENCE && it.kind != Kind.TABLE_SEP && displayText(it).isNotEmpty()
+        }
         val headings = lines.filter { it.kind == Kind.HEADING }.map {
             Heading(it.level, stripInline(it.content).trim(), it.start)
         }
         val tasks = lines.filter { it.kind == Kind.CHECKLIST }
-        return Doc(text, lines, titleLine, headings, tasks)
+        return Doc(text, lines, titleLine, headings, tasks, tables)
     }
 
     /** What a line reads as once its block marker and inline syntax are gone. */
     fun displayText(line: Line): String = when (line.kind) {
-        Kind.BLANK, Kind.DIVIDER, Kind.FENCE -> ""
+        Kind.BLANK, Kind.DIVIDER, Kind.FENCE, Kind.TABLE_SEP -> ""
         Kind.HEADING, Kind.CHECKLIST, Kind.BULLET, Kind.NUMBERED, Kind.QUOTE -> stripInline(line.content).trim()
+        Kind.TABLE_HEADER, Kind.TABLE_ROW -> splitTableCells(line.raw)
+            .map { stripInline(it).trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" · ")
         Kind.PARAGRAPH, Kind.CODE -> stripInline(line.raw.trim())
     }
 
@@ -180,7 +239,7 @@ object NoteMarkdown {
         val out = ArrayList<String>(doc.lines.size)
         for (line in doc.lines) {
             when (line.kind) {
-                Kind.FENCE -> continue
+                Kind.FENCE, Kind.TABLE_SEP -> continue
                 Kind.DIVIDER -> {
                     if (out.isNotEmpty() && out.last().isNotEmpty()) out += ""
                 }
@@ -209,6 +268,7 @@ object NoteMarkdown {
                     if (clean.isNotEmpty()) out += clean
                 }
                 Kind.CODE -> out += line.raw
+                Kind.TABLE_HEADER, Kind.TABLE_ROW -> out += splitTableCells(line.raw).joinToString("\t") { stripInline(it).trim() }
                 Kind.PARAGRAPH -> out += stripInline(line.raw).trimEnd()
             }
         }
@@ -235,7 +295,7 @@ object NoteMarkdown {
 
     /** Inline emphasis in [line], in a stable priority so `**bold**` never also reads as italic. */
     fun inlineMarks(text: String, line: Line): List<Mark> {
-        if (line.kind == Kind.CODE || line.kind == Kind.FENCE || line.kind == Kind.DIVIDER || line.kind == Kind.BLANK) return emptyList()
+        if (line.kind == Kind.CODE || line.kind == Kind.FENCE || line.kind == Kind.DIVIDER || line.kind == Kind.BLANK || line.kind == Kind.TABLE_SEP) return emptyList()
         val from = line.contentStart.coerceIn(0, text.length)
         val to = line.end.coerceIn(from, text.length)
         if (!hasInlineMarker(text, from, to)) return emptyList()
@@ -424,5 +484,48 @@ object NoteMarkdown {
             if (ch == c) count++ else if (!ch.isWhitespace()) return false
         }
         return count >= 3
+    }
+
+    fun isTableSeparator(raw: String): Boolean = TABLE_SEP.matches(raw) || TABLE_SEP_SINGLE.matches(raw)
+
+    fun splitTableCells(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || '|' !in trimmed) return emptyList()
+        val inner = buildString {
+            var s = 0
+            var e = trimmed.length
+            if (trimmed[s] == '|') s++
+            if (e > s && trimmed[e - 1] == '|' && (e - 2 < s || trimmed[e - 2] != '\\')) e--
+            append(trimmed, s, e)
+        }
+        val cells = ArrayList<String>()
+        val buf = StringBuilder()
+        var i = 0
+        while (i < inner.length) {
+            val ch = inner[i]
+            if (ch == '\\' && i + 1 < inner.length && inner[i + 1] == '|') {
+                buf.append('|')
+                i += 2
+            } else if (ch == '|') {
+                cells += buf.toString().trim()
+                buf.setLength(0)
+                i++
+            } else {
+                buf.append(ch)
+                i++
+            }
+        }
+        cells += buf.toString().trim()
+        return cells
+    }
+
+    private fun parseTableAlignments(sepRaw: String): List<TableAlign> = splitTableCells(sepRaw).map { cell ->
+        val left = cell.startsWith(":")
+        val right = cell.endsWith(":")
+        when {
+            left && right -> TableAlign.CENTER
+            right -> TableAlign.RIGHT
+            else -> TableAlign.LEFT
+        }
     }
 }

@@ -983,6 +983,39 @@ class AssistantScreenTest {
         compose.onNodeWithText("目标日记来源").performScrollTo().performClick()
     }
 
+    @Test fun contextUsageIndicatorShowsPercentageAndOpensDetailSheet() {
+        val conv = AssistantConversation(
+            id = "ctx-1",
+            title = "上下文测试",
+            messages = listOf(
+                AssistantMessage("u1", "user", "帮我复盘本月支出"),
+                AssistantMessage("a1", "assistant", "本月总计支出 3,200 元。"),
+            ),
+            scopes = setOf("assets"),
+            createdAt = 1,
+            updatedAt = 2,
+            lastPromptTokens = 32_000,
+            lastCompletionTokens = 6_400,
+            lastUsageMessageCount = 2,
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    state = AssistantState(loaded = true, conversations = listOf(conv), currentId = conv.id),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("assistant-context-usage").assertExists().performClick()
+        awaitText("模型上下文占用")
+        compose.onNodeWithText("服务端实测").assertExists()
+        assertTrue(compose.onAllNodesWithText("30%", useUnmergedTree = true).fetchSemanticsNodes().size >= 2)
+    }
+
     private fun container(gateway: AiGateway): AppContainer = TestContainers.open(ApplicationProvider.getApplicationContext(), gateway).also { c ->
         c.settings.setAiApiKey("test-only-assistant-key")
         c.settings.setBool(c.settings.networkEnabled, true)

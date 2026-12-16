@@ -1488,16 +1488,17 @@ private fun AccountsCard(
                 )
             }
         }
-        SectionCard(contentPadding = PaddingValues(0.dp)) {
-            s.groups.forEachIndexed { index, g ->
-                if (index > 0) RowDivider(startIndent = 14.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            s.groups.forEach { g ->
                 val id = g.group.id
-                GroupSection(
-                    g, groupIcons[id], s.totals.assets, id in open,
-                    onToggle = { open = if (id in open) open - id else open + id },
-                    onPickIcon = { onPickGroupIcon(g.group) },
-                    onOpenAccount = onOpenAccount, onAddAccount = onAddAccount, rows = rows,
-                )
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    GroupSection(
+                        g, groupIcons[id], s.totals.assets, id in open,
+                        onToggle = { open = if (id in open) open - id else open + id },
+                        onPickIcon = { onPickGroupIcon(g.group) },
+                        onOpenAccount = onOpenAccount, onAddAccount = onAddAccount, rows = rows,
+                    )
+                }
             }
         }
     }
@@ -1578,10 +1579,10 @@ private fun GroupSection(
     val currency = LocalCurrency.current
     val color = AppTheme.extra.group(g.group.colorIndex)
     val turn by animateFloatAsState(if (open) 180f else 0f, Motion.bouncy(), label = "fold")
-    val wash by animateColorAsState(if (open) color.copy(alpha = if (dark) 0.08f else 0.045f) else Color.Transparent, tween(220), label = "wash")
+    val wash by animateColorAsState(if (open) color.copy(alpha = if (dark) 0.11f else 0.06f) else Color.Transparent, tween(220), label = "wash")
     val share = if (totalAssets > 0 && g.subtotal > 0) (g.subtotal.toFloat() / totalAssets).coerceIn(0f, 1f) else 0f
-    Column(Modifier.fillMaxWidth().background(wash)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth().background(wash)) {
             val narrow = maxWidth / LocalDensity.current.fontScale < 285.dp
             val maxAmountWidth = (maxWidth - if (narrow) 174.dp else 166.dp).coerceAtLeast(88.dp)
             Row(
@@ -1690,20 +1691,50 @@ private fun GroupSection(
             enter = expandVertically(Motion.soft()) + fadeIn(tween(200, delayMillis = 40)),
             exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
         ) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+            val drawerShape = RoundedCornerShape(14.dp)
+            val drawerBg = if (dark) cs.surfaceContainerLowest.copy(alpha = 0.78f) else cs.surfaceContainerLow.copy(alpha = 0.92f)
+            val drawerRim = color.copy(alpha = if (dark) 0.24f else 0.16f)
+            val itemBg = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.56f) else cs.surfaceContainerLowest
+            val itemRim = cs.outlineVariant.copy(alpha = if (dark) 0.34f else 0.45f)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
+                    .clip(drawerShape)
+                    .background(drawerBg)
+                    .border(0.65.dp, drawerRim, drawerShape)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 if (g.rows.isEmpty()) {
-                    RowDivider(startIndent = 56.dp)
-                    ListRow(
-                        title = "添加账户",
-                        onClick = { onAddAccount(g.group.id) },
-                        leading = { Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp)) },
-                        chevron = false,
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(AccountPaneShape)
+                            .background(itemBg)
+                            .border(0.5.dp, itemRim, AccountPaneShape),
+                    ) {
+                        ListRow(
+                            title = "添加账户",
+                            onClick = { onAddAccount(g.group.id) },
+                            leading = { Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp)) },
+                            chevron = false,
+                        )
+                    }
                 }
                 g.rows.forEachIndexed { i, r ->
                     key(r.account.id) {
-                        RowDivider(startIndent = 56.dp)
-                        Box(Modifier.appear(i)) { SwipeAccountPane(r, g.group.isLiability, rows, onOpen = { onOpenAccount(r.account.id) }) }
+                        Box(Modifier.appear(i)) {
+                            SwipeAccountPane(
+                                r = r,
+                                liability = g.group.isLiability,
+                                rows = rows,
+                                baseFill = itemBg,
+                                baseRim = itemRim,
+                                accentColor = color,
+                                onOpen = { onOpenAccount(r.account.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -1736,13 +1767,21 @@ private fun noun(r: AccountRowUi, liability: Boolean) = when {
  * row itself into the amount field, keyboard up, the old amount selected.
  */
 @Composable
-private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActions, onOpen: () -> Unit) {
+private fun SwipeAccountPane(
+    r: AccountRowUi,
+    liability: Boolean,
+    rows: RowActions,
+    baseFill: Color = Color.Transparent,
+    baseRim: Color = Color.Transparent,
+    accentColor: Color? = null,
+    onOpen: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val id = r.account.id
     val editing = rows.editing == id
     val noun = noun(r, liability)
-    val ring by animateColorAsState(if (editing) cs.primary.copy(alpha = 0.55f) else Color.Transparent, tween(200), label = "editRing")
-    val editFill by animateColorAsState(if (editing) accountPane() else Color.Transparent, tween(200), label = "editFill")
+    val ring by animateColorAsState(if (editing) cs.primary.copy(alpha = 0.55f) else baseRim, tween(200), label = "editRing")
+    val editFill by animateColorAsState(if (editing) accountPane() else baseFill, tween(200), label = "editFill")
     SwipeActionsBox(
         key = "account:$id",
         group = rows.swipe,
@@ -1756,10 +1795,9 @@ private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActio
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (editing) Modifier.padding(horizontal = 6.dp, vertical = 2.dp) else Modifier)
                 .clip(AccountPaneShape)
                 .background(editFill)
-                .border(1.5.dp, ring, AccountPaneShape),
+                .border(if (editing) 1.5.dp else 0.5.dp, ring, AccountPaneShape),
         ) {
             AnimatedContent(
                 editing,
@@ -1769,7 +1807,7 @@ private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActio
                 if (on) {
                     AccountRowEditor(r, noun, onSave = { input -> rows.onSetBalance(r, input, noun) }, onCancel = { rows.onEdit(null) })
                 } else {
-                    AccountRow(r, onClick = onOpen, horizontalPadding = 14.dp)
+                    AccountRow(r, onClick = onOpen, horizontalPadding = 10.dp, leadingRail = accentColor)
                 }
             }
         }
@@ -1851,10 +1889,15 @@ private fun accountPane(): Color {
 }
 
 /** Compact account avatar so long groups scan cleanly in a single glance. */
-private val AccountRowAvatar = 30.dp
+private val AccountRowAvatar = 26.dp
 
 @Composable
-fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 14.dp) {
+fun AccountRow(
+    r: AccountRowUi,
+    onClick: () -> Unit,
+    horizontalPadding: Dp = 14.dp,
+    leadingRail: Color? = null,
+) {
     val extra = AppTheme.extra
     val cs = MaterialTheme.colorScheme
     val foreground = if (r.counted) cs.onSurface else cs.onSurfaceVariant
@@ -1862,16 +1905,25 @@ fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 14.
         ?: "不计入".takeIf { !r.counted && !r.account.isDisabled }
         ?: r.account.purpose?.takeIf { it.isNotBlank() }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 46.dp)
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 44.dp)
             .padding(horizontal = horizontalPadding, vertical = 7.dp),
     ) {
-        val narrow = maxWidth / LocalDensity.current.fontScale < 265.dp
-        val maxAmountWidth = (maxWidth - AccountRowAvatar - 10.dp - 86.dp).coerceAtLeast(88.dp)
+        val narrow = maxWidth / LocalDensity.current.fontScale < 255.dp
+        val maxAmountWidth = (maxWidth - AccountRowAvatar - 10.dp - 82.dp).coerceAtLeast(88.dp)
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (leadingRail != null) {
+                Box(
+                    Modifier
+                        .width(2.5.dp)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(leadingRail.copy(alpha = if (r.counted) 0.55f else 0.24f)),
+                )
+            }
             AccountAvatar(r.account, extra.group(r.colorIndex), muted = !r.counted, size = AccountRowAvatar)
             Row(
                 Modifier.weight(1f),

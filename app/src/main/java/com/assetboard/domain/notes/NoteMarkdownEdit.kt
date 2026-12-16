@@ -91,7 +91,10 @@ object NoteMarkdownEdit {
         if (!newText.startsWith(oldText.substring(0, oldStart)) || !newText.endsWith(oldText.substring(oldStart))) return null
 
         val line = NoteMarkdown.parse(oldText).lineAt(oldStart)
-        if (line.kind == Kind.PARAGRAPH || line.kind == Kind.BLANK || line.kind == Kind.DIVIDER || line.kind == Kind.FENCE || line.kind == Kind.CODE) return null
+        if (line.kind == Kind.PARAGRAPH || line.kind == Kind.BLANK || line.kind == Kind.DIVIDER ||
+            line.kind == Kind.FENCE || line.kind == Kind.CODE ||
+            line.kind == Kind.TABLE_HEADER || line.kind == Kind.TABLE_SEP || line.kind == Kind.TABLE_ROW
+        ) return null
 
         val blankItem = oldText.substring(line.contentStart, line.end).isBlank()
         if (blankItem) {

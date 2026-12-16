@@ -426,22 +426,21 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             if (ui.hasDraft) {
                 DraftStrip(resumed = ui.resumed, saving = ui.saving, onDiscard = { confirmDiscard = true })
             }
-            // Unified single-card grouped list matching the redesigned Assets tab rhythm.
-            SectionCard(contentPadding = PaddingValues(vertical = 2.dp)) {
-                grouped.forEachIndexed { gIdx, rows ->
-                    if (gIdx > 0) {
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            // Distinct card per account group, with spaced inset account rows inside each group.
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                grouped.forEach { rows ->
+                    SectionCard(contentPadding = PaddingValues(0.dp)) {
+                        GroupSection(
+                            rows = rows,
+                            groupIcons = groupIcons,
+                            onInput = vm::onInput,
+                            fieldModifier = { row ->
+                                if (row.account.id == invalid?.account?.id) {
+                                    Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
+                                } else Modifier
+                            },
+                        )
                     }
-                    GroupSection(
-                        rows = rows,
-                        groupIcons = groupIcons,
-                        onInput = vm::onInput,
-                        fieldModifier = { row ->
-                            if (row.account.id == invalid?.account?.id) {
-                                Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
-                            } else Modifier
-                        },
-                    )
                 }
             }
         }
@@ -679,19 +678,19 @@ private fun GroupSection(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(color.copy(alpha = if (dark) 0.11f else 0.055f))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .background(color.copy(alpha = if (dark) 0.14f else 0.08f))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (group != null) {
-                GroupAvatar(group, groupIcons[group.id], color, size = 22.dp)
+                GroupAvatar(group, groupIcons[group.id], color, size = 26.dp)
             } else {
                 Dot(color, 8.dp)
             }
             Text(
                 group?.name ?: "",
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = cs.onSurface,
                 maxLines = 1,
@@ -703,8 +702,8 @@ private fun GroupSection(
                 color = cs.onSurfaceVariant,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(cs.onSurface.copy(alpha = 0.06f))
-                    .padding(horizontal = 5.dp, vertical = 0.5.dp),
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.065f))
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
             )
             if (group?.isLiability == true) {
                 Text(
@@ -714,8 +713,8 @@ private fun GroupSection(
                     maxLines = 1,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(color.copy(alpha = if (dark) 0.22f else 0.12f))
-                        .padding(horizontal = 5.dp, vertical = 0.5.dp),
+                        .background(color.copy(alpha = if (dark) 0.22f else 0.13f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -723,8 +722,13 @@ private fun GroupSection(
                 Text(
                     "已改 $groupChangedCount",
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = cs.primary,
                     maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.primary.copy(alpha = if (dark) 0.20f else 0.11f))
+                        .padding(horizontal = 7.dp, vertical = 1.5.dp),
                 )
             }
             Row(verticalAlignment = Alignment.Bottom) {
@@ -738,16 +742,23 @@ private fun GroupSection(
                 }
                 Text(
                     amount(Money.format(subtotal)),
-                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurfaceVariant,
+                    color = cs.onSurface,
                     maxLines = 1,
                 )
             }
         }
-        rows.forEachIndexed { i, r ->
-            if (i > 0) RowDivider(startIndent = 44.dp)
-            StockRowItem(r, onInput, fieldModifier(r))
+        HorizontalDivider(thickness = 0.75.dp, color = color.copy(alpha = if (dark) 0.22f else 0.14f))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            rows.forEach { r ->
+                StockRowItem(r, onInput, fieldModifier(r))
+            }
         }
     }
 }
@@ -767,22 +778,32 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
     var focused by remember { mutableStateOf(false) }
 
     val rowBg = when {
-        invalid -> cs.error.copy(alpha = if (dark) 0.11f else 0.05f)
-        r.changed -> cs.primary.copy(alpha = if (dark) 0.10f else 0.045f)
-        else -> Color.Transparent
+        invalid -> cs.error.copy(alpha = if (dark) 0.14f else 0.065f)
+        r.changed -> cs.primary.copy(alpha = if (dark) 0.12f else 0.06f)
+        focused -> cs.primary.copy(alpha = if (dark) 0.08f else 0.04f)
+        else -> if (dark) cs.surfaceContainerHighest.copy(alpha = 0.42f) else cs.surfaceContainerLow.copy(alpha = 0.80f)
     }
+    val rowBorder = when {
+        invalid -> cs.error.copy(alpha = 0.58f)
+        focused -> cs.primary.copy(alpha = 0.52f)
+        r.changed -> cs.primary.copy(alpha = 0.36f)
+        else -> cs.outlineVariant.copy(alpha = if (dark) 0.42f else 0.55f)
+    }
+    val rowShape = RoundedCornerShape(14.dp)
     val accentBarColor = when {
         invalid -> cs.error
         r.changed -> cs.primary
-        focused -> cs.primary.copy(alpha = 0.55f)
-        else -> Color.Transparent
+        focused -> cs.primary.copy(alpha = 0.65f)
+        else -> extra.group(r.group?.colorIndex ?: 0).copy(alpha = if (r.included) 0.32f else 0.14f)
     }
     val tag = "不计入".takeIf { !r.included } ?: r.account.purpose?.takeIf { it.isNotBlank() }
 
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
+            .clip(rowShape)
             .background(rowBg)
+            .border(if (invalid || focused) 1.dp else 0.65.dp, rowBorder, rowShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -790,7 +811,7 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                 runCatching { rowFocus.requestFocus() }
                 keyboard?.show()
             }
-            .padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
     ) {
         val fontScale = LocalDensity.current.fontScale
         val stacked = maxWidth < 210.dp || maxWidth / fontScale < 185.dp

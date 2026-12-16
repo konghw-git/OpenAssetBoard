@@ -360,4 +360,40 @@ class NoteMarkdownTest {
         assertTrue(NoteMarkdown.findMatches("", "abc").isEmpty())
         assertTrue(NoteMarkdown.findMatches("abc", "abcd").isEmpty())
     }
+
+    @Test fun markdownTablesParseAlignmentsEscapedPipesPreviewAndPlainText() {
+        val md = """
+            # 预算表
+            
+            | 项目 | 预算 | 实际 |
+            | :--- | :---: | ---: |
+            | 餐饮 | 2000 | **1850** |
+            | A\|B | 500 | 420 |
+            
+            ```
+            | 非表格 | 列 |
+            | --- | --- |
+            ```
+        """.trimIndent()
+        val doc = NoteMarkdown.parse(md)
+        assertEquals(1, doc.tables.size)
+        val table = doc.tables.single()
+        assertEquals(listOf("项目", "预算", "实际"), table.headers)
+        assertEquals(
+            listOf(NoteMarkdown.TableAlign.LEFT, NoteMarkdown.TableAlign.CENTER, NoteMarkdown.TableAlign.RIGHT),
+            table.alignments,
+        )
+        assertEquals(listOf(listOf("餐饮", "2000", "**1850**"), listOf("A|B", "500", "420")), table.rows)
+        assertEquals(Kind.TABLE_HEADER, doc.lines[table.startLine].kind)
+        assertEquals(Kind.TABLE_SEP, doc.lines[table.startLine + 1].kind)
+        assertEquals(Kind.TABLE_ROW, doc.lines[table.startLine + 2].kind)
+        assertTrue(!doc.plainProse)
+        // Preview and plainText omit table separator syntax and markdown emphasis.
+        val preview = NoteMarkdown.preview(md)
+        assertTrue("preview keeps table values", "餐饮" in preview && "1850" in preview)
+        assertTrue("preview omits table separator", ":---" !in preview && "**" !in preview)
+        val plain = NoteMarkdown.plainText(md)
+        assertTrue("plainText joins cells with tab", "餐饮\t2000\t1850" in plain)
+        assertTrue("plainText drops separator row", ":---" !in plain)
+    }
 }

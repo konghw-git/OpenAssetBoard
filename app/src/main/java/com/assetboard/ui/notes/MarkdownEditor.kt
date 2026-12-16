@@ -1,10 +1,14 @@
 package com.assetboard.ui.notes
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,20 +17,33 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -40,21 +57,28 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.assetboard.data.NoteText
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdown.Kind
 import kotlin.math.roundToInt
@@ -122,67 +146,567 @@ fun MarkdownBody(
         Modifier
     }
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 6.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = minHeight).then(readTap)) {
-            Canvas(Modifier.matchParentSize()) {
-                val layout = state.layout ?: return@Canvas
-                drawCodeBlocks(
-                    doc = doc,
-                    layout = layout,
-                    bgColor = cs.surfaceContainerHighest.copy(alpha = 0.55f),
-                    borderColor = cs.outline.copy(alpha = 0.16f),
-                )
-            }
-            if (value.text.isEmpty()) hint(style)
-            if (readOnly) {
-                val readable = remember(value.text, look, highlightRange) {
-                    val styled = look.filter(AnnotatedString(value.text)).text
-                    if (highlightRange == null) styled else {
-                        // A URL or markup token may be hidden by the Markdown preview.
-                        val original = value.text.substring(highlightRange.start, highlightRange.end)
-                        if (styled.text.regionMatches(highlightRange.start, original, 0, original.length)) styled
-                        else AnnotatedString(styled.text.replaceRange(highlightRange.start, highlightRange.end, original),
-                            styled.spanStyles, styled.paragraphStyles)
-                    }
-                }
-                val rendered = remember(readable, highlightRange, highlightVisible, cs) {
-                    if (highlightRange == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
-                        addStyle(SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
-                            highlightRange.start, highlightRange.end)
-                    }.toAnnotatedString()
-                }
-                SelectionContainer {
-                    Text(rendered, Modifier.fillMaxWidth().then(readTap), style = style, onTextLayout = { state.layout = it })
-                }
-            } else BasicTextField(
-                value = value,
-                onValueChange = state::edit,
-                textStyle = style,
-                cursorBrush = SolidColor(cs.primary),
-                visualTransformation = look,
-                onTextLayout = { state.layout = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = minHeight)
-                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                    .onFocusChanged {
-                        state.focused = it.isFocused
-                        onFocus(it.isFocused)
-                    }
-                    .then(fieldExtras),
+        if (readOnly && doc.tables.isNotEmpty()) {
+            SegmentedMarkdownReadView(
+                doc = doc,
+                state = state,
+                style = style,
+                minHeight = minHeight,
+                promoteTitle = promoteTitle,
+                onToggleTask = onToggleTask,
+                onReadClick = onReadClick,
+                highlightRange = highlightRange,
+                highlightVisible = highlightVisible,
             )
-            Canvas(Modifier.matchParentSize()) {
-                val layout = state.layout ?: return@Canvas
-                drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
-                drawDividers(doc, activeLines, layout, cs.outline)
-                drawQuoteBars(doc, activeLines, layout, cs.primary)
+        } else {
+            DisposableEffect(state, readOnly, doc.tables.isEmpty()) {
+                state.resolveOffsetTop = null
+                onDispose {}
             }
-            if (onToggleTask != null) targets.forEach { target ->
-                TaskToggle(target) { onToggleTask(target.line) }
+            Box(Modifier.fillMaxWidth().heightIn(min = minHeight).then(readTap)) {
+                Canvas(Modifier.matchParentSize()) {
+                    val layout = state.layout ?: return@Canvas
+                    drawCodeBlocks(
+                        doc = doc,
+                        layout = layout,
+                        bgColor = cs.surfaceContainerHighest.copy(alpha = 0.55f),
+                        borderColor = cs.outline.copy(alpha = 0.16f),
+                    )
+                    if (doc.tables.isNotEmpty()) {
+                        drawTableBlocks(
+                            doc = doc,
+                            layout = layout,
+                            bgColor = cs.surfaceContainerHigh.copy(alpha = 0.52f),
+                            headerBgColor = cs.primary.copy(alpha = 0.08f),
+                            borderColor = cs.outline.copy(alpha = 0.22f),
+                        )
+                    }
+                }
+                if (value.text.isEmpty()) hint(style)
+                if (readOnly) {
+                    val readable = remember(value.text, look, highlightRange) {
+                        val styled = look.filter(AnnotatedString(value.text)).text
+                        if (highlightRange == null) styled else {
+                            // A URL or markup token may be hidden by the Markdown preview.
+                            val original = value.text.substring(highlightRange.start, highlightRange.end)
+                            if (styled.text.regionMatches(highlightRange.start, original, 0, original.length)) styled
+                            else AnnotatedString(styled.text.replaceRange(highlightRange.start, highlightRange.end, original),
+                                styled.spanStyles, styled.paragraphStyles)
+                        }
+                    }
+                    val rendered = remember(readable, highlightRange, highlightVisible, cs) {
+                        if (highlightRange == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
+                            addStyle(SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
+                                highlightRange.start, highlightRange.end)
+                        }.toAnnotatedString()
+                    }
+                    SelectionContainer {
+                        Text(rendered, Modifier.fillMaxWidth().then(readTap), style = style, onTextLayout = { state.layout = it })
+                    }
+                } else BasicTextField(
+                    value = value,
+                    onValueChange = state::edit,
+                    textStyle = style,
+                    cursorBrush = SolidColor(cs.primary),
+                    visualTransformation = look,
+                    onTextLayout = { state.layout = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = minHeight)
+                        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                        .onFocusChanged {
+                            state.focused = it.isFocused
+                            onFocus(it.isFocused)
+                        }
+                        .then(fieldExtras),
+                )
+                Canvas(Modifier.matchParentSize()) {
+                    val layout = state.layout ?: return@Canvas
+                    drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                    drawDividers(doc, activeLines, layout, cs.outline)
+                    drawQuoteBars(doc, activeLines, layout, cs.primary)
+                }
+                if (onToggleTask != null) targets.forEach { target ->
+                    TaskToggle(target) { onToggleTask(target.line) }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
         footer()
     }
+}
+
+private sealed interface ReadSegment {
+    val start: Int
+    val end: Int
+
+    data class TextRun(
+        override val start: Int,
+        override val end: Int,
+        val text: String,
+        val hasTitle: Boolean,
+        val origTasksByLineIndex: Map<Int, NoteMarkdown.Line>,
+    ) : ReadSegment
+
+    data class Table(val block: NoteMarkdown.TableBlock) : ReadSegment {
+        override val start: Int get() = block.start
+        override val end: Int get() = block.end
+    }
+}
+
+private fun buildReadSegments(doc: NoteMarkdown.Doc, promoteTitle: Boolean): List<ReadSegment> {
+    if (doc.tables.isEmpty()) return emptyList()
+    val out = ArrayList<ReadSegment>()
+    val titleIndex = doc.titleLine?.index
+    var cursorLine = 0
+
+    fun emitTextRun(fromLine: Int, toLineInclusive: Int) {
+        if (fromLine > toLineInclusive) return
+        // Trim pure leading/trailing blank lines that only separate the table from prose so spacing stays tidy.
+        var a = fromLine
+        var b = toLineInclusive
+        if (out.isNotEmpty()) {
+            while (a <= b && doc.lines[a].kind == Kind.BLANK) a++
+        }
+        if (toLineInclusive < doc.lines.lastIndex) {
+            while (b >= a && doc.lines[b].kind == Kind.BLANK) b--
+        }
+        if (a > b) return
+        val startOffset = doc.lines[a].start
+        val endOffset = doc.lines[b].end
+        val slice = doc.text.substring(startOffset, endOffset)
+        val taskMap = LinkedHashMap<Int, NoteMarkdown.Line>()
+        for (i in a..b) {
+            val line = doc.lines[i]
+            if (line.kind == Kind.CHECKLIST) taskMap[i - a] = line
+        }
+        out += ReadSegment.TextRun(
+            start = startOffset,
+            end = endOffset,
+            text = slice,
+            hasTitle = promoteTitle && titleIndex != null && titleIndex in a..b,
+            origTasksByLineIndex = taskMap,
+        )
+    }
+
+    for (table in doc.tables) {
+        emitTextRun(cursorLine, table.startLine - 1)
+        out += ReadSegment.Table(table)
+        cursorLine = table.endLine + 1
+    }
+    emitTextRun(cursorLine, doc.lines.lastIndex)
+    return out
+}
+
+@Composable
+private fun SegmentedMarkdownReadView(
+    doc: NoteMarkdown.Doc,
+    state: NoteEditorState,
+    style: TextStyle,
+    minHeight: Dp,
+    promoteTitle: Boolean,
+    onToggleTask: ((NoteMarkdown.Line) -> Unit)?,
+    onReadClick: (() -> Unit)?,
+    highlightRange: TextRange?,
+    highlightVisible: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val segments = remember(doc, promoteTitle) { buildReadSegments(doc, promoteTitle) }
+    val segmentTops = remember(doc) { mutableStateMapOf<Int, Float>() }
+    val segmentLayouts = remember(doc) { mutableStateMapOf<Int, TextLayoutResult>() }
+    val readSource = remember { MutableInteractionSource() }
+    val readTap = if (onReadClick != null) {
+        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    } else {
+        Modifier
+    }
+
+    DisposableEffect(state, doc, segments) {
+        state.resolveOffsetTop = { offset ->
+            val segIdx = segments.indexOfFirst { offset in it.start..it.end }
+                .takeIf { it >= 0 }
+                ?: segments.indexOfLast { it.start <= offset }.coerceAtLeast(0)
+            val segTop = segmentTops[segIdx]
+            val seg = segments.getOrNull(segIdx)
+            when {
+                segTop == null || seg == null -> null
+                seg is ReadSegment.TextRun -> {
+                    val lay = segmentLayouts[segIdx]
+                    if (lay != null && lay.layoutInput.text.isNotEmpty()) {
+                        val rel = (offset - seg.start).coerceIn(0, lay.layoutInput.text.length - 1)
+                        segTop + lay.getLineTop(lay.getLineForOffset(rel))
+                    } else segTop
+                }
+                else -> segTop
+            }
+        }
+        onDispose { state.resolveOffsetTop = null }
+    }
+
+    val highlightQuery = remember(doc.text, highlightRange, highlightVisible) {
+        if (highlightRange != null && highlightVisible && highlightRange.start < highlightRange.end) {
+            doc.text.substring(
+                highlightRange.start.coerceIn(0, doc.text.length),
+                highlightRange.end.coerceIn(0, doc.text.length),
+            )
+        } else null
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+            .then(readTap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        segments.forEachIndexed { idx, segment ->
+            key(idx, segment.start, segment.end) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { segmentTops[idx] = it.positionInParent().y },
+                ) {
+                    when (segment) {
+                        is ReadSegment.TextRun -> {
+                            val subDoc = remember(segment.text) { NoteMarkdown.parse(segment.text) }
+                            val subLook = remember(subDoc, cs, segment.hasTitle) {
+                                NoteBodyLook(
+                                    doc = subDoc,
+                                    activeLines = null,
+                                    bodySize = 17.sp,
+                                    titleSize = 26.sp,
+                                    textColor = cs.onSurface,
+                                    mutedColor = cs.onSurfaceVariant,
+                                    faintColor = cs.outline,
+                                    accent = cs.primary,
+                                    codeBackground = cs.primary.copy(alpha = 0.06f),
+                                    promoteTitle = segment.hasTitle,
+                                )
+                            }
+                            val subHighlight = remember(highlightRange, segment.start, segment.end) {
+                                if (highlightRange != null &&
+                                    highlightRange.start >= segment.start &&
+                                    highlightRange.end <= segment.end &&
+                                    highlightRange.start < highlightRange.end
+                                ) {
+                                    TextRange(highlightRange.start - segment.start, highlightRange.end - segment.start)
+                                } else null
+                            }
+                            val readable = remember(segment.text, subLook, subHighlight) {
+                                val styled = subLook.filter(AnnotatedString(segment.text)).text
+                                if (subHighlight == null) styled else {
+                                    val original = segment.text.substring(subHighlight.start, subHighlight.end)
+                                    if (styled.text.regionMatches(subHighlight.start, original, 0, original.length)) styled
+                                    else AnnotatedString(
+                                        styled.text.replaceRange(subHighlight.start, subHighlight.end, original),
+                                        styled.spanStyles,
+                                        styled.paragraphStyles,
+                                    )
+                                }
+                            }
+                            val rendered = remember(readable, subHighlight, highlightVisible, cs) {
+                                if (subHighlight == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
+                                    addStyle(
+                                        SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
+                                        subHighlight.start,
+                                        subHighlight.end,
+                                    )
+                                }.toAnnotatedString()
+                            }
+                            val subLayout = segmentLayouts[idx]
+                            val targets = remember(subLayout, subDoc, density) { taskTargets(subLayout, subDoc, density) }
+                            Box(Modifier.fillMaxWidth()) {
+                                Canvas(Modifier.matchParentSize()) {
+                                    val lay = subLayout ?: return@Canvas
+                                    drawCodeBlocks(
+                                        doc = subDoc,
+                                        layout = lay,
+                                        bgColor = cs.surfaceContainerHighest.copy(alpha = 0.55f),
+                                        borderColor = cs.outline.copy(alpha = 0.16f),
+                                    )
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        rendered,
+                                        Modifier.fillMaxWidth().then(readTap),
+                                        style = style,
+                                        onTextLayout = {
+                                            segmentLayouts[idx] = it
+                                            if (idx == 0) state.layout = it
+                                        },
+                                    )
+                                }
+                                Canvas(Modifier.matchParentSize()) {
+                                    val lay = subLayout ?: return@Canvas
+                                    drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                                    drawDividers(subDoc, null, lay, cs.outline)
+                                    drawQuoteBars(subDoc, null, lay, cs.primary)
+                                }
+                                if (onToggleTask != null) targets.forEach { target ->
+                                    val origLine = segment.origTasksByLineIndex[target.line.index] ?: target.line
+                                    TaskToggle(target) { onToggleTask(origLine) }
+                                }
+                            }
+                        }
+                        is ReadSegment.Table -> {
+                            val tableHighlighted = highlightRange != null &&
+                                highlightVisible &&
+                                highlightRange.start < segment.end &&
+                                highlightRange.end > segment.start
+                            NoteMarkdownTable(
+                                block = segment.block,
+                                highlightQuery = if (tableHighlighted) highlightQuery else null,
+                                onReadClick = onReadClick,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteMarkdownTable(
+    block: NoteMarkdown.TableBlock,
+    highlightQuery: String?,
+    onReadClick: (() -> Unit)?,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val allRows = remember(block) { listOf(block.headers) + block.rows }
+    val rowCount = allRows.size
+    val cardBg = if (dark) cs.surfaceContainerLow else cs.surfaceContainerLowest
+    val headerBg = cs.primary.copy(alpha = if (dark) 0.14f else 0.08f)
+    val zebraBg = cs.onSurface.copy(alpha = if (dark) 0.04f else 0.025f)
+    val dividerColor = cs.outlineVariant.copy(alpha = if (dark) 0.55f else 0.65f)
+    val colDividerColor = cs.outlineVariant.copy(alpha = if (dark) 0.28f else 0.35f)
+    val codeBg = cs.primary.copy(alpha = 0.08f)
+    val readSource = remember { MutableInteractionSource() }
+    val tapMod = if (onReadClick != null) {
+        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    } else Modifier
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(0.75.dp, dividerColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("note-markdown-table")
+            .then(tapMod),
+    ) {
+        SelectionContainer {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val minTableWidth = maxWidth
+                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Layout(
+                        content = {
+                            for (r in 0 until rowCount) {
+                                val bg = when {
+                                    r == 0 -> headerBg
+                                    r % 2 == 0 -> zebraBg
+                                    else -> Color.Transparent
+                                }
+                                Box(
+                                    Modifier
+                                        .background(bg)
+                                        .drawBehind {
+                                            if (r > 0) {
+                                                drawLine(
+                                                    color = dividerColor,
+                                                    start = Offset(0f, 0f),
+                                                    end = Offset(size.width, 0f),
+                                                    strokeWidth = (if (r == 1) 0.9.dp else 0.5.dp).toPx(),
+                                                )
+                                            }
+                                        },
+                                )
+                            }
+                            for (c in 1 until colCount) {
+                                Box(Modifier.background(colDividerColor))
+                            }
+                            for (r in 0 until rowCount) {
+                                val row = allRows[r]
+                                for (c in 0 until colCount) {
+                                    val cell = row.getOrElse(c) { "" }
+                                    val align = block.alignments.getOrElse(c) { NoteMarkdown.TableAlign.LEFT }
+                                    val textAlign = when (align) {
+                                        NoteMarkdown.TableAlign.LEFT -> TextAlign.Start
+                                        NoteMarkdown.TableAlign.CENTER -> TextAlign.Center
+                                        NoteMarkdown.TableAlign.RIGHT -> TextAlign.End
+                                    }
+                                    val renderedCell = remember(cell, cs.primary, codeBg, highlightQuery, cs.primaryContainer, cs.onPrimaryContainer) {
+                                        renderNoteTableCell(
+                                            cell = cell,
+                                            accent = cs.primary,
+                                            codeBg = codeBg,
+                                            highlightQuery = highlightQuery,
+                                            highlightBg = cs.primaryContainer,
+                                            highlightFg = cs.onPrimaryContainer,
+                                        )
+                                    }
+                                    Text(
+                                        text = renderedCell,
+                                        style = if (r == 0) {
+                                            MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
+                                        },
+                                        color = if (r == 0) cs.onSurface else cs.onSurface.copy(alpha = 0.92f),
+                                        textAlign = textAlign,
+                                    )
+                                }
+                            }
+                        },
+                    ) { measurables, constraints ->
+                        val minColPx = 74.dp.roundToPx()
+                        val maxColPx = 210.dp.roundToPx()
+                        val padHPx = 12.dp.roundToPx()
+                        val colGapPx = 18.dp.roundToPx()
+                        val headerPadVPx = 10.dp.roundToPx()
+                        val dataPadVPx = 9.dp.roundToPx()
+                        val minTablePx = minTableWidth.roundToPx()
+                        val vDividerOffset = rowCount
+                        val cellsOffset = rowCount + (colCount - 1)
+
+                        val cellConstraints = Constraints(minWidth = 0, maxWidth = maxColPx)
+                        val cells = Array(rowCount) { r ->
+                            Array(colCount) { c ->
+                                measurables[cellsOffset + r * colCount + c].measure(cellConstraints)
+                            }
+                        }
+                        val colWidths = IntArray(colCount) { c ->
+                            var w = minColPx
+                            for (r in 0 until rowCount) w = maxOf(w, cells[r][c].width)
+                            w
+                        }
+                        val naturalWidth = padHPx * 2 + colWidths.sum() + colGapPx * (colCount - 1)
+                        if (naturalWidth < minTablePx) {
+                            val extra = minTablePx - naturalWidth
+                            val perCol = extra / colCount
+                            for (c in 0 until colCount) colWidths[c] += perCol
+                        }
+                        val rowHeights = IntArray(rowCount) { r ->
+                            val padV = if (r == 0) headerPadVPx else dataPadVPx
+                            var h = 0
+                            for (c in 0 until colCount) h = maxOf(h, cells[r][c].height)
+                            h + padV * 2
+                        }
+                        val totalWidth = maxOf(
+                            constraints.minWidth,
+                            minTablePx,
+                            padHPx * 2 + colWidths.sum() + colGapPx * (colCount - 1),
+                        )
+                        val totalHeight = rowHeights.sum()
+                        val rowBackgrounds = Array(rowCount) { r ->
+                            measurables[r].measure(Constraints.fixed(totalWidth, rowHeights[r]))
+                        }
+                        val vDividerWidth = 0.5.dp.roundToPx().coerceAtLeast(1)
+                        val vDividers = Array(colCount - 1) { c ->
+                            measurables[vDividerOffset + c].measure(Constraints.fixed(vDividerWidth, totalHeight))
+                        }
+                        layout(totalWidth, totalHeight) {
+                            var y = 0
+                            for (r in 0 until rowCount) {
+                                rowBackgrounds[r].placeRelative(0, y)
+                                y += rowHeights[r]
+                            }
+                            var vx = padHPx
+                            for (c in 0 until colCount - 1) {
+                                vx += colWidths[c]
+                                vDividers[c].placeRelative(vx + colGapPx / 2, 0)
+                                vx += colGapPx
+                            }
+                            y = 0
+                            for (r in 0 until rowCount) {
+                                val padV = if (r == 0) headerPadVPx else dataPadVPx
+                                var x = padHPx
+                                for (c in 0 until colCount) {
+                                    val cellPlaceable = cells[r][c]
+                                    val align = block.alignments.getOrElse(c) { NoteMarkdown.TableAlign.LEFT }
+                                    val cellX = when (align) {
+                                        NoteMarkdown.TableAlign.LEFT -> x
+                                        NoteMarkdown.TableAlign.CENTER -> x + (colWidths[c] - cellPlaceable.width) / 2
+                                        NoteMarkdown.TableAlign.RIGHT -> x + (colWidths[c] - cellPlaceable.width)
+                                    }
+                                    val cellY = y + (rowHeights[r] - cellPlaceable.height) / 2
+                                    cellPlaceable.placeRelative(cellX, cellY.coerceAtLeast(y + padV))
+                                    x += colWidths[c] + colGapPx
+                                }
+                                y += rowHeights[r]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val NOTE_CELL_INLINE = Regex(
+    """`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|(?<![*\p{IsLatin}\p{N}_])\*([^*\n]+?)\*(?!\*)""",
+)
+
+private fun renderNoteTableCell(
+    cell: String,
+    accent: Color,
+    codeBg: Color,
+    highlightQuery: String?,
+    highlightBg: Color,
+    highlightFg: Color,
+): AnnotatedString {
+    val base = buildAnnotatedString {
+        var cursor = 0
+        for (m in NOTE_CELL_INLINE.findAll(cell)) {
+            if (m.range.first > cursor) append(cell.substring(cursor, m.range.first))
+            val g = m.groups
+            when {
+                g[1] != null -> {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg))
+                    append(g[1]!!.value)
+                    pop()
+                }
+                g[2] != null -> {
+                    pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
+                    append(g[2]!!.value)
+                    pop()
+                }
+                g[4] != null || g[5] != null -> {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    append((g[4] ?: g[5])!!.value)
+                    pop()
+                }
+                g[6] != null -> {
+                    pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                    append(g[6]!!.value)
+                    pop()
+                }
+                g[7] != null -> {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    append(g[7]!!.value)
+                    pop()
+                }
+            }
+            cursor = m.range.last + 1
+        }
+        if (cursor < cell.length) append(cell.substring(cursor))
+        if ('#' in this.toAnnotatedString().text) {
+            val plain = this.toAnnotatedString().text
+            for (tag in NoteText.TAG.findAll(plain)) {
+                addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium), tag.range.first, tag.range.last + 1)
+            }
+        }
+        if (!highlightQuery.isNullOrEmpty()) {
+            val plain = this.toAnnotatedString().text
+            for (hit in NoteMarkdown.findMatches(plain, highlightQuery)) {
+                addStyle(SpanStyle(background = highlightBg, color = highlightFg), hit.first, hit.last + 1)
+            }
+        }
+    }
+    return base
 }
 
 private data class TaskTarget(
@@ -251,6 +775,37 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCodeBlocks(
         drawRoundRect(bgColor, Offset(0f, top), Size(size.width, height), radius)
         drawRoundRect(borderColor, Offset(0f, top), Size(size.width, height), radius, style = borderStroke)
         i = j + 1
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTableBlocks(
+    doc: NoteMarkdown.Doc,
+    layout: TextLayoutResult,
+    bgColor: Color,
+    headerBgColor: Color,
+    borderColor: Color,
+) {
+    val len = layout.layoutInput.text.length
+    if (len == 0 || len != doc.text.length) return
+    val maxOff = len - 1
+    val padV = 4.dp.toPx()
+    val radius = CornerRadius(10.dp.toPx())
+    val borderStroke = Stroke(width = 0.75.dp.toPx())
+    for (table in doc.tables) {
+        val first = doc.lines.getOrNull(table.startLine) ?: continue
+        val last = doc.lines.getOrNull(table.endLine) ?: continue
+        val firstVisualLine = layout.getLineForOffset(first.start.coerceIn(0, maxOff))
+        val headerEndOffset = if (first.end > first.start) (first.end - 1) else first.start
+        val headerLastVisualLine = layout.getLineForOffset(headerEndOffset.coerceIn(0, maxOff))
+        val lastOffset = if (last.end > last.start) (last.end - 1) else last.start
+        val lastVisualLine = layout.getLineForOffset(lastOffset.coerceIn(0, maxOff))
+        val top = (layout.getLineTop(firstVisualLine) - padV).coerceAtLeast(0f)
+        val headerBottom = layout.getLineBottom(headerLastVisualLine) + 2.dp.toPx()
+        val bottom = layout.getLineBottom(lastVisualLine) + padV
+        val height = (bottom - top).coerceAtLeast(28.dp.toPx())
+        drawRoundRect(bgColor, Offset(0f, top), Size(size.width, height), radius)
+        drawRoundRect(headerBgColor, Offset(0f, top), Size(size.width, (headerBottom - top).coerceAtMost(height)), radius)
+        drawRoundRect(borderColor, Offset(0f, top), Size(size.width, height), radius, style = borderStroke)
     }
 }
 

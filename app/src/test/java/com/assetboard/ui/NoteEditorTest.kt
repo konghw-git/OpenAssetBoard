@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -165,5 +166,35 @@ class NoteEditorTest {
         compose.onNodeWithContentDescription("待办：买牛奶").assertIsOn()
         compose.onNodeWithContentDescription("撤销上一步").performClick()
         compose.onNodeWithContentDescription("待办：买牛奶").assertIsOff()
+    }
+
+    @Test fun markdownTableRendersInReadingModeInsteadOfRawSyntax() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val body = """
+            # 季度复盘
+            
+            | 项目 | 预算 | 实际 |
+            | :--- | :---: | ---: |
+            | 餐饮 | 2000 | **1850** |
+            | 交通 | 500 | 420 |
+            
+            - [ ] 核对交通报销
+        """.trimIndent()
+        openNote(c, body)
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasText("餐饮", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("note-markdown-table", useUnmergedTree = true).assertExists()
+        assertTrue(
+            "Raw separator syntax should not be rendered in reading mode",
+            compose.onAllNodes(hasText("---", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+        )
+        val budgetX = compose.onNodeWithText("预算", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val row1X = compose.onNodeWithText("2000", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("Table header and cell should align in column", kotlin.math.abs(budgetX - row1X) < 40f)
+        // Checklists after a table still toggle in reading mode without opening the keyboard.
+        compose.onNodeWithContentDescription("待办：核对交通报销").assertIsOff().performClick()
+        compose.onNodeWithContentDescription("待办：核对交通报销").assertIsOn()
+        assertTrue("toggling checklist after table keeps reading mode", compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty())
     }
 }

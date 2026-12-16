@@ -183,4 +183,14 @@ class StocktakeEntryTest {
         field.performTextReplacement("12000+350")
         compose.onNodeWithText("= 12,350.00").assertExists()
     }
+
+    @Test fun multipleAccountsHaveClearVerticalSpacingBetweenItems() {
+        open(3)
+        val first = compose.onNodeWithContentDescription("测试账户金额", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithContentDescription("账户2金额", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Adjacent account rows should have clear spacing (first.bottom=${first.bottom}, second.top=${second.top})",
+            second.top - first.bottom >= 12f,
+        )
+    }
 }

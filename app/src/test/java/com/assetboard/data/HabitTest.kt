@@ -149,4 +149,38 @@ class HabitTest {
         // The key stays, so the days already checked keep their tick.
         assertEquals(Habit.WATER.key, f.habits.observeActive().first()[1].key)
     }
+
+    @Test fun totalDaysUpToCountsNonSkippedChecksAndProgressDeepens() = f.run {
+        f.setNow("2026-10-18")
+        f.habits.toggle(Habit.WORKOUT)
+        f.setNow("2026-10-19")
+        f.habits.toggle(Habit.WORKOUT)
+        f.habits.toggleSkip(Habit.WATER)
+        f.setNow("2026-10-20")
+        f.habits.toggle(Habit.WORKOUT)
+        f.habits.toggle(Habit.WATER)
+
+        val day19 = f.habits.observeTotalDaysUpTo(LocalDate.parse("2026-10-19")).first()
+        assertEquals(2, day19[Habit.WORKOUT.key])
+        assertNull(day19[Habit.WATER.key])
+
+        val day20 = f.habits.observeTotalDaysUpTo(LocalDate.parse("2026-10-20")).first()
+        assertEquals(3, day20[Habit.WORKOUT.key])
+        assertEquals(1, day20[Habit.WATER.key])
+
+        val p0 = com.assetboard.domain.HabitProgress.of(0)
+        val p3 = com.assetboard.domain.HabitProgress.of(3)
+        val p14 = com.assetboard.domain.HabitProgress.of(14)
+        val p30 = com.assetboard.domain.HabitProgress.of(30)
+        val p75 = com.assetboard.domain.HabitProgress.of(75)
+        val p120 = com.assetboard.domain.HabitProgress.of(120)
+        assertEquals(0, p0.petals)
+        assertEquals(1, p3.petals)
+        assertEquals(2, p14.petals)
+        assertEquals(3, p30.petals)
+        assertEquals(4, p75.petals)
+        assertFalse(p75.milestone)
+        assertTrue(p120.milestone)
+        assertTrue(p0.intensity < p3.intensity && p3.intensity < p14.intensity && p14.intensity < p30.intensity && p30.intensity < p75.intensity && p75.intensity < p120.intensity)
+    }
 }

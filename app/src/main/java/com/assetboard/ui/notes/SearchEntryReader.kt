@@ -82,8 +82,12 @@ internal fun SearchEntryReader(
     val density = LocalDensity.current
     LaunchedEffect(editor, offset) {
         if (offset == null) return@LaunchedEffect
-        val layout = snapshotFlow { editor.layout }.filterNotNull().first()
-        val top = layout.getLineTop(layout.getLineForOffset(offset))
+        val top = snapshotFlow {
+            editor.resolveOffsetTop?.invoke(offset)
+                ?: editor.layout?.takeIf { it.layoutInput.text.length == body.length && body.isNotEmpty() }?.let { lay ->
+                    lay.getLineTop(lay.getLineForOffset(offset.coerceIn(0, body.length - 1)))
+                }
+        }.filterNotNull().first()
         scroll.scrollTo((top - with(density) { 32.dp.toPx() }).roundToInt().coerceAtLeast(0))
         delay(2400)
         marked = false

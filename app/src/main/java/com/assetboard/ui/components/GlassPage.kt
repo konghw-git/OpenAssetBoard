@@ -1,6 +1,9 @@
 package com.assetboard.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -21,11 +24,18 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.assetboard.ui.theme.AppTheme
 
@@ -69,26 +79,82 @@ fun glassBarColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(contai
 fun GlassSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    accent: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val space = AppTheme.spacing
+    val reducedMotion = rememberReducedMotion()
+    val entrance = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (!reducedMotion) {
+            entrance.animateTo(1f, tween(Motion.MEDIUM, easing = Motion.Decelerate))
+        }
+    }
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val rimTop = if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.85f)
+    val rimBottom = if (dark) Color.White.copy(alpha = 0.02f) else cs.outlineVariant.copy(alpha = 0.18f)
+
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = sheetShape,
         containerColor = cs.surfaceContainer,
         contentColor = cs.onSurface,
-        scrimColor = Color.Black.copy(alpha = 0.36f),
+        scrimColor = Color.Black.copy(alpha = if (dark) 0.52f else 0.34f),
         tonalElevation = 0.dp,
         dragHandle = null,
     ) {
         CompositionLocalProvider(LocalAmbient provides null) {
-            Column(Modifier.fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth().padding(top = space.md, bottom = space.md), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(cs.onSurface.copy(alpha = 0.20f)))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(sheetShape)
+                    .drawBehind {
+                        if (accent != null && size.width > 0f && size.height > 0f) {
+                            drawRect(
+                                Brush.verticalGradient(
+                                    0f to accent.copy(alpha = if (dark) 0.14f else 0.085f),
+                                    0.32f to Color.Transparent,
+                                ),
+                            )
+                            val c = Offset(size.width * 0.86f, 0f)
+                            val r = size.width * 0.65f
+                            drawCircle(
+                                Brush.radialGradient(
+                                    listOf(accent.copy(alpha = if (dark) 0.16f else 0.10f), Color.Transparent),
+                                    center = c,
+                                    radius = r,
+                                ),
+                                radius = r,
+                                center = c,
+                            )
+                        }
+                    }
+                    .border(0.75.dp, Brush.verticalGradient(listOf(rimTop, rimBottom)), sheetShape),
+            ) {
+                Box(Modifier.fillMaxWidth().padding(top = space.md, bottom = 8.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(width = 38.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background((accent ?: cs.onSurface).copy(alpha = if (accent != null) 0.32f else 0.20f)),
+                    )
                 }
-                content()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = entrance.value
+                            alpha = 0.25f + 0.75f * p
+                            translationY = (1f - p) * 14.dp.toPx()
+                            val s = 0.985f + 0.015f * p
+                            scaleX = s
+                            scaleY = s
+                        },
+                    content = content,
+                )
             }
         }
     }

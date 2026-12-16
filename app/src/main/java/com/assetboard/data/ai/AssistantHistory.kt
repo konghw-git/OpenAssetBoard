@@ -49,6 +49,9 @@ data class AssistantConversation(
     val scopes: Set<String> = setOf("assets", "todos", "diary", "notes"),
     val createdAt: Long,
     val updatedAt: Long,
+    val lastPromptTokens: Int? = null,
+    val lastCompletionTokens: Int? = null,
+    val lastUsageMessageCount: Int = 0,
 )
 
 @Serializable

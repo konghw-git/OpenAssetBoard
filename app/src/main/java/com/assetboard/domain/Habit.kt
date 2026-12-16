@@ -74,6 +74,47 @@ data class HabitDay(val shown: List<Habit>, val checked: Set<String>, val skippe
     val due: Int get() = shown.count { it.key !in skipped }
 }
 
+/**
+ * Cumulative check-in progress for one habit up to a given date.
+ * Drives the diary's 4-petal bloom glyph: more days light up more petals and deepen the color.
+ */
+data class HabitProgress(
+    val days: Int,
+    /** Lit petals 0..4: 0 untouched, 1 (1..6d), 2 (7..20d), 3 (21..59d), 4 (60d+). */
+    val petals: Int,
+    /** Continuous 0f..1f depth curve so color visibly deepens with consistency. */
+    val intensity: Float,
+    /** 100+ cumulative check-ins unlocks a golden core highlight. */
+    val milestone: Boolean,
+) {
+    companion object {
+        fun of(days: Int): HabitProgress {
+            val d = days.coerceAtLeast(0)
+            val petals = when {
+                d == 0 -> 0
+                d < 7 -> 1
+                d < 21 -> 2
+                d < 60 -> 3
+                else -> 4
+            }
+            val intensity = when {
+                d == 0 -> 0f
+                d < 7 -> 0.30f + (d - 1) * (0.14f / 6f)
+                d < 21 -> 0.46f + (d - 7) * (0.18f / 14f)
+                d < 60 -> 0.66f + (d - 21) * (0.20f / 39f)
+                d < 100 -> 0.88f + (d - 60) * (0.12f / 40f)
+                else -> 1f
+            }
+            return HabitProgress(
+                days = d,
+                petals = petals,
+                intensity = intensity.coerceIn(0f, 1f),
+                milestone = d >= 100,
+            )
+        }
+    }
+}
+
 /** A day's mood: five faces, stored as 1 to 5. Shown only; nothing counts it. */
 enum class Mood(val value: Int, val emoji: String, val label: String) {
     AWFUL(1, "😣", "难受"),

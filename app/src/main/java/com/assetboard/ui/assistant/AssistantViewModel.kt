@@ -563,6 +563,21 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                         actionStates = pendingStates,
                     )
                 }
+                gateway.lastTokenUsage()?.let { usage ->
+                    if (usage.promptTokens > 0) {
+                        val now = AppClock.millis()
+                        state.value = state.value.copy(
+                            conversations = state.value.conversations.map { conv ->
+                                if (conv.id != conversation.id) conv else conv.copy(
+                                    updatedAt = now,
+                                    lastPromptTokens = usage.promptTokens,
+                                    lastCompletionTokens = usage.completionTokens,
+                                    lastUsageMessageCount = conv.messages.count { m -> m.status == "complete" },
+                                )
+                            },
+                        )
+                    }
+                }
             } catch (e: CancellationException) {
                 val finalSteps = liveSteps.values.map { s -> if (s.status == "running") s.copy(status = "error") else s }
                 updateMessage(conversation.id, answerId) { msg ->

@@ -166,6 +166,37 @@ class NoteBodyLook(
                         SpanStyle(fontFamily = FontFamily.Monospace, fontSize = bodySize * 0.88f, color = mutedColor),
                     )
                 }
+                Kind.TABLE_HEADER -> {
+                    para(line.start, line.end, 26.sp, TABLE_INDENT)
+                    style(
+                        line.start, line.end,
+                        SpanStyle(fontSize = bodySize * 0.92f, fontWeight = FontWeight.SemiBold, color = textColor),
+                    )
+                    tablePipes(source, line, faintColor, ::style)
+                    inline(line, active, ::style, ::hide)
+                    tags(source, line, ::style)
+                }
+                Kind.TABLE_SEP -> {
+                    para(line.start, line.end, if (active) 24.sp else 18.sp, TABLE_INDENT)
+                    style(
+                        line.start, line.end,
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = if (active) bodySize * 0.82f else bodySize * 0.68f,
+                            color = if (active) faintColor else faintColor.copy(alpha = 0.55f),
+                        ),
+                    )
+                }
+                Kind.TABLE_ROW -> {
+                    para(line.start, line.end, 26.sp, TABLE_INDENT)
+                    style(
+                        line.start, line.end,
+                        SpanStyle(fontSize = bodySize * 0.92f, color = textColor),
+                    )
+                    tablePipes(source, line, faintColor, ::style)
+                    inline(line, active, ::style, ::hide)
+                    tags(source, line, ::style)
+                }
                 Kind.PARAGRAPH -> {
                     if (isTitle) title(line.start, line.end, ::style, ::para) else style(line.start, line.end, body)
                     inline(line, active, ::style, ::hide)
@@ -199,6 +230,17 @@ class NoteBodyLook(
                 hide(mark.openStart, mark.openEnd)
                 hide(mark.closeStart, mark.closeEnd)
             }
+        }
+    }
+
+    private fun tablePipes(source: String, line: Line, pipeColor: Color, style: (Int, Int, SpanStyle) -> Unit) {
+        val pipeStyle = SpanStyle(color = pipeColor.copy(alpha = 0.65f), fontWeight = FontWeight.Normal)
+        var i = line.start
+        while (i < line.end && i < source.length) {
+            if (source[i] == '|' && (i == line.start || source[i - 1] != '\\')) {
+                style(i, i + 1, pipeStyle)
+            }
+            i++
         }
     }
 
@@ -271,5 +313,6 @@ class NoteBodyLook(
         const val ZERO = '⁠'
         val QUOTE_INDENT = TextIndent(firstLine = 0.sp, restLine = 14.sp)
         val CODE_INDENT = TextIndent(firstLine = 10.sp, restLine = 10.sp)
+        val TABLE_INDENT = TextIndent(firstLine = 8.sp, restLine = 8.sp)
     }
 }

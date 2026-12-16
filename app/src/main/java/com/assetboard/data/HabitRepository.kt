@@ -36,6 +36,11 @@ data class HabitCheck(
     @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
 )
 
+data class HabitCheckCount(
+    val habit: String,
+    val count: Int,
+)
+
 @Dao
 interface HabitDao {
     @Query("SELECT * FROM habits ORDER BY position") fun observeHabits(): Flow<List<Habit>>
@@ -49,6 +54,8 @@ interface HabitDao {
 
     @Query("SELECT habit FROM habit_checks WHERE date = :date AND skipped = 0") fun observeOn(date: String): Flow<List<String>>
     @Query("SELECT habit FROM habit_checks WHERE date = :date AND skipped = 1") fun observeSkippedOn(date: String): Flow<List<String>>
+    @Query("SELECT habit, COUNT(*) AS count FROM habit_checks WHERE skipped = 0 AND date <= :upToDate GROUP BY habit")
+    fun observeCountsUpTo(upToDate: String): Flow<List<HabitCheckCount>>
     @Query("SELECT MIN(date) FROM habit_checks WHERE skipped = 0") fun observeFirstDate(): Flow<String?>
     @Query("SELECT * FROM habit_checks WHERE date = :date AND habit = :habit") suspend fun row(date: String, habit: String): HabitCheck?
     @Query("DELETE FROM habit_checks WHERE date = :date AND habit = :habit") suspend fun delete(date: String, habit: String)
@@ -98,6 +105,10 @@ class HabitRepository(
 
     /** The first day anything was checked: days from then on show their record, even an empty one. */
     fun observeFirstDate(): Flow<LocalDate?> = dao.observeFirstDate().map { it?.let(LocalDate::parse) }
+
+    /** Cumulative check-in days per habit up to and including [date], excluding rest days. */
+    fun observeTotalDaysUpTo(date: LocalDate): Flow<Map<String, Int>> =
+        dao.observeCountsUpTo(date.toString()).map { rows -> rows.associate { it.habit to it.count } }
 
     /** Checks [habit] for today, or unchecks it; a skipped one becomes checked. Returns whether it is now checked. */
     suspend fun toggle(habit: Habit, displayedDate: LocalDate? = null): Boolean = gate.write {

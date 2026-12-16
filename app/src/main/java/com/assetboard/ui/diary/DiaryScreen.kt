@@ -15,6 +15,7 @@ import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.rememberAmbient
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +38,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.HabitDay
 import com.assetboard.domain.Habit
+import com.assetboard.domain.HabitProgress
 import com.assetboard.ui.components.HabitCheckInSheet
 import com.assetboard.ui.todo.rememberToday
 import com.assetboard.domain.Mood
@@ -173,8 +175,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -321,6 +328,7 @@ fun DiaryScreen(
     val cs = MaterialTheme.colorScheme
     val today = rememberToday()
     val habits by remember(date) { container.habits.observeDay(date) }.collectAsStateWithLifecycle(null)
+    val habitDays by remember(date) { container.habits.observeTotalDaysUpTo(date) }.collectAsStateWithLifecycle(emptyMap())
     val habitsSince by remember { container.habits.observeFirstDate() }.collectAsStateWithLifecycle(null)
     // From the first check on, every day shows its record, an empty one too; never the future.
     val showHabits = !date.isAfter(today) && (date == today || habitsSince?.let { !date.isBefore(it) } == true)
@@ -469,6 +477,7 @@ fun DiaryScreen(
                     DayCard(
                         vm, date, today, entry,
                         habits = habits?.takeIf { showHabits && it.shown.isNotEmpty() },
+                        habitDays = habitDays,
                         onStocktake = onStocktake,
                         onOpenStocktake = onOpenStocktake,
                         onOpenNote = onOpenNote,
@@ -587,6 +596,7 @@ private fun DayCard(
     today: LocalDate,
     entry: DiaryEntry?,
     habits: HabitDay?,
+    habitDays: Map<String, Int>,
     onStocktake: () -> Unit,
     onOpenStocktake: (String) -> Unit,
     onOpenNote: (String) -> Unit,
@@ -657,7 +667,12 @@ private fun DayCard(
             }
             habits?.let {
                 androidx.compose.runtime.key(date) {
-                    DiaryHabits(date, it, if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null)
+                    DiaryHabits(
+                        date = date,
+                        day = it,
+                        totalDays = habitDays,
+                        onCheck = if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null,
+                    )
                 }
             }
             // Two compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
@@ -1047,7 +1062,12 @@ private const val NOTICE_MS = 4_000L
 
 /** The day's summary stays read-only. Only today's sheet can change check-ins. */
 @Composable
-private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Unit)?) {
+private fun DiaryHabits(
+    date: LocalDate,
+    day: HabitDay,
+    totalDays: Map<String, Int>,
+    onCheck: ((Habit) -> Unit)?,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val spacing = AppTheme.spacing
@@ -1118,11 +1138,14 @@ private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Uni
                             items.forEach { habit ->
                                 val done = habit.key in day.checked
                                 val rest = !done && habit.key in day.skipped
+                                val daysCount = totalDays[habit.key] ?: 0
                                 val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
                                 Row(
-                                    Modifier.weight(1f).semantics(mergeDescendants = true) { stateDescription = status },
+                                    Modifier.weight(1f).semantics(mergeDescendants = true) {
+                                        stateDescription = if (daysCount > 0) "$status，已打卡 $daysCount 天" else status
+                                    },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     if (rest) {
                                         Box(
@@ -1144,6 +1167,12 @@ private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Uni
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
                                         color = if (done) cs.onSurface else cs.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    HabitDayProgressBadge(
+                                        habitKey = habit.key,
+                                        days = daysCount,
+                                        accent = habit.tint,
                                     )
                                 }
                             }
@@ -1170,6 +1199,110 @@ private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Uni
                 }
             }
         }
+    }
+}
+
+/**
+ * Four-petal blooming clover badge showing cumulative check-in days for a diary habit.
+ * Distinct from the Assets tab's water-droplet meter: petals light up sequentially across milestones
+ * (1 / 7 / 21 / 60 / 100+ days) and both the petals and capsule tint deepen smoothly as days grow.
+ */
+@Composable
+private fun HabitDayProgressBadge(
+    habitKey: String,
+    days: Int,
+    accent: Color,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val progress = remember(days) { HabitProgress.of(days) }
+    val intensity = progress.intensity
+    val deepTone = if (dark) {
+        lerp(accent, Color(0xFFFFFFFF), 0.14f)
+    } else {
+        lerp(accent, Color(0xFF101815), 0.24f)
+    }
+    val softTone = if (dark) accent.copy(alpha = 0.42f) else accent.copy(alpha = 0.36f)
+    val activePetalColor = lerp(softTone, deepTone, intensity)
+    val pillBg = if (days == 0) {
+        cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f)
+    } else {
+        accent.copy(alpha = if (dark) (0.12f + 0.22f * intensity) else (0.07f + 0.19f * intensity))
+    }
+    val pillBorder = if (days == 0) {
+        cs.outlineVariant.copy(alpha = 0.42f)
+    } else {
+        accent.copy(alpha = if (dark) (0.26f + 0.36f * intensity) else (0.18f + 0.36f * intensity))
+    }
+    val labelColor = if (days == 0) {
+        cs.onSurfaceVariant.copy(alpha = 0.72f)
+    } else {
+        lerp(cs.onSurfaceVariant, deepTone, 0.45f + 0.55f * intensity)
+    }
+    val unlitOutline = cs.outline.copy(alpha = if (dark) 0.36f else 0.30f)
+    val goldCore = Color(0xFFF0B43A)
+    val shape = RoundedCornerShape(50)
+
+    Row(
+        Modifier
+            .testTag("habit-progress-$habitKey")
+            .clip(shape)
+            .background(pillBg)
+            .border(0.55.dp, pillBorder, shape)
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Canvas(Modifier.size(12.dp)) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension * 0.44f
+            // Four rounded botanical petals arranged around the center (top, right, bottom, left).
+            val angles = floatArrayOf(0f, 90f, 180f, 270f)
+            val petalStroke = Stroke(width = 0.85.dp.toPx())
+            for (i in 0 until 4) {
+                val lit = i < progress.petals
+                rotate(degrees = angles[i], pivot = Offset(cx, cy)) {
+                    val petal = Path().apply {
+                        moveTo(cx, cy - r * 0.12f)
+                        cubicTo(
+                            cx - r * 0.42f, cy - r * 0.46f,
+                            cx - r * 0.34f, cy - r * 1.02f,
+                            cx, cy - r * 1.04f,
+                        )
+                        cubicTo(
+                            cx + r * 0.34f, cy - r * 1.02f,
+                            cx + r * 0.42f, cy - r * 0.46f,
+                            cx, cy - r * 0.12f,
+                        )
+                        close()
+                    }
+                    if (lit) {
+                        val stepShade = if (progress.petals <= 1) activePetalColor
+                        else lerp(softTone, activePetalColor, 0.55f + 0.45f * (i.toFloat() / (progress.petals - 1)))
+                        drawPath(petal, color = stepShade)
+                    } else {
+                        drawPath(petal, color = unlitOutline, style = petalStroke)
+                    }
+                }
+            }
+            // Center pistil dot: warm gold at 100+ day milestone, deepening accent otherwise.
+            val coreColor = when {
+                progress.milestone -> goldCore
+                days > 0 -> deepTone.copy(alpha = 0.65f + 0.35f * intensity)
+                else -> unlitOutline
+            }
+            drawCircle(coreColor, radius = if (progress.milestone) r * 0.24f else r * 0.16f, center = Offset(cx, cy))
+        }
+        Text(
+            text = "${days}天",
+            style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
+            fontSize = 10.sp,
+            fontWeight = if (progress.petals >= 3) FontWeight.SemiBold else FontWeight.Medium,
+            color = labelColor,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

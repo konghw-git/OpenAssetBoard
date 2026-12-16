@@ -3,7 +3,10 @@ package com.assetboard.ui.assistant
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,12 +41,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -62,12 +68,16 @@ import com.assetboard.data.ai.RollbackPolicy
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.AssistantActionProposal
 import com.assetboard.domain.AssistantAutonomyMode
+import com.assetboard.domain.AssistantContextMeter
 import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantHtmlExporter
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
+import com.assetboard.domain.ContextUsage
+import com.assetboard.domain.ContextUsageLevel
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.ThinkingDisplayMode
+import com.assetboard.ui.theme.NumberStyle
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.TabPageBottomInset
 import com.assetboard.ui.components.*
@@ -271,12 +281,34 @@ fun AssistantContent(
     var timeMachineSheet by rememberSaveable { mutableStateOf(false) }
     var controlSheet by rememberSaveable { mutableStateOf(false) }
     var memorySheet by rememberSaveable { mutableStateOf(false) }
+    var contextSheet by rememberSaveable { mutableStateOf(false) }
     var manualTrayMode by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var replacingInput by remember { mutableStateOf<String?>(null) }
     val imeVisible = WindowInsets.isImeVisible
     val concealed = hidden && "assets" in scopes && messages.isNotEmpty()
     val emptyAssetHidden = hidden && "assets" in scopes && messages.isEmpty()
+    val contextUsage = remember(
+        model, messages, state.input, state.attachments.size, scopes.size, state.memories.size,
+        c?.lastPromptTokens, c?.lastCompletionTokens, c?.lastUsageMessageCount, concealed,
+    ) {
+        if (concealed) {
+            AssistantContextMeter.measure(model = model, completedMessageTexts = emptyList())
+        } else {
+            val completedTexts = messages.filter { it.status == "complete" }.map { it.text }
+            AssistantContextMeter.measure(
+                model = model,
+                completedMessageTexts = completedTexts,
+                draftInput = state.input,
+                attachmentCount = state.attachments.size,
+                scopeCount = scopes.size,
+                memoryCount = state.memories.size,
+                reportedPromptTokens = c?.lastPromptTokens,
+                reportedCompletionTokens = c?.lastCompletionTokens,
+                reportedAtMessageCount = c?.lastUsageMessageCount ?: 0,
+            )
+        }
+    }
     val canSendNow = state.loaded && (state.input.isNotBlank() || state.attachments.isNotEmpty()) &&
         state.applying.isEmpty() && network && !emptyAssetHidden
     val canExportCurrent = state.loaded && !state.busy && c != null && messages.isNotEmpty() && !concealed
@@ -693,6 +725,12 @@ fun AssistantContent(
                                         Spacer(Modifier.width(3.dp))
                                         Text("识图", style = MaterialTheme.typography.labelMedium, color = pal.actionMuted)
                                     }
+                                }
+                                if (!concealed) {
+                                    ContextUsagePill(
+                                        usage = contextUsage,
+                                        onClick = { contextSheet = true },
+                                    )
                                 }
                                 if (state.busy) {
                                     val stopSource = remember { MutableInteractionSource() }
@@ -1125,6 +1163,19 @@ fun AssistantContent(
             onAdd = onAddMemory,
             onDelete = onDeleteMemory,
             onDismiss = { memorySheet = false },
+        )
+    }
+
+    if (contextSheet) {
+        ContextUsageSheet(
+            model = model,
+            usage = contextUsage,
+            canReset = state.loaded && !state.busy && state.applying.isEmpty() && messages.isNotEmpty(),
+            onNewConversation = {
+                contextSheet = false
+                onNew()
+            },
+            onDismiss = { contextSheet = false },
         )
     }
 
@@ -2000,6 +2051,220 @@ private fun TraceAccordion(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ContextUsagePill(
+    usage: ContextUsage,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
+    val tone = when (usage.level) {
+        ContextUsageLevel.HEALTHY -> pal.brandEmerald
+        ContextUsageLevel.ELEVATED -> pal.brandGold
+        ContextUsageLevel.HIGH -> cs.error
+    }
+    val animatedRatio by animateFloatAsState(
+        targetValue = usage.ratio.coerceIn(0f, 1f),
+        animationSpec = tween(260),
+        label = "contextRatio",
+    )
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    val bg = when (usage.level) {
+        ContextUsageLevel.HEALTHY -> pal.pillFill
+        ContextUsageLevel.ELEVATED -> pal.brandGold.copy(alpha = 0.12f)
+        ContextUsageLevel.HIGH -> cs.errorContainer.copy(alpha = 0.72f)
+    }
+    val borderColor = when (usage.level) {
+        ContextUsageLevel.HEALTHY -> pal.pillBorder
+        ContextUsageLevel.ELEVATED -> pal.brandGold.copy(alpha = 0.42f)
+        ContextUsageLevel.HIGH -> cs.error.copy(alpha = 0.45f)
+    }
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .testTag("assistant-context-usage")
+            .pressScale(source, 0.94f)
+            .clip(shape)
+            .background(bg)
+            .border(0.65.dp, borderColor, shape)
+            .clickable(
+                interactionSource = source,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "上下文占用 ${usage.shortLabel}" }
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Canvas(Modifier.size(13.dp)) {
+            val strokePx = 2.dp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx)
+            drawArc(
+                color = tone.copy(alpha = 0.18f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            val sweep = if (usage.usedTokens > 0) (animatedRatio * 360f).coerceAtLeast(14f) else 0f
+            if (sweep > 0f) {
+                drawArc(
+                    color = tone,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Text(
+            text = usage.shortLabel,
+            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+            fontWeight = FontWeight.SemiBold,
+            color = if (usage.level == ContextUsageLevel.HEALTHY) pal.actionMuted else tone,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ContextUsageSheet(
+    model: String,
+    usage: ContextUsage,
+    canReset: Boolean,
+    onNewConversation: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
+    val tone = when (usage.level) {
+        ContextUsageLevel.HEALTHY -> pal.brandEmerald
+        ContextUsageLevel.ELEVATED -> pal.brandGold
+        ContextUsageLevel.HIGH -> cs.error
+    }
+    val statusText = when (usage.level) {
+        ContextUsageLevel.HEALTHY -> "上下文空间充裕，可继续深入多轮对话"
+        ContextUsageLevel.ELEVATED -> "上下文占用偏高，建议适时开启新对话保持响应精准"
+        ContextUsageLevel.HIGH -> "接近模型上下文上限，建议开启新对话释放空间"
+    }
+    GlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("模型上下文占用", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "${model.ifBlank { "默认模型" }} · 窗口 ${AssistantContextMeter.formatTokens(usage.windowTokens)} tokens",
+                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    if (usage.exact) "服务端实测" else "本地估算",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tone,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(tone.copy(alpha = 0.12f))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+            val cardShape = RoundedCornerShape(18.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(tone.copy(alpha = 0.08f))
+                    .border(0.75.dp, tone.copy(alpha = 0.24f), cardShape)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        usage.shortLabel,
+                        style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.Bold,
+                        color = tone,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${AssistantContextMeter.formatTokens(usage.usedTokens)} / ${AssistantContextMeter.formatTokens(usage.windowTokens)} tokens",
+                        style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+                val barShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(barShape)
+                        .background(tone.copy(alpha = 0.16f)),
+                ) {
+                    val fillFraction = if (usage.usedTokens > 0) usage.ratio.coerceIn(0.02f, 1f) else 0f
+                    if (fillFraction > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(fillFraction)
+                                .fillMaxHeight()
+                                .clip(barShape)
+                                .background(tone),
+                        )
+                    }
+                }
+                Text(statusText, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.onSurface.copy(alpha = 0.04f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ContextMetricRow("有效历史消息", "${usage.activeMessages} / ${usage.maxCarriedMessages} 条")
+                ContextMetricRow("当前输入草稿", if (usage.draftTokens > 0) "约 ${AssistantContextMeter.formatTokens(usage.draftTokens)} tokens" else "0")
+                if (usage.attachmentCount > 0) {
+                    ContextMetricRow("待发送图片", "${usage.attachmentCount} 张")
+                }
+            }
+            if (canReset) {
+                Button(
+                    onClick = onNewConversation,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                ) {
+                    Text("开启新对话，释放上下文")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextMetricRow(label: String, value: String) {
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = cs.onSurface)
     }
 }
 

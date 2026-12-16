@@ -70,7 +70,17 @@ interface AiGateway {
     /** A tiny exchange to prove the key, URL and model work; returns the model's greeting. */
     suspend fun testConnection(endpoint: AiEndpoint, onText: suspend (String) -> Unit = {}): String =
         stream(PROBE_PROMPT, PROBE_MESSAGE, onText)
+
+    /** Latest server-reported token usage observed on this session, if the provider exposed it. */
+    fun lastTokenUsage(): TokenUsage? = null
 }
+
+/** Provider-reported token counts from an OpenAI-compatible `usage` payload. */
+data class TokenUsage(
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val totalTokens: Int,
+)
 
 /** One message of an agent conversation; [role] is "user" or "assistant". */
 data class ChatTurn(
@@ -95,7 +105,18 @@ private data class ChatDelta(
 )
 
 @Serializable
-private data class ChatResponse(val choices: List<ChatChoice> = emptyList(), val error: ApiErrorDetail? = null)
+private data class ChatUsage(
+    val prompt_tokens: Int? = null,
+    val completion_tokens: Int? = null,
+    val total_tokens: Int? = null,
+)
+
+@Serializable
+private data class ChatResponse(
+    val choices: List<ChatChoice> = emptyList(),
+    val error: ApiErrorDetail? = null,
+    val usage: ChatUsage? = null,
+)
 
 @Serializable
 private data class ApiErrorBody(val error: ApiErrorDetail? = null)
@@ -129,16 +150,18 @@ class AiService(private val settings: SettingsStore) : AiGateway {
 
     private fun fixedSession(endpoint: AiEndpoint): AiGateway {
         return object : AiGateway {
+            @Volatile private var usage: TokenUsage? = null
+            override fun lastTokenUsage(): TokenUsage? = usage
             override suspend fun complete(system: String, user: String): String =
-                request(endpoint, system, listOf(ChatTurn("user", user)), {}, {})
+                request(endpoint, system, listOf(ChatTurn("user", user)), {}, {}, onUsage = { usage = it })
             override suspend fun streamChat(system: String, history: List<ChatTurn>, onText: suspend (String) -> Unit): String =
-                request(endpoint, system, history, onText, {})
+                request(endpoint, system, history, onText, {}, onUsage = { usage = it })
             override suspend fun streamChat(
                 system: String,
                 history: List<ChatTurn>,
                 onText: suspend (String) -> Unit,
                 onReasoning: suspend (String) -> Unit,
-            ): String = request(endpoint, system, history, onText, onReasoning)
+            ): String = request(endpoint, system, history, onText, onReasoning, onUsage = { usage = it })
         }
     }
 
@@ -167,6 +190,7 @@ class AiService(private val settings: SettingsStore) : AiGateway {
         history: List<ChatTurn>,
         onText: suspend (String) -> Unit,
         onReasoning: suspend (String) -> Unit,
+        onUsage: (TokenUsage) -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
         val key = endpoint.apiKey.trim()
         if (key.isEmpty()) throw AiException("未配置 API Key，请先填写", missingKey = true)
@@ -217,6 +241,12 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                         catch (e: Exception) { throw AiException("AI 服务返回了无法识别的流式内容", e) }
                         reply.error?.let {
                             throw AiException(it.message ?: "AI 服务中断了输出")
+                        }
+                        reply.usage?.let { u ->
+                            val pt = u.prompt_tokens ?: 0
+                            val ct = u.completion_tokens ?: 0
+                            val tt = u.total_tokens ?: (pt + ct)
+                            if (pt > 0 || tt > 0) onUsage(TokenUsage(pt, ct, tt))
                         }
                         val choice = reply.choices.firstOrNull() ?: return
                         val thought = choice.delta?.reasoning_content ?: choice.delta?.reasoning

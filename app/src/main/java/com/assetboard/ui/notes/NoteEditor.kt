@@ -150,10 +150,14 @@ fun NoteEditor(
         val layout = state.layout
         val textLength = value.text.length
         state.jumpTo = { offset ->
-            if (layout != null && layout.layoutInput.text.length == textLength && textLength > 0) {
+            val resolvedTop = state.resolveOffsetTop?.invoke(offset)
+            val lineTop = resolvedTop ?: if (layout != null && layout.layoutInput.text.length == textLength && textLength > 0) {
                 val line = layout.getLineForOffset(offset.coerceIn(0, textLength - 1))
+                layout.getLineTop(line)
+            } else null
+            if (lineTop != null) {
                 scope.launch {
-                    val top = editorTop + textTop + layout.getLineTop(line).roundToInt() - with(density) { 20.dp.toPx() }.toInt()
+                    val top = editorTop + textTop + lineTop.roundToInt() - with(density) { 20.dp.toPx() }.toInt()
                     scrollState.animateScrollTo(top.coerceAtLeast(0))
                 }
             }

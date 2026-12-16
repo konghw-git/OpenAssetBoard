@@ -188,6 +188,7 @@ class DiarySummaryCardTest {
         compose.onNodeWithText("每日指标").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("吃补剂", useUnmergedTree = true).assertExists()
+        assertEquals(3, compose.onAllNodesWithText("1天", useUnmergedTree = true).fetchSemanticsNodes().size)
         compose.onNodeWithText("每日指标").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("吃补剂").assertDoesNotExist()

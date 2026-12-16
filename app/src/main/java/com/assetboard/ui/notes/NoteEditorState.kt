@@ -28,6 +28,8 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
 
     /** Set by the editor; the outline sheet calls it to bring a heading into view. */
     var jumpTo: ((Int) -> Unit)? = null
+    /** Optional y-coordinate resolver for segmented reading mode (when Markdown tables are present). */
+    var resolveOffsetTop: ((Int) -> Float?)? = null
 
     private val history = EditHistory()
     var canUndo by mutableStateOf(false)

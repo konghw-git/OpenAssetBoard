@@ -43,7 +43,11 @@ internal class NativeAssistantGateway(
 
     @Volatile private var textFallback = false
     @Volatile private var omitTemperature = false
+    @Volatile private var omitStreamOptions = false
+    @Volatile private var lastUsage: TokenUsage? = null
     private val toolReasoningByEnvelope = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override fun lastTokenUsage(): TokenUsage? = if (textFallback) fallback.lastTokenUsage() else lastUsage
 
     init {
         val initial = toolsProvider()
@@ -77,6 +81,9 @@ internal class NativeAssistantGateway(
             catch (_: UnsupportedTemperature) {
                 currentCoroutineContext().ensureActive()
                 omitTemperature = true
+            } catch (_: UnsupportedStreamOptions) {
+                currentCoroutineContext().ensureActive()
+                omitStreamOptions = true
             } catch (_: UnsupportedTools) {
                 currentCoroutineContext().ensureActive()
                 textFallback = true
@@ -98,6 +105,9 @@ internal class NativeAssistantGateway(
         val body = buildJsonObject {
             put("model", endpoint.model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL })
             put("stream", true)
+            if (!omitStreamOptions) {
+                put("stream_options", buildJsonObject { put("include_usage", true) })
+            }
             if (!omitTemperature) put("temperature", 0.3)
             put("messages", messages(system, history, available, names))
             if (available.isNotEmpty()) {
@@ -118,6 +128,11 @@ internal class NativeAssistantGateway(
                     val error = response.body.string().take(4_000)
                     if (!omitTemperature && response.code in setOf(400, 422) && error.contains("temperature", ignoreCase = true)) {
                         throw UnsupportedTemperature()
+                    }
+                    if (!omitStreamOptions && response.code in setOf(400, 422) &&
+                        (error.contains("stream_options", ignoreCase = true) || error.contains("include_usage", ignoreCase = true))
+                    ) {
+                        throw UnsupportedStreamOptions()
                     }
                     if (available.isNotEmpty() && response.code in setOf(400, 422) &&
                         explicitlyUnsupportedTools(error)
@@ -162,6 +177,7 @@ internal class NativeAssistantGateway(
                     }
                 }
                 currentCoroutineContext().ensureActive()
+                output.usage?.let { lastUsage = it }
                 val res = output.result()
                 val thought = output.reasoningText()
                 if (thought.isNotEmpty() && output.hasCalls()) {
@@ -171,6 +187,7 @@ internal class NativeAssistantGateway(
             }
         } catch (e: CancellationException) { throw e }
         catch (e: UnsupportedTemperature) { throw e }
+        catch (e: UnsupportedStreamOptions) { throw e }
         catch (e: UnsupportedTools) { throw e }
         catch (e: AiException) { throw e }
         catch (e: Exception) {
@@ -395,6 +412,7 @@ internal class NativeAssistantGateway(
         private val onReasoning: suspend (String) -> Unit,
     ) {
         var done = false
+        var usage: TokenUsage? = null
         private var finish: String? = null
         private val text = StringBuilder()
         private val reasoning = StringBuilder()
@@ -407,6 +425,12 @@ internal class NativeAssistantGateway(
             response["error"]?.takeIf { it != JsonNull }?.let { err ->
                 val msg = ((err as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
                 throw AiException(msg ?: "AI 服务中断了输出")
+            }
+            (response["usage"] as? JsonObject)?.let { u ->
+                val pt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                val ct = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                val tt = (u["total_tokens"] as? JsonPrimitive)?.intOrNull ?: (pt + ct)
+                if (pt > 0 || tt > 0) usage = TokenUsage(pt, ct, tt)
             }
             val choices = response["choices"] as? JsonArray ?: return
             if (choices.size > 1) throw AiException("AI 返回多个候选，无法安全选择工具调用，请重试")
@@ -483,6 +507,7 @@ internal class NativeAssistantGateway(
     private class PartialCall(val name: StringBuilder = StringBuilder(), val arguments: StringBuilder = StringBuilder(), var id: String? = null)
     private class UnsupportedTools : Exception()
     private class UnsupportedTemperature : Exception()
+    private class UnsupportedStreamOptions : Exception()
 
     private fun explicitlyUnsupportedTools(body: String): Boolean {
         val error = runCatching { (Json.parseToJsonElement(body) as? JsonObject)?.get("error") as? JsonObject }.getOrNull()

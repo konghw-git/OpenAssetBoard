@@ -2,6 +2,7 @@ package com.assetboard.ui.health
 
 import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,8 +11,10 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,21 +33,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MonitorWeight
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +62,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,16 +76,18 @@ import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSheet
-import com.assetboard.ui.components.IconTile
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
-import com.assetboard.ui.components.SelectField
+import com.assetboard.ui.components.animatedCents
+import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /**
@@ -84,6 +95,7 @@ import java.time.LocalDate
  * the day (today unless changed, never the future), and a toggled note. Saving onto a day that
  * already has a record asks first, and only a confirmation overwrites it.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HealthEditSheet(
     existing: BodyMeasurement?,
@@ -112,9 +124,21 @@ fun HealthEditSheet(
     }
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val accent = cs.tertiary
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    fun dismissSmoothly() {
+        scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
+    }
+
     val focus = remember { FocusRequester() }
-    // A new record starts in the weight field: two numbers and save.
-    LaunchedEffect(Unit) { if (existing == null) runCatching { focus.requestFocus() } }
+    // Delay focus slightly so the bottom sheet entrance settles smoothly before the IME slides up.
+    LaunchedEffect(Unit) {
+        if (existing == null) {
+            delay(260)
+            runCatching { focus.requestFocus() }
+        }
+    }
 
     val weightG = Health.parseMeasuredWeight(weight, inJin)
     val weightError = when {
@@ -131,23 +155,53 @@ fun HealthEditSheet(
         else -> null
     }
     val occupant = records.firstOrNull { it.date == date && it.id != existing?.id }
+    val validWeight = weightG.takeIf { weightError == null }
     val validFatBp = fatBp.takeIf { fatError == null && fat.isNotBlank() }
-    val ready = weightG != null && weightError == null && fatError == null && !saving
-    val draft = { MeasurementDraft(existing?.id, LocalDate.parse(date), weightG!!, validFatBp, note.takeIf { showNote }) }
+    val ready = validWeight != null && fatError == null && !saving
+    val draft = { MeasurementDraft(existing?.id, LocalDate.parse(date), validWeight!!, validFatBp, note.takeIf { showNote }) }
+    val cardBg = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.62f) else cs.surfaceContainerLowest
+    val cardBorder = cs.outlineVariant.copy(alpha = if (dark) 0.42f else 0.52f)
+    val dateFormatted = dayLabel(date).let { if (it.contains("月")) it else "$it · ${LocalDate.parse(date).monthValue}月${LocalDate.parse(date).dayOfMonth}日" }
 
-    GlassSheet(onDismissRequest = onDismiss) {
+    fun adjustWeight(deltaG: Long) {
+        val baseG = validWeight ?: previous?.weightG ?: return
+        val nextG = (baseG + deltaG).coerceIn(Health.WEIGHT_MIN_G, Health.WEIGHT_MAX_G)
+        weight = Health.measuredWeightInput(nextG, inJin)
+    }
+
+    GlassSheet(onDismissRequest = onDismiss, sheetState = sheetState, accent = accent) {
         Column(
-            Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState()).padding(bottom = 18.dp).imePadding().navigationBarsPadding(),
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 20.dp)
+                .imePadding()
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Refined ambient header with dual-tone badge and glass circle close button.
             Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                IconTile(Icons.Outlined.MonitorWeight, cs.tertiary, size = 36.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (existing == null) "记录体重" else "编辑记录", style = MaterialTheme.typography.titleLarge)
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Brush.linearGradient(listOf(accent.copy(alpha = if (dark) 0.30f else 0.20f), accent.copy(alpha = if (dark) 0.14f else 0.08f))))
+                        .border(0.75.dp, accent.copy(alpha = if (dark) 0.42f else 0.28f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.MonitorWeight, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        if (existing == null) "记录体重" else "编辑记录",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
                     Text(
                         when {
                             occupant != null -> "这一天已有记录（${Health.kg(occupant.weightG)} kg），保存会覆盖它"
@@ -161,16 +215,66 @@ fun HealthEditSheet(
                     )
                 }
                 if (existing != null) {
-                    IconButton(onClick = { onDelete(existing) }) {
-                        Icon(Icons.Outlined.Delete, "删除", tint = cs.error)
-                    }
+                    SheetCircleButton(Icons.Outlined.Delete, "删除", tint = cs.error) { onDelete(existing) }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant)
+                SheetCircleButton(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant, onClick = ::dismissSmoothly)
+            }
+
+            // Always-visible Hero Health Card: live weight/BMI/delta/composition preview + date pill.
+            Box(Modifier.appear(0)) {
+                HealthHeroCard(
+                    validWeight = validWeight,
+                    validFatBp = validFatBp,
+                    inJin = inJin,
+                    profile = profile,
+                    previous = previous,
+                    dateLabel = dateFormatted,
+                    onPickDate = { picking = true },
+                )
+            }
+
+            // Quick nudge strip from last weigh-in for one-tap morning logging.
+            if (existing == null && previous != null) {
+                Box(Modifier.appear(1)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NudgeChip(
+                            label = "上次 ${Health.measuredWeightInput(previous.weightG, inJin)}",
+                            emphasized = validWeight == null,
+                            accent = accent,
+                        ) {
+                            weight = Health.measuredWeightInput(previous.weightG, inJin)
+                        }
+                        val stepBig = if (inJin) 250L else 500L
+                        val stepSmall = if (inJin) 50L else 100L
+                        listOf(
+                            -stepBig to (if (inJin) "−0.5斤" else "−0.5"),
+                            -stepSmall to (if (inJin) "−0.1斤" else "−0.1"),
+                            stepSmall to (if (inJin) "+0.1斤" else "+0.1"),
+                            stepBig to (if (inJin) "+0.5斤" else "+0.5"),
+                        ).forEach { (delta, label) ->
+                            NudgeChip(label = label, emphasized = false, accent = accent) { adjustWeight(delta) }
+                        }
+                    }
                 }
             }
 
-            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Primary form card: weight + unit switcher + body fat.
+            Column(
+                Modifier
+                    .appear(2)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(cardBg)
+                    .border(0.65.dp, cardBorder, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = weight,
@@ -201,75 +305,7 @@ fun HealthEditSheet(
                         height = 42.dp,
                     )
                 }
-
-                // Live metric preview glass card: BMI + grade, delta vs previous, fat & lean mass.
-                val validWeight = weightG.takeIf { weightError == null }
-                val hasPreview = validWeight != null && (profile != null || previous != null || validFatBp != null)
-                AnimatedVisibility(hasPreview, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                    if (validWeight != null) {
-                        val bmi = profile?.let { Health.bmi(validWeight, it.heightMm) }
-                        val bmiGrade = bmi?.let(Health::bmiGrade)
-                        val delta = previous?.let { validWeight - it.weightG }
-                        val fatMass = Health.fatMassG(validWeight, validFatBp)
-                        val leanMass = Health.leanMassG(validWeight, validFatBp)
-                        val cardShape = RoundedCornerShape(16.dp)
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(cardShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            cs.tertiary.copy(alpha = if (dark) 0.18f else 0.10f),
-                                            cs.primary.copy(alpha = if (dark) 0.11f else 0.05f),
-                                        ),
-                                    ),
-                                )
-                                .border(0.75.dp, cs.tertiary.copy(alpha = if (dark) 0.34f else 0.24f), cardShape)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (bmi != null && bmiGrade != null) {
-                                    Text(
-                                        "BMI ${Health.bmiText(bmi)}",
-                                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSurface,
-                                    )
-                                    Pill(bmiGrade.label, gradeColor(bmiGrade))
-                                } else {
-                                    Text(
-                                        "${Health.kg(validWeight)} kg",
-                                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSurface,
-                                    )
-                                }
-                                Spacer(Modifier.weight(1f))
-                                if (delta != null) {
-                                    Text(
-                                        "较上次 ${Health.kgDelta(delta)} kg",
-                                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                                        color = cs.tertiary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (fatMass != null && leanMass != null) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    MetricChip("脂肪量 ${Health.kg(fatMass)} kg")
-                                    MetricChip("去脂体重 ${Health.kg(leanMass)} kg")
-                                }
-                            }
-                        }
-                    }
-                }
-
+                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
                 OutlinedTextField(
                     value = fat,
                     onValueChange = { fat = it },
@@ -284,61 +320,88 @@ fun HealthEditSheet(
                     shape = FieldShape,
                     colors = glassFieldColors(),
                 )
-                SelectField(
-                    label = "日期",
-                    value = dayLabel(date).let { if (it.contains("月")) it else "$it · ${LocalDate.parse(date).monthValue}月${LocalDate.parse(date).dayOfMonth}日" },
-                    onClick = { picking = true },
-                    icon = { Icon(Icons.Default.CalendarMonth, null) },
-                    supportingText = "出差回来可以补录之前的日子",
-                )
-                AnimatedVisibility(showNote, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            }
+
+            // Secondary card: note toggle / field.
+            Column(
+                Modifier
+                    .appear(3)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cardBg)
+                    .border(0.65.dp, cardBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!showNote) {
+                    val noteSource = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(interactionSource = noteSource, indication = LocalIndication.current) { showNote = true }
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = if (dark) 0.18f else 0.10f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.EditNote, null, tint = accent, modifier = Modifier.size(16.dp))
+                        }
+                        Text("添加备注", style = MaterialTheme.typography.labelLarge, color = cs.onSurface, modifier = Modifier.weight(1f))
+                        Text("如 晨起空腹、运动后", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    }
+                }
+                AnimatedVisibility(
+                    showNote,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
                     OutlinedTextField(
                         note,
                         { note = it },
                         label = { Text("备注") },
+                        placeholder = { Text("如 晨起空腹、运动后") },
                         modifier = Modifier.fillMaxWidth(),
                         maxLines = 3,
                         shape = FieldShape,
                         colors = glassFieldColors(),
                     )
                 }
-                if (!showNote) {
-                    val noteSource = remember { MutableInteractionSource() }
-                    Row(
-                        Modifier
-                            .pressScale(noteSource, 0.96f)
-                            .clip(RoundedCornerShape(50))
-                            .background(cs.tertiary.copy(alpha = if (dark) 0.16f else 0.09f))
-                            .border(0.65.dp, cs.tertiary.copy(alpha = 0.28f), RoundedCornerShape(50))
-                            .clickable(interactionSource = noteSource, indication = LocalIndication.current) { showNote = true }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Outlined.EditNote, null, tint = cs.tertiary, modifier = Modifier.size(16.dp))
-                        Text("添加备注", style = MaterialTheme.typography.labelLarge, color = cs.tertiary)
+            }
+
+            // Full-pill CTA button.
+            val saveSource = remember { MutableInteractionSource() }
+            Button(
+                onClick = {
+                    if (saving) return@Button
+                    if (occupant != null) {
+                        confirm = true
+                    } else {
+                        saving = true
+                        onSave(draft(), false)
                     }
-                }
-                Spacer(Modifier.height(2.dp))
-                val saveSource = remember { MutableInteractionSource() }
-                Button(
-                    onClick = {
-                        if (saving) return@Button
-                        if (occupant != null) {
-                            confirm = true
-                        } else {
-                            saving = true
-                            onSave(draft(), false)
-                        }
-                    },
-                    enabled = ready,
-                    shape = RoundedCornerShape(50),
-                    interactionSource = saveSource,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).pressScale(saveSource, 0.98f),
-                ) {
-                    Text(if (occupant != null) "覆盖这一天" else "保存", style = MaterialTheme.typography.titleSmall)
-                }
+                },
+                enabled = ready,
+                shape = RoundedCornerShape(50),
+                interactionSource = saveSource,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = cs.onTertiary,
+                ),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(saveSource, 0.98f),
+            ) {
+                Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (occupant != null) "覆盖这一天" else "保存",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -369,6 +432,175 @@ fun HealthEditSheet(
 }
 
 @Composable
+private fun HealthHeroCard(
+    validWeight: Long?,
+    validFatBp: Int?,
+    inJin: Boolean,
+    profile: HealthProfile?,
+    previous: BodyMeasurement?,
+    dateLabel: String,
+    onPickDate: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val accent = cs.tertiary
+    val shape = RoundedCornerShape(20.dp)
+    val bmi = validWeight?.let { w -> profile?.let { Health.bmi(w, it.heightMm) } }
+    val bmiGrade = bmi?.let(Health::bmiGrade)
+    val delta = if (validWeight != null && previous != null) validWeight - previous.weightG else null
+    val fatMass = validWeight?.let { Health.fatMassG(it, validFatBp) }
+    val leanMass = validWeight?.let { Health.leanMassG(it, validFatBp) }
+    val animatedWeight = animatedCents(validWeight ?: 0L, durationMs = 240)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        accent.copy(alpha = if (dark) 0.22f else 0.12f),
+                        cs.primary.copy(alpha = if (dark) 0.11f else 0.05f),
+                    ),
+                ),
+            )
+            .border(0.75.dp, accent.copy(alpha = if (dark) 0.36f else 0.24f), shape)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (validWeight != null) "本次体重" else "今日体征",
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            val dateSource = remember { MutableInteractionSource() }
+            Row(
+                Modifier
+                    .pressScale(dateSource, 0.95f)
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.surface.copy(alpha = if (dark) 0.55f else 0.78f))
+                    .border(0.6.dp, accent.copy(alpha = 0.26f), RoundedCornerShape(50))
+                    .clickable(interactionSource = dateSource, indication = LocalIndication.current, role = Role.Button, onClick = onPickDate)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Default.CalendarMonth, null, tint = accent, modifier = Modifier.size(13.dp))
+                Text(dateLabel, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), fontWeight = FontWeight.Medium, color = cs.onSurface)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (validWeight != null) {
+                val shownText = if (inJin) Health.measuredWeightInput(animatedWeight, true) else Health.kg(animatedWeight)
+                Text(
+                    shownText,
+                    style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                )
+                Text(
+                    if (inJin) "斤" else "kg",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            } else {
+                Text(
+                    "—",
+                    style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.45f),
+                )
+                Text(
+                    if (inJin) "斤" else "kg",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (delta != null) {
+                Text(
+                    "较上次 ${Health.kgDelta(delta)} kg",
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    color = accent,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(bottom = 3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = if (dark) 0.22f else 0.13f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+        if (bmi != null && bmiGrade != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "BMI ${Health.bmiText(bmi)}",
+                    style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                )
+                Pill(bmiGrade.label, gradeColor(bmiGrade))
+            }
+        } else if (validWeight == null) {
+            Text(
+                "输入体重后实时预览 BMI、较上次变化与身体成分",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant.copy(alpha = 0.80f),
+            )
+        }
+        if (fatMass != null && leanMass != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MetricChip("脂肪量 ${Health.kg(fatMass)} kg")
+                MetricChip("去脂体重 ${Health.kg(leanMass)} kg")
+            }
+        }
+    }
+}
+
+@Composable
+private fun NudgeChip(
+    label: String,
+    emphasized: Boolean,
+    accent: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+        fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+        color = if (emphasized) accent else cs.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .pressScale(source, 0.94f)
+            .clip(shape)
+            .background(
+                if (emphasized) accent.copy(alpha = if (dark) 0.22f else 0.12f)
+                else cs.onSurface.copy(alpha = if (dark) 0.07f else 0.045f),
+            )
+            .border(
+                0.65.dp,
+                if (emphasized) accent.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.52f),
+                shape,
+            )
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
 private fun MetricChip(text: String) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
@@ -378,7 +610,7 @@ private fun MetricChip(text: String) {
         color = cs.onSurfaceVariant,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+            .background(cs.onSurface.copy(alpha = if (dark) 0.11f else 0.06f))
             .padding(horizontal = 9.dp, vertical = 3.dp),
     )
 }
