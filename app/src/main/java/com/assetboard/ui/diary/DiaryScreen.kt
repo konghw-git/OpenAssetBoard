@@ -80,9 +80,11 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import com.assetboard.ui.components.Motion
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
@@ -130,8 +132,10 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
 import com.assetboard.ui.notes.ExtractOrigin
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.TabPageBottomInset
@@ -1070,7 +1074,6 @@ private fun DiaryHabits(
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
-    val spacing = AppTheme.spacing
     var expanded by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
     val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.SHORT), label = "habitsTurn")
@@ -1128,77 +1131,126 @@ private fun DiaryHabits(
             )
             Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp).rotate(turn), tint = cs.onSurfaceVariant)
         }
-        if (expanded) {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(0.5.dp).background(cs.outlineVariant.copy(alpha = 0.45f)))
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                val columns = if (maxWidth / LocalDensity.current.fontScale >= 240.dp) 2 else 1
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    day.shown.chunked(columns).forEach { items ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
-                            items.forEach { habit ->
-                                val done = habit.key in day.checked
-                                val rest = !done && habit.key in day.skipped
-                                val daysCount = totalDays[habit.key] ?: 0
-                                val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
-                                Row(
-                                    Modifier.weight(1f).semantics(mergeDescendants = true) {
-                                        stateDescription = if (daysCount > 0) "$status，已打卡 $daysCount 天" else status
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    if (rest) {
-                                        Box(
-                                            Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(cs.surfaceContainerHighest.copy(alpha = 0.85f)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text("休", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = cs.onSurfaceVariant)
-                                        }
-                                    } else {
-                                        Icon(
-                                            if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                            null,
-                                            Modifier.size(15.dp),
-                                            tint = if (done) habit.tint else cs.outline.copy(alpha = 0.72f),
-                                        )
-                                    }
-                                    Text(
-                                        habit.label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
-                                        color = if (done) cs.onSurface else cs.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    HabitDayProgressBadge(
-                                        habitKey = habit.key,
-                                        days = daysCount,
-                                        accent = habit.tint,
-                                    )
-                                }
-                            }
-                            if (items.size < columns) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                    if (onCheck != null) {
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                            val pillShape = RoundedCornerShape(50)
+        AnimatedVisibility(
+            expanded,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(0.5.dp).background(cs.outlineVariant.copy(alpha = 0.45f)))
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+                    val columns = if (maxWidth / LocalDensity.current.fontScale >= 256.dp) 2 else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        day.shown.chunked(columns).forEach { items ->
                             Row(
-                                Modifier
-                                    .clip(pillShape)
-                                    .background(cs.primary.copy(alpha = 0.11f))
-                                    .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
-                                    .clickable(role = Role.Button) { checking = true }
-                                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("去打卡", style = MaterialTheme.typography.labelMedium, color = cs.primary)
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                items.forEach { habit ->
+                                    val done = habit.key in day.checked
+                                    val rest = !done && habit.key in day.skipped
+                                    val daysCount = totalDays[habit.key] ?: 0
+                                    HabitGridCell(
+                                        habit = habit,
+                                        done = done,
+                                        rest = rest,
+                                        daysCount = daysCount,
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                                if (items.size < columns) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        if (onCheck != null) {
+                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.End) {
+                                val pillShape = RoundedCornerShape(50)
+                                Row(
+                                    Modifier
+                                        .clip(pillShape)
+                                        .background(cs.primary.copy(alpha = 0.11f))
+                                        .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
+                                        .clickable(role = Role.Button) { checking = true }
+                                        .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("去打卡", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HabitGridCell(
+    habit: Habit,
+    done: Boolean,
+    rest: Boolean,
+    daysCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
+    val cellShape = RoundedCornerShape(10.dp)
+    val cellBg = when {
+        done -> habit.tint.copy(alpha = if (dark) 0.14f else 0.075f)
+        dark -> cs.surfaceContainerHigh.copy(alpha = 0.42f)
+        else -> cs.surfaceContainerLowest.copy(alpha = 0.86f)
+    }
+    val cellBorder = when {
+        done -> habit.tint.copy(alpha = if (dark) 0.34f else 0.24f)
+        else -> cs.outlineVariant.copy(alpha = if (dark) 0.36f else 0.42f)
+    }
+    Row(
+        modifier
+            .heightIn(min = 36.dp)
+            .clip(cellShape)
+            .background(cellBg)
+            .border(0.55.dp, cellBorder, cellShape)
+            .semantics(mergeDescendants = true) {
+                stateDescription = if (daysCount > 0) "$status，已打卡 $daysCount 天" else status
+            }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (rest) {
+            Box(
+                Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(cs.surfaceContainerHighest.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("休", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = cs.onSurfaceVariant)
+            }
+        } else {
+            Icon(
+                if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                null,
+                Modifier.size(14.dp),
+                tint = if (done) habit.tint else cs.outline.copy(alpha = 0.72f),
+            )
+        }
+        Text(
+            text = habit.label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
+            color = if (done) cs.onSurface else cs.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 12.5.sp),
+            modifier = Modifier.weight(1f),
+        )
+        HabitDayProgressBadge(
+            habitKey = habit.key,
+            days = daysCount,
+            accent = habit.tint,
+        )
     }
 }
 
@@ -1245,15 +1297,16 @@ private fun HabitDayProgressBadge(
 
     Row(
         Modifier
+            .widthIn(min = 44.dp)
             .testTag("habit-progress-$habitKey")
             .clip(shape)
             .background(pillBg)
             .border(0.55.dp, pillBorder, shape)
-            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
     ) {
-        Canvas(Modifier.size(12.dp)) {
+        Canvas(Modifier.size(11.dp)) {
             val cx = size.width / 2f
             val cy = size.height / 2f
             val r = size.minDimension * 0.44f

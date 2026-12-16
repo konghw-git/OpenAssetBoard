@@ -1016,6 +1016,66 @@ class AssistantScreenTest {
         assertTrue(compose.onAllNodesWithText("30%", useUnmergedTree = true).fetchSemanticsNodes().size >= 2)
     }
 
+    @Test fun welcomeHeaderStaysSingleLineAndHistorySupportsArchiveRestoreAndDelete() {
+        val gateway = ScriptedGateway(emptyList())
+        val c = container(gateway)
+        runBlocking {
+            c.assistantHistory.save(listOf(
+                AssistantConversation(
+                    "c1", "季度复盘",
+                    listOf(AssistantMessage("m1", "user", "帮我复盘本季度收支")),
+                    scopes = setOf("notes"), createdAt = 1, updatedAt = 30,
+                ),
+                AssistantConversation(
+                    "c2", "读书清单",
+                    listOf(AssistantMessage("m2", "user", "推荐三本书")),
+                    scopes = setOf("notes"), createdAt = 1, updatedAt = 20,
+                ),
+            ))
+        }
+        show(c)
+        awaitText("帮我复盘本季度收支")
+        // Archive the currently active conversation from history sheet.
+        compose.onNodeWithContentDescription("对话历史").performClick()
+        awaitText("本机对话")
+        compose.onNodeWithContentDescription("归档对话 季度复盘").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("季度复盘").assertDoesNotExist()
+        compose.onNodeWithText("已归档 (1)").performClick()
+        awaitText("季度复盘")
+        assertTrue(runBlocking { c.assistantHistory.load().single { it.id == "c1" }.isArchived })
+
+        // Restore archived conversation back to active list.
+        compose.onNodeWithContentDescription("恢复对话 季度复盘").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("暂无已归档对话").assertExists()
+        compose.onNodeWithText("对话 (2)").performClick()
+        awaitText("季度复盘")
+        assertFalse(runBlocking { c.assistantHistory.load().single { it.id == "c1" }.isArchived })
+
+        // Archive again, then permanently delete from the archived tab.
+        compose.onNodeWithContentDescription("归档对话 季度复盘").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("已归档 (1)").performClick()
+        awaitText("季度复盘")
+        compose.onNodeWithContentDescription("删除对话 季度复盘").performClick()
+        awaitText("删除这段对话？")
+        compose.onNodeWithText("删除对话").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("暂无已归档对话").assertExists()
+        assertTrue(runBlocking { c.assistantHistory.load().none { it.id == "c1" } })
+
+        // Opening a brand-new conversation shows the compact single-line welcome title.
+        compose.onNodeWithText("对话 (1)").performClick()
+        compose.onNodeWithText("读书清单").performClick()
+        compose.onNodeWithContentDescription("新对话").performClick()
+        awaitText("让记录，帮你想清下一步")
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("让记录，帮你想清下一步", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
+        assertEquals("Welcome headline should fit on a single line without orphan wrapping", 1, titleLayouts.single().lineCount)
+    }
+
     private fun container(gateway: AiGateway): AppContainer = TestContainers.open(ApplicationProvider.getApplicationContext(), gateway).also { c ->
         c.settings.setAiApiKey("test-only-assistant-key")
         c.settings.setBool(c.settings.networkEnabled, true)

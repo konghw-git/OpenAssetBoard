@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -192,5 +193,51 @@ class DiarySummaryCardTest {
         compose.onNodeWithText("每日指标").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("吃补剂").assertDoesNotExist()
+    }
+
+    @Test fun habitGridKeepsFiveCharLabelSingleLineAndAlignsProgressBadges() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        c.settings.setBool(c.settings.networkEnabled, false)
+        runBlocking(c.gate.bound()) {
+            c.habits.update(Habit.SUPPLEMENTS.key, "支付宝打卡", Habit.SUPPLEMENTS.icon, Habit.SUPPLEMENTS.color)
+            c.habits.update(Habit.WORKOUT.key, "去研究院", Habit.WORKOUT.icon, Habit.WORKOUT.color)
+            c.habits.update(Habit.DIET.key, "补剂饮食", Habit.DIET.icon, Habit.DIET.color)
+            c.habits.update(Habit.WATER.key, "一桶大水", Habit.WATER.icon, Habit.WATER.color)
+            c.habits.toggle(Habit.SUPPLEMENTS)
+            c.habits.toggle(Habit.DIET)
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { DiaryScreen(null, {}, {}, {}, {}) }
+            }
+        }
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasText("每日指标"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("每日指标").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+
+        val labelLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("支付宝打卡", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(labelLayouts) }
+        assertEquals("Five-char habit label should stay on a single line", 1, labelLayouts.single().lineCount)
+        assertFalse("Five-char habit label should not ellipsize", labelLayouts.single().isLineEllipsized(0))
+
+        val leftTopBadge = compose.onNodeWithTag("habit-progress-${Habit.SUPPLEMENTS.key}", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val rightTopBadge = compose.onNodeWithTag("habit-progress-${Habit.WORKOUT.key}", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val leftSecondBadge = compose.onNodeWithTag("habit-progress-${Habit.DIET.key}", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Left and right badges in the same row should align vertically (${leftTopBadge.center.y} vs ${rightTopBadge.center.y})",
+            abs(leftTopBadge.center.y - rightTopBadge.center.y) < 2f,
+        )
+        assertTrue(
+            "Badges in the same column should share the same right edge (${leftTopBadge.right} vs ${leftSecondBadge.right})",
+            abs(leftTopBadge.right - leftSecondBadge.right) < 2f,
+        )
     }
 }

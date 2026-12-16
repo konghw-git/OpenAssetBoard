@@ -52,7 +52,10 @@ data class AssistantConversation(
     val lastPromptTokens: Int? = null,
     val lastCompletionTokens: Int? = null,
     val lastUsageMessageCount: Int = 0,
-)
+    val archivedAt: Long? = null,
+) {
+    val isArchived: Boolean get() = archivedAt != null
+}
 
 @Serializable
 private data class AssistantHistoryFile(
@@ -149,10 +152,17 @@ class AssistantHistoryStore(context: Context, profileId: String) {
         return stored.conversations
     }
 
-    private fun retain(conversations: List<AssistantConversation>): List<AssistantConversation> = conversations
-        .sortedByDescending { it.updatedAt }
-        .take(MAX_CONVERSATIONS)
-        .map { it.copy(messages = it.messages.takeLast(MAX_MESSAGES)) }
+    private fun retain(conversations: List<AssistantConversation>): List<AssistantConversation> {
+        val active = conversations
+            .filter { !it.isArchived }
+            .sortedByDescending { it.updatedAt }
+            .take(MAX_CONVERSATIONS)
+        val archived = conversations
+            .filter { it.isArchived }
+            .sortedByDescending { it.archivedAt ?: it.updatedAt }
+            .take(MAX_ARCHIVED_CONVERSATIONS)
+        return (active + archived).map { it.copy(messages = it.messages.takeLast(MAX_MESSAGES)) }
+    }
 
     private fun validate(conversations: List<AssistantConversation>) {
         if (conversations.any { it.id.isBlank() } || conversations.map { it.id }.distinct().size != conversations.size ||
@@ -165,6 +175,7 @@ class AssistantHistoryStore(context: Context, profileId: String) {
 
     companion object {
         internal const val MAX_CONVERSATIONS = 20
+        internal const val MAX_ARCHIVED_CONVERSATIONS = 30
         internal const val MAX_MESSAGES = 60
         internal const val MAX_FILE_BYTES = 4 * 1024 * 1024
         private val locks = ConcurrentHashMap<String, Mutex>()

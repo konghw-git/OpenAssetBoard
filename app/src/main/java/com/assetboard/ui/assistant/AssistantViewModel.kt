@@ -128,10 +128,11 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             val stats = runCatching { computeLiveStats() }.getOrDefault(AssistantLiveStats())
             try {
                 val all = container.assistantHistory.load()
+                val initialId = all.firstOrNull { !it.isArchived }?.id
                 state.value = state.value.copy(
                     loaded = true,
                     conversations = all,
-                    currentId = all.firstOrNull()?.id,
+                    currentId = initialId,
                     checkpoints = cps,
                     memories = mems,
                     liveStats = stats,
@@ -340,8 +341,10 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty()) return
         val now = AppClock.millis()
         val conversation = AssistantConversation(newId(), "新对话", scopes = scopes.toSet(), createdAt = now, updatedAt = now)
+        val active = (listOf(conversation) + state.value.conversations.filter { !it.isArchived }).take(20)
+        val archived = state.value.conversations.filter { it.isArchived }.take(30)
         state.value = state.value.copy(
-            conversations = (listOf(conversation) + state.value.conversations).take(20),
+            conversations = active + archived,
             currentId = conversation.id,
             input = "",
             attachments = emptyList(),
@@ -365,14 +368,58 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         persist()
     }
 
+    fun archiveConversation(id: String) {
+        if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty()) return
+        val target = state.value.conversations.firstOrNull { it.id == id } ?: return
+        if (target.isArchived) return
+        val now = AppClock.millis()
+        val updated = state.value.conversations.map {
+            if (it.id == id) it.copy(archivedAt = now) else it
+        }
+        val nextCurrentId = if (state.value.currentId == id) {
+            updated.firstOrNull { !it.isArchived }?.id
+        } else {
+            state.value.currentId
+        }
+        state.value = state.value.copy(
+            conversations = updated,
+            currentId = nextCurrentId,
+            input = if (state.value.currentId == id) "" else state.value.input,
+            attachments = if (state.value.currentId == id) emptyList() else state.value.attachments,
+            contextPins = if (state.value.currentId == id) emptyList() else state.value.contextPins,
+        )
+        if (state.value.current == null) newConversation(target.scopes) else persist()
+        notices.tryEmit("已归档对话，可在「对话历史 → 已归档」中恢复或删除")
+    }
+
+    fun unarchiveConversation(id: String) {
+        if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty()) return
+        val target = state.value.conversations.firstOrNull { it.id == id } ?: return
+        if (!target.isArchived) return
+        val now = AppClock.millis()
+        val updated = state.value.conversations.map {
+            if (it.id == id) it.copy(archivedAt = null, updatedAt = now) else it
+        }
+        state.value = state.value.copy(conversations = updated)
+        persist()
+        notices.tryEmit("已恢复到活跃对话")
+    }
+
     fun deleteConversation(id: String) {
         if (!state.value.loaded || state.value.busy || state.value.applying.isNotEmpty()) return
+        val target = state.value.conversations.firstOrNull { it.id == id }
         val remaining = state.value.conversations.filterNot { it.id == id }
+        val nextCurrentId = if (state.value.currentId == id) {
+            remaining.firstOrNull { !it.isArchived }?.id
+        } else {
+            state.value.currentId
+        }
         state.value = state.value.copy(
             conversations = remaining,
-            currentId = if (state.value.currentId == id) remaining.firstOrNull()?.id else state.value.currentId,
+            currentId = nextCurrentId,
         )
-        if (state.value.current == null) newConversation() else persist()
+        if (state.value.current == null) newConversation(target?.scopes ?: ASSISTANT_SCOPES.keys) else persist()
+        notices.tryEmit("已删除对话")
     }
 
     fun scopes(scopes: Set<String>) {
@@ -414,6 +461,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         updateCurrent {
             it.copy(
                 title = if (it.messages.isEmpty()) question.take(32) else it.title,
+                archivedAt = null,
                 messages = (it.messages +
                     AssistantMessage(newId(), "user", displayQuestion, attachmentLabels = attached.map { a -> a.label }, createdAt = sentAt) +
                     AssistantMessage(answerId, "assistant", "", status = "streaming", turnId = turnId, createdAt = sentAt)).takeLast(60),

@@ -208,6 +208,19 @@ class AssistantHistoryTest {
         assertEquals("applied", restored.actionStates[appliedAction.id])
     }
 
+    @Test fun archivedConversationsRoundTripAndKeepSeparateRetentionBudget() = runBlocking {
+        val store = store()
+        val active = (1..22).map { i -> conversation("a$i").copy(updatedAt = i.toLong()) }
+        val archived = (1..5).map { i -> conversation("ar$i").copy(updatedAt = i.toLong(), archivedAt = 100L + i) }
+        store.save(active + archived)
+        val restored = store().load()
+        val restoredActive = restored.filter { !it.isArchived }
+        val restoredArchived = restored.filter { it.isArchived }
+        assertEquals(20, restoredActive.size)
+        assertEquals(5, restoredArchived.size)
+        assertEquals((5 downTo 1).map { "ar$it" }, restoredArchived.map { it.id })
+    }
+
     private fun conversation(id: String = "conversation") = AssistantConversation(
         id = id, title = "会话", createdAt = 10, updatedAt = 20,
     )
