@@ -74,9 +74,13 @@ class WeekReadingTest {
                 AssetBoardTheme(ThemeMode.LIGHT, true) { WeekScreen({}, {}, {}) }
             }
         }
-        compose.waitUntil(8_000) { compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("0/7").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("安排下周待办").performScrollTo().performClick()
         val chosenDay = monday.plusWeeks(1).plusDays(1)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(monday.plusWeeks(1).toString()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(monday.plusWeeks(1).toString()).performTouchInput { click() }
         val spokenDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)
             .withLocale(compose.activity.resources.configuration.locales[0]).format(chosenDay)

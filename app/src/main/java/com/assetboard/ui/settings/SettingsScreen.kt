@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -88,6 +89,7 @@ import com.assetboard.data.backup.BackupKind
 import com.assetboard.data.backup.FixedBackupStorage
 import com.assetboard.data.backup.OpenFixedDocument
 import com.assetboard.data.backup.OpenFixedDocumentTree
+import com.assetboard.domain.CurrencyUnit
 import com.assetboard.domain.Dates
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AiConfigSheet
@@ -96,6 +98,7 @@ import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.IconTile
+import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
@@ -180,6 +183,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val theme by settings.themeMode.collectAsStateWithLifecycle()
     val upIsRed by settings.upIsRed.collectAsStateWithLifecycle()
+    val currency by settings.currency.collectAsStateWithLifecycle()
     val glassMode by settings.glass.collectAsStateWithLifecycle()
     val tree by settings.backupTreeUri.collectAsStateWithLifecycle()
     val fixedDisplay by settings.fixedBackupDisplay.collectAsStateWithLifecycle()
@@ -200,6 +204,7 @@ fun SettingsScreen(
     val update by updater.state.collectAsStateWithLifecycle()
 
     var showAiSheet by remember { mutableStateOf(false) }
+    var pickCurrency by remember { mutableStateOf(false) }
     var pickDiaryTime by remember { mutableStateOf(false) }
     var editMirror by remember { mutableStateOf(false) }
     var showResetPicker by remember { mutableStateOf(false) }
@@ -416,6 +421,13 @@ fun SettingsScreen(
                     )
                 }
                 RowDivider(startIndent = RowIndent)
+                ListRow(
+                    title = "货币单位",
+                    subtitle = currency.displayName,
+                    leading = { PreferenceIcon(Icons.Outlined.Payments) },
+                    onClick = { pickCurrency = true },
+                )
+                RowDivider(startIndent = RowIndent)
                 ChoiceRow(Icons.Outlined.BlurOn, "卡片玻璃", 112.dp) {
                     SegmentedControl(
                         listOf(SettingsStore.GLASS_CLEAR, SettingsStore.GLASS_DEEP),
@@ -511,6 +523,17 @@ fun SettingsScreen(
         AiConfigSheet(
             onDismiss = { showAiSheet = false },
             onSaved = { vm.message.value = "AI 助手配置已保存" },
+        )
+    }
+
+    if (pickCurrency) {
+        ListPickerDialog(
+            title = "货币单位",
+            items = CurrencyUnit.entries,
+            label = { it.displayName },
+            subtitle = { if (it == currency) "当前使用" else it.code },
+            onPick = { settings.setCurrency(it); pickCurrency = false },
+            onDismiss = { pickCurrency = false },
         )
     }
 

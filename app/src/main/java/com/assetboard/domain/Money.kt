@@ -6,6 +6,23 @@ import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 
+/** Display currency unit (default CNY). Amounts stay stored as Long cents. */
+enum class CurrencyUnit(val code: String, val label: String, val symbol: String) {
+    CNY("CNY", "人民币", "¥"),
+    USD("USD", "美元", "$"),
+    JPY("JPY", "日元", "JP¥"),
+    EUR("EUR", "欧元", "€"),
+    HKD("HKD", "港币", "HK$"),
+    GBP("GBP", "英镑", "£"),
+    ;
+
+    val displayName: String get() = "$label ($symbol)"
+
+    companion object {
+        fun fromCode(code: String?): CurrencyUnit = entries.firstOrNull { it.code == code } ?: CNY
+    }
+}
+
 /** Money is Long cents everywhere below the UI. These are the only conversions to and from text. */
 object Money {
     private fun formatter() = DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US))
@@ -49,7 +66,17 @@ object Money {
      * division by zero, a stray sign.
      */
     fun parse(input: String): Long? {
-        val t = input.trim().replace(",", "").replace("，", "").replace("¥", "").replace(" ", "")
+        val t = input.trim()
+            .replace(",", "")
+            .replace("，", "")
+            .replace("JP¥", "")
+            .replace("HK$", "")
+            .replace("¥", "")
+            .replace("￥", "")
+            .replace("$", "")
+            .replace("€", "")
+            .replace("£", "")
+            .replace(" ", "")
         if (t.isEmpty()) return null
         return try {
             val bd = BigDecimal(t)

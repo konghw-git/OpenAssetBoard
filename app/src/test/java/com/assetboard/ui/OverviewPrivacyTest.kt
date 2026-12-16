@@ -89,8 +89,6 @@ class OverviewPrivacyTest {
                 AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { OverviewScreen({}, {}, {}, {}, {}, {}) }
             }
         }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("资产明细").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("资产明细").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("目标 ****", substring = true).fetchSemanticsNodes().isNotEmpty() }
         assertTrue("allocation and goal percentages must be hidden", compose.onAllNodesWithText("%", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         compose.runOnIdle { hidden.value = false }

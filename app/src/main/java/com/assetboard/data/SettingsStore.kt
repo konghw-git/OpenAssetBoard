@@ -51,6 +51,24 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     private val _upIsRed = MutableStateFlow(prefs.getBoolean(KEY_UP_RED, true))
     val upIsRed: StateFlow<Boolean> = _upIsRed.asStateFlow()
 
+    private val _currency = MutableStateFlow(com.assetboard.domain.CurrencyUnit.fromCode(prefs.getString(KEY_CURRENCY, null)))
+    val currency: StateFlow<com.assetboard.domain.CurrencyUnit> = _currency.asStateFlow()
+
+    fun setCurrency(unit: com.assetboard.domain.CurrencyUnit) {
+        prefs.edit { putString(KEY_CURRENCY, unit.code) }
+        _currency.value = unit
+    }
+
+    private val _groupIcons = MutableStateFlow(decodeGroupIcons(prefs.getString(KEY_GROUP_ICONS, null)))
+    val groupIcons: StateFlow<Map<String, String>> = _groupIcons.asStateFlow()
+
+    fun setGroupIcon(groupId: String, iconKey: String?) {
+        val next = _groupIcons.value.toMutableMap()
+        if (iconKey.isNullOrBlank()) next.remove(groupId) else next[groupId] = iconKey
+        prefs.edit { putString(KEY_GROUP_ICONS, encodeGroupIcons(next)) }
+        _groupIcons.value = next.toMap()
+    }
+
     private val _backupTreeUri = MutableStateFlow(prefs.getString(KEY_BACKUP_URI, null))
     val backupTreeUri: StateFlow<String?> = _backupTreeUri.asStateFlow()
 
@@ -374,6 +392,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_GLASS = "glass"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_UP_RED = "up_is_red"
+        private const val KEY_CURRENCY = "currency_unit"
+        private const val KEY_GROUP_ICONS = "group_icons"
         private const val KEY_BACKUP_URI = "backup_tree_uri"
         private const val KEY_AUTO_BACKUP = "auto_backup_enabled"
         private const val KEY_FIXED_BACKUP_DISPLAY = "fixed_backup_display"
@@ -421,4 +441,19 @@ internal fun decodeAiKey(stored: String?, decrypt: (String) -> String?): String 
     stored.isNullOrEmpty() -> ""
     !stored.startsWith(ENC_PREFIX) -> stored // legacy plaintext from before the migration
     else -> decrypt(stored.removePrefix(ENC_PREFIX)) ?: ""
+}
+
+internal fun encodeGroupIcons(map: Map<String, String>): String =
+    map.entries.sortedBy { it.key }.joinToString("\n") { (k, v) -> "$k=$v" }
+
+internal fun decodeGroupIcons(raw: String?): Map<String, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    raw.lineSequence().forEach { line ->
+        val sep = line.indexOf('=')
+        if (sep > 0 && sep < line.lastIndex) {
+            out[line.substring(0, sep)] = line.substring(sep + 1)
+        }
+    }
+    return out
 }

@@ -128,8 +128,8 @@ internal fun GenerativeCardView(
                                         if (hidden) "****" else m.value,
                                         style = MaterialTheme.typography.labelLarge.merge(NumberStyle).copy(fontWeight = FontWeight.SemiBold),
                                         color = when (m.tone) {
-                                            "gain" -> extra.gain
-                                            "loss" -> extra.loss
+                                            "gain" -> extra.onAuroraGain
+                                            "loss" -> extra.onAuroraLoss
                                             else -> aurora.ink
                                         },
                                     )
@@ -157,7 +157,7 @@ internal fun GenerativeCardView(
                                 Text(
                                     if (hidden) "****" else item.trailing,
                                     style = MaterialTheme.typography.bodyMedium.merge(NumberStyle).copy(fontWeight = FontWeight.Medium),
-                                    color = if (item.tone == "loss") extra.loss else aurora.ink,
+                                    color = if (item.tone == "loss") extra.onAuroraLoss else aurora.ink,
                                 )
                             }
                         }
@@ -215,7 +215,7 @@ internal fun GenerativeCardView(
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (item.important) {
-                                    Icon(Icons.Outlined.Star, null, tint = extra.aurora.accent, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Outlined.Star, null, tint = cs.secondary, modifier = Modifier.size(14.dp))
                                 }
                             }
                             if (item.subtitle.isNotBlank()) {

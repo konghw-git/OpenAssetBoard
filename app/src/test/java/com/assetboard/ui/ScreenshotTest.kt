@@ -183,9 +183,8 @@ class ScreenshotTest {
     @Test fun allocationSitsOnTheHero() {
         val c = demoContainer()
         show(c) { OverviewScreen({}, noop, {}, noop, noop, {}) }
-        // The ring's centre label went with the separate card; the legend is named on the hero.
+        // The ring's centre label went with the separate card; the legend is named directly on the hero.
         compose.onNodeWithText("配置", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("资产明细").performClick()
         compose.onNodeWithText("资产配置").assertExists()
         // The largest group is named with its share without scrolling, and nothing else is needed
         // to read the rest: their percentages follow it at the top of the page.
@@ -678,7 +677,6 @@ class ScreenshotTest {
         val c = withFood(withHealth(demoContainer()))
         showOverviewHealthTiles(c, "01a-overview-health")
         compose.onNode(hasScrollAction()).performScrollToIndex(0)
-        compose.onNodeWithText("资产明细").performClick()
         compose.onNodeWithText("可用现金").performClick()
         compose.mainClock.advanceTimeBy(2_000)
         compose.onNodeWithText("现金账户 · ", substring = true).assertExists()
