@@ -87,8 +87,14 @@ class DiaryTidyNoticeTest {
     private fun undoShown() = compose.onAllNodes(hasText("撤销")).fetchSemanticsNodes().isNotEmpty()
     private fun shown(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
 
+    private fun triggerAiFormat() {
+        compose.onNodeWithContentDescription("AI 助手").performClick()
+        compose.mainClock.advanceTimeBy(200)
+        compose.onNodeWithText("AI 排版").performClick()
+    }
+
     private fun tidy() {
-        compose.onNodeWithContentDescription("AI排版").performClick()
+        triggerAiFormat()
         compose.mainClock.advanceTimeBy(300)
     }
 
@@ -134,7 +140,7 @@ class DiaryTidyNoticeTest {
     @Test fun typingDuringThePassDropsTheStaleResult() {
         val ai = GatedTidyAi()
         show(ai)
-        compose.onNodeWithContentDescription("AI排版").performClick()
+        triggerAiFormat()
         compose.onNodeWithText("下午改论文", substring = true).performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("改过了，晚上散步")

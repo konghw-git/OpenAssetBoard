@@ -85,7 +85,7 @@ internal fun SearchEntryReader(
                 IconButton(onClick = { index++ }, enabled = index < matches.lastIndex) { Icon(Icons.Default.KeyboardArrowDown, "下一处匹配") }
             }
             Column(Modifier.fillMaxSize().verticalScrollWithIndicator(scroll).padding(horizontal = 8.dp)) {
-                MarkdownBody(editor, promoteTitle = isNote, readOnly = true,
+                MarkdownBody(editor, promoteTitle = isNote, readOnly = true, onToggleTask = null,
                     highlightRange = offset?.let { TextRange(it, it + term.length) }, highlightVisible = marked)
             }
         }

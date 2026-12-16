@@ -2,6 +2,7 @@ package com.assetboard.ui.notes
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,6 +80,8 @@ fun MarkdownBody(
     /** False on the diary, whose first line is plain text rather than an implicit title. */
     promoteTitle: Boolean = true,
     readOnly: Boolean = false,
+    onToggleTask: ((NoteMarkdown.Line) -> Unit)? = state::toggleTask,
+    onReadClick: (() -> Unit)? = null,
     highlightRange: TextRange? = null,
     highlightVisible: Boolean = true,
     footer: @Composable () -> Unit = {},
@@ -112,8 +115,23 @@ fun MarkdownBody(
         letterSpacing = 0.3.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     )
+    val readSource = remember { MutableInteractionSource() }
+    val readTap = if (readOnly && onReadClick != null) {
+        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    } else {
+        Modifier
+    }
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 6.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = minHeight)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = minHeight).then(readTap)) {
+            Canvas(Modifier.matchParentSize()) {
+                val layout = state.layout ?: return@Canvas
+                drawCodeBlocks(
+                    doc = doc,
+                    layout = layout,
+                    bgColor = cs.surfaceContainerHighest.copy(alpha = 0.55f),
+                    borderColor = cs.outline.copy(alpha = 0.16f),
+                )
+            }
             if (value.text.isEmpty()) hint(style)
             if (readOnly) {
                 val readable = remember(value.text, look, highlightRange) {
@@ -133,7 +151,7 @@ fun MarkdownBody(
                     }.toAnnotatedString()
                 }
                 SelectionContainer {
-                    Text(rendered, Modifier.fillMaxWidth(), style = style, onTextLayout = { state.layout = it })
+                    Text(rendered, Modifier.fillMaxWidth().then(readTap), style = style, onTextLayout = { state.layout = it })
                 }
             } else BasicTextField(
                 value = value,
@@ -155,11 +173,11 @@ fun MarkdownBody(
             Canvas(Modifier.matchParentSize()) {
                 val layout = state.layout ?: return@Canvas
                 drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
-                drawDividers(doc, activeLines, layout, cs.outline, cs.primary)
+                drawDividers(doc, activeLines, layout, cs.outline)
                 drawQuoteBars(doc, activeLines, layout, cs.primary)
             }
-            if (!readOnly) targets.forEach { target ->
-                TaskToggle(target) { state.toggleTask(target.line) }
+            if (onToggleTask != null) targets.forEach { target ->
+                TaskToggle(target) { onToggleTask(target.line) }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -190,7 +208,7 @@ private fun taskTargets(layout: TextLayoutResult?, doc: NoteMarkdown.Doc, densit
         val boxSize = with(density) { 19.dp.toPx() }
         val boxLeft = left + with(density) { 1.dp.toPx() }
         val boxTop = (top + bottom) / 2f - boxSize / 2f
-        val touch = with(density) { 32.dp.toPx() }.roundToInt()
+        val touch = with(density) { 44.dp.toPx() }.roundToInt()
         TaskTarget(
             line = line,
             boxLeft = boxLeft,
@@ -202,13 +220,47 @@ private fun taskTargets(layout: TextLayoutResult?, doc: NoteMarkdown.Doc, densit
     }
 }
 
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCodeBlocks(
+    doc: NoteMarkdown.Doc,
+    layout: TextLayoutResult,
+    bgColor: Color,
+    borderColor: Color,
+) {
+    val len = layout.layoutInput.text.length
+    if (len == 0 || len != doc.text.length) return
+    val maxOff = len - 1
+    val padV = 4.dp.toPx()
+    val radius = CornerRadius(10.dp.toPx())
+    val borderStroke = Stroke(width = 0.75.dp.toPx())
+    var i = 0
+    while (i < doc.lines.size) {
+        if (doc.lines[i].kind != Kind.CODE) {
+            i++
+            continue
+        }
+        val first = doc.lines[i]
+        var j = i
+        while (j + 1 < doc.lines.size && doc.lines[j + 1].kind == Kind.CODE) j++
+        val last = doc.lines[j]
+        val firstVisualLine = layout.getLineForOffset(first.start.coerceIn(0, maxOff))
+        val lastOffset = if (last.end > last.start) (last.end - 1) else last.start
+        val lastVisualLine = layout.getLineForOffset(lastOffset.coerceIn(0, maxOff))
+        val top = (layout.getLineTop(firstVisualLine) - padV).coerceAtLeast(0f)
+        val bottom = layout.getLineBottom(lastVisualLine) + padV
+        val height = (bottom - top).coerceAtLeast(24.dp.toPx())
+        drawRoundRect(bgColor, Offset(0f, top), Size(size.width, height), radius)
+        drawRoundRect(borderColor, Offset(0f, top), Size(size.width, height), radius, style = borderStroke)
+        i = j + 1
+    }
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTaskBoxes(
     targets: List<TaskTarget>,
     accent: Color,
     onAccent: Color,
     border: Color,
 ) {
-    val radius = CornerRadius(5.dp.toPx())
+    val radius = CornerRadius(6.dp.toPx())
     for (target in targets) {
         val topLeft = Offset(target.boxLeft, target.boxTop)
         val size = Size(target.boxSize, target.boxSize)
@@ -221,7 +273,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTaskBoxes(
             }
             drawPath(p, onAccent, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         } else {
-            drawRoundRect(border.copy(alpha = 0.42f), topLeft, size, radius, style = Stroke(width = 1.5.dp.toPx()))
+            drawRoundRect(border.copy(alpha = 0.52f), topLeft, size, radius, style = Stroke(width = 1.6.dp.toPx()))
         }
     }
 }
@@ -231,7 +283,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDividers(
     activeLines: IntRange?,
     layout: TextLayoutResult,
     hair: Color,
-    accent: Color,
 ) {
     if (layout.layoutInput.text.length != doc.text.length) return
     for (line in doc.lines) {
@@ -242,7 +293,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDividers(
             androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, hair.copy(alpha = 0.30f), hair.copy(alpha = 0.30f), Color.Transparent)),
             Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx(),
         )
-        drawCircle(accent.copy(alpha = 0.45f), radius = 1.5.dp.toPx(), center = Offset(size.width / 2f, y))
     }
 }
 
@@ -275,7 +325,7 @@ private fun TaskToggle(target: TaskTarget, onToggle: () -> Unit) {
     Box(
         Modifier
             .offset { IntOffset(target.touchLeft, target.touchTop) }
-            .size(32.dp)
+            .size(44.dp)
             .focusProperties { canFocus = false }
             .toggleable(
                 value = target.line.checked,

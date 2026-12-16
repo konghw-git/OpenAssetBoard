@@ -130,7 +130,9 @@ class RoundTwoShotTest {
         compose.mainClock.autoAdvance = false
         compose.onNode(hasSetTextAction()).performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithContentDescription("AI排版").performClick()
+        compose.onNodeWithContentDescription("AI 助手").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("AI 排版").performClick()
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("撤销").assertExists()
         compose.onRoot().captureRoboImage("screenshots/51-diary-tidied.png", roborazziOptions = SHOT_OPTIONS)

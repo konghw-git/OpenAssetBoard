@@ -9,32 +9,35 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,13 +50,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.assetboard.ui.components.GlassSheet
 import com.assetboard.data.NoteTopic
+import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.UndoEvent
+import com.assetboard.ui.components.UndoMessages
 import com.assetboard.ui.components.pressScale
-import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.components.verticalScrollWithIndicator
+import com.assetboard.ui.theme.AppTheme
+import kotlinx.coroutines.flow.Flow
 
 /** How many topics before the sheet offers a search field. */
 private const val SEARCH_FROM = 8
@@ -181,5 +190,194 @@ private fun TopicCell(c: TopicCellData, selected: Boolean, modifier: Modifier, o
             Spacer(Modifier.width(4.dp))
             Text(c.count.toString(), style = MaterialTheme.typography.labelMedium, color = if (selected) onColor.copy(alpha = 0.8f) else cs.onSurfaceVariant)
         }
+    }
+}
+
+/**
+ * Bottom sheet for managing note topics: create, rename, move up/down, and undoable delete.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TopicManageSheet(
+    topics: List<NoteTopic>,
+    counts: Map<String?, Int>,
+    onCreate: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+    undoEvents: Flow<UndoEvent>? = null,
+    onUndo: (UndoEvent) -> Unit = {},
+) {
+    val cs = MaterialTheme.colorScheme
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val sheetSnackbar = remember { SnackbarHostState() }
+    if (undoEvents != null) {
+        UndoMessages(undoEvents, sheetSnackbar, onUndo)
+    }
+
+    var order by remember(topics) { mutableStateOf(topics) }
+
+    fun move(topicId: String, delta: Int) {
+        val index = order.indexOfFirst { it.id == topicId }
+        val target = index + delta
+        if (index !in order.indices || target !in order.indices) return
+        val next = order.toMutableList().apply { add(target, removeAt(index)) }
+        order = next
+        onReorder(next.map { it.id })
+    }
+
+    GlassSheet(onDismissRequest = onDismiss) {
+        Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .imePadding()
+                    .navigationBarsPadding(),
+            ) {
+                Text("管理主题", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (order.isEmpty()) "还没有主题，新建一个来归类笔记" else "${order.size} 个主题 · 排序、重命名或删除",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScrollWithIndicator(rememberScrollState())
+                        .padding(top = 14.dp, bottom = 12.dp),
+                ) {
+                    if (order.isEmpty()) {
+                        Text(
+                            "删除主题不会删掉里面的笔记，它们会自动移到未归类。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 12.dp),
+                        )
+                    } else {
+                        Surface(
+                            color = cs.surfaceContainerLow,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                order.forEachIndexed { index, topic ->
+                                    if (index > 0) RowDivider(startIndent = 34.dp)
+                                    val dotColor = AppTheme.extra.group(index)
+                                    val count = counts[topic.id] ?: 0
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                topic.name,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "$count 篇笔记",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = cs.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (order.size > 1) {
+                                            IconButton(
+                                                onClick = { move(topic.id, -1) },
+                                                enabled = index > 0,
+                                                modifier = Modifier.size(40.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.KeyboardArrowUp,
+                                                    contentDescription = "上移 ${topic.name}",
+                                                    tint = if (index > 0) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { move(topic.id, 1) },
+                                                enabled = index < order.lastIndex,
+                                                modifier = Modifier.size(40.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = "下移 ${topic.name}",
+                                                    tint = if (index < order.lastIndex) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { renamingId = topic.id },
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Edit,
+                                                contentDescription = "重命名 ${topic.name}",
+                                                tint = cs.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(topic.id) },
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Delete,
+                                                contentDescription = "删除 ${topic.name}",
+                                                tint = cs.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { creating = true },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("新建主题")
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            if (undoEvents != null) {
+                GlassSnackbarHost(
+                    sheetSnackbar,
+                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp),
+                )
+            }
+        }
+    }
+
+    if (creating) {
+        TopicNameDialog(
+            "新建主题", "",
+            onDismiss = { creating = false },
+            onSave = { name -> creating = false; onCreate(name) },
+        )
+    }
+    val renaming = renamingId?.let { id -> topics.firstOrNull { it.id == id } }
+    if (renaming != null) {
+        TopicNameDialog(
+            "重命名主题", renaming.name,
+            onDismiss = { renamingId = null },
+            onSave = { name -> renamingId = null; onRename(renaming.id, name) },
+        )
     }
 }

@@ -170,6 +170,69 @@ object NoteMarkdown {
         return body.take(160)
     }
 
+    /**
+     * Strips Markdown syntax into clean, readable plain text for clipboard copy and system share.
+     * Preserves paragraph breaks, list structure, and literal code block contents.
+     */
+    fun plainText(text: String): String {
+        if (text.isEmpty()) return ""
+        val doc = parse(text)
+        val out = ArrayList<String>(doc.lines.size)
+        for (line in doc.lines) {
+            when (line.kind) {
+                Kind.FENCE -> continue
+                Kind.DIVIDER -> {
+                    if (out.isNotEmpty() && out.last().isNotEmpty()) out += ""
+                }
+                Kind.BLANK -> {
+                    if (out.isNotEmpty() && out.last().isNotEmpty()) out += ""
+                }
+                Kind.HEADING -> {
+                    val clean = stripInline(line.content).trim()
+                    if (clean.isNotEmpty()) out += clean
+                }
+                Kind.CHECKLIST -> {
+                    val indent = line.raw.substring(0, line.indent)
+                    val mark = if (line.checked) "☑ " else "☐ "
+                    out += indent + mark + stripInline(line.content).trim()
+                }
+                Kind.BULLET -> {
+                    val indent = line.raw.substring(0, line.indent)
+                    out += indent + "• " + stripInline(line.content).trim()
+                }
+                Kind.NUMBERED -> {
+                    val indent = line.raw.substring(0, line.indent)
+                    out += indent + "${line.number}${line.delimiter} " + stripInline(line.content).trim()
+                }
+                Kind.QUOTE -> {
+                    val clean = stripInline(line.content).trim()
+                    if (clean.isNotEmpty()) out += clean
+                }
+                Kind.CODE -> out += line.raw
+                Kind.PARAGRAPH -> out += stripInline(line.raw).trimEnd()
+            }
+        }
+        while (out.isNotEmpty() && out.last().isEmpty()) out.removeAt(out.lastIndex)
+        return out.joinToString("\n")
+    }
+
+    /**
+     * Case-insensitive non-overlapping match ranges in [text] for in-note search highlighting.
+     * Each returned [IntRange] is inclusive (`start until end` -> `start..(end - 1)`).
+     */
+    fun findMatches(text: String, query: String): List<IntRange> {
+        if (text.isEmpty() || query.isEmpty()) return emptyList()
+        val matches = ArrayList<IntRange>()
+        var from = 0
+        while (from <= text.length - query.length) {
+            val found = text.indexOf(query, from, ignoreCase = true)
+            if (found < 0) break
+            matches += found until (found + query.length)
+            from = found + query.length
+        }
+        return matches
+    }
+
     /** Inline emphasis in [line], in a stable priority so `**bold**` never also reads as italic. */
     fun inlineMarks(text: String, line: Line): List<Mark> {
         if (line.kind == Kind.CODE || line.kind == Kind.FENCE || line.kind == Kind.DIVIDER || line.kind == Kind.BLANK) return emptyList()
@@ -206,6 +269,29 @@ object NoteMarkdown {
         scan(Inline.ITALIC, ITALIC_STAR)
         scan(Inline.ITALIC, ITALIC_UNDER)
         return marks.sortedBy { it.contentStart }
+    }
+
+    /**
+     * Inline styles whose markup encloses [offset] on its line, for live toolbar highlighting.
+     * Both edges of a styled span's content count as inside, since typing there stays styled;
+     * for links, the target part `](url)` counts as inside as well.
+     */
+    fun activeInlines(doc: Doc, offset: Int): Set<Inline> {
+        if (doc.text.isEmpty()) return emptySet()
+        val at = offset.coerceIn(0, doc.text.length)
+        val line = doc.lineAt(at)
+        val marks = inlineMarks(doc.text, line)
+        if (marks.isEmpty()) return emptySet()
+        val active = LinkedHashSet<Inline>()
+        for (m in marks) {
+            val inside = if (m.kind == Inline.LINK) {
+                at in m.contentStart until m.closeEnd
+            } else {
+                at in m.contentStart..m.contentEnd
+            }
+            if (inside) active += m.kind
+        }
+        return active
     }
 
     /** Removes inline markers and link targets for a title, an outline or a preview. */

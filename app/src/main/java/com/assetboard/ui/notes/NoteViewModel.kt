@@ -7,11 +7,13 @@ import com.assetboard.data.Note
 import com.assetboard.data.NoteSession
 import com.assetboard.data.NoteSource
 import com.assetboard.data.NoteTopic
+import com.assetboard.data.TodoDraft
 import com.assetboard.data.ai.AiException
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.AiEdit
 import com.assetboard.domain.DocKind
 import com.assetboard.domain.notes.NoteMarkdownEdit
+import com.assetboard.domain.notes.NoteTags
 import com.assetboard.ui.ActionViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -64,6 +67,11 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
     val sources: StateFlow<List<NoteSource>> = _noteId.flatMapLatest { id -> if (id == null) flowOf(emptyList()) else notes.observeSources(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val topics: StateFlow<List<NoteTopic>> = notes.observeTopics().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Existing `#tags` across live notes sorted by frequency for edit-mode autocomplete. */
+    val suggestedTags: StateFlow<List<String>> = notes.observeNotes()
+        .map { list -> NoteTags.collectCounts(list.map { it.body }).map { it.first } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Saves outlive the screen: the app scope plus the epoch bound for this screen. */
     private val saveScope: CoroutineScope = container.appScope + epoch
@@ -252,6 +260,19 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
     fun togglePin() {
         val n = note.value ?: return
         action { notes.setPinned(n.id, !n.pinned) }
+    }
+
+    /** Copies unchecked checklist items from this note into the default todo inbox via [TodoRepository]. */
+    fun exportTasksToTodos(tasks: List<String>, noteTitle: String) = action {
+        val clean = tasks.map { it.trim() }.filter { it.isNotEmpty() }
+        if (clean.isEmpty()) return@action
+        val origin = noteTitle.trim().takeIf { it.isNotEmpty() }?.let { "来自笔记《$it》" }.orEmpty()
+        var created = 0
+        for (title in clean) {
+            container.todos.create(TodoDraft(title = title, notes = origin))
+            created++
+        }
+        messages.tryEmit("已添加 $created 条到待办")
     }
 
     /** Saves first, so what is in the trash is what was on screen. */
