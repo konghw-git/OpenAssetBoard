@@ -21,8 +21,6 @@ import com.assetboard.data.NoteText
 import com.assetboard.data.StaleAction
 import com.assetboard.data.TodoDraft
 import com.assetboard.data.TodoRepository
-import com.assetboard.data.WeekRepository
-import com.assetboard.data.Weeks
 import com.assetboard.data.WriteGate
 import com.assetboard.data.WriteRejected
 import com.assetboard.data.net.WeatherService
@@ -38,6 +36,7 @@ import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolset
 import com.assetboard.domain.Bills
 import com.assetboard.domain.Countdowns
+import com.assetboard.domain.DiaryFormat
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.GenerativeCardItem
 import com.assetboard.domain.GenerativeCardMetric
@@ -104,7 +103,6 @@ class AssistantTools internal constructor(
     internal val health: HealthRepository? = null,
     internal val food: FoodRepository? = null,
     internal val countdowns: CountdownRepository? = null,
-    internal val weeks: WeekRepository? = null,
     internal val goal: GoalRepository? = null,
     internal val superAgent: Boolean = false,
     internal val autonomyMode: AssistantAutonomyMode = AssistantAutonomyMode.SMART,
@@ -123,7 +121,7 @@ class AssistantTools internal constructor(
         container.repository, container.todos, container.diary, container.notes,
         container.editors, container.gate, scopes,
         container.habits, container.health, container.food,
-        container.countdowns, container.weeks, container.goal,
+        container.countdowns, container.goal,
         superAgent = false,
         memory = container.assistantMemory,
         rollback = container.rollbackEngine,
@@ -280,7 +278,7 @@ class AssistantTools internal constructor(
             add(tool("read_diary", "diary", "读取指定日期日记原文（含当天心情、天气、打卡、体重饮食概览）；修改前必须读完目标日期原文", "date: yyyy-MM-dd（必填）；offset: 字符位置（可省）", setOf("date", "offset"), ::readDiary))
             add(tool("read_diaries_range", "diary", "一次读取一段日期（默认最近 7 天，最多 31 天）的日记摘录与每日心情/天气/打卡概览，适合周回顾与总结", "from/to: yyyy-MM-dd（可省，默认近 7 天）", setOf("from", "to"), ::readDiariesRange))
             add(tool("search_diaries", "diary", "按关键词检索日记原文（支持近似词兜底），返回真实日期与匹配片段", "query: 关键词（必填）；from/to: yyyy-MM-dd（可省）；offset: 结果序号（可省）", setOf("query", "from", "to", "offset"), ::searchDiaries))
-            add(tool("read_life_summary", "diary", "读取一段时间内的每日指标打卡统计、体重体脂、饮食热量、倒数日清单与最近周复盘", "from/to: yyyy-MM-dd（可省，默认近 7 天）", setOf("from", "to"), ::readLifeSummary))
+            add(tool("read_life_summary", "diary", "读取一段时间内的每日指标打卡统计、体重体脂、饮食热量与倒数日清单", "from/to: yyyy-MM-dd（可省，默认近 7 天）", setOf("from", "to"), ::readLifeSummary))
             add(tool("propose_diary", "diary", "生成等待用户确认的日记修改预览，不保存、不删除；须先完整读取同一天日记", "date: yyyy-MM-dd（必填）；body: 建议替换后的完整正文（必填，最多 30000 字符）", setOf("date", "body"), ::proposeDiary))
         }
         if ("notes" in allowed) {
@@ -1073,8 +1071,6 @@ class AssistantTools internal constructor(
             }
         } else emptyList()
 
-        val weekReviewBody = weeks?.reviewOf(Weeks.start(to))?.body?.take(1_200).orEmpty()
-
         if (superAgent) {
             val todayHabits = habits?.observeDay(today)?.first()
             val latestWeight = health?.onDate(today) ?: days.reversed().firstNotNullOfOrNull { health?.onDate(it) }
@@ -1109,10 +1105,6 @@ class AssistantTools internal constructor(
             put("health", JsonArray(healthItems))
             put("food", JsonArray(foodItems))
             put("countdowns", JsonArray(countdownItems))
-            if (weekReviewBody.isNotBlank()) {
-                put("weekReviewStart", Weeks.start(to).toString())
-                put("weekReview", weekReviewBody)
-            }
         }.toString()
     }
 
@@ -1283,7 +1275,8 @@ class AssistantTools internal constructor(
 
     internal suspend fun proposeDiary(args: Map<String, String>): String {
         val date = strictDate(required(args, "date", 10))
-        val after = required(args, "body", MAX_BODY)
+        val rawAfter = required(args, "body", MAX_BODY)
+        val after = DiaryFormat.normalizeMissingFirstParagraphIndent(rawAfter)
         val read = diaryReads[date.toString()] ?: throw IllegalArgumentException("请先调用 read_diary 读取这一天的完整原文")
         require(read.body.length <= MAX_BODY && read.through == read.body.length) { "尚未读完原文，或原文超过 30000 字符，不能安全替换" }
         require(editors.none { it is DiarySession && it.date == date && it.dirty }) { "这一天有未保存的编辑，请先保存并重新读取" }
@@ -1709,7 +1702,6 @@ class AssistantTools internal constructor(
             health = container.health,
             food = container.food,
             countdowns = container.countdowns,
-            weeks = container.weeks,
             goal = container.goal,
             superAgent = true,
             autonomyMode = autonomyMode,
@@ -1747,7 +1739,7 @@ class AssistantTools internal constructor(
             if ("todos" in allowed && Regex("待办|任务|清单|计划|日程|提醒|截止|逾期|优先级|完成|子项|子清单|重复|闹钟|todo|安排").containsMatchIn(q)) {
                 selected += AssistantToolset.TODOS
             }
-            if ("diary" in allowed && Regex("日记|心情|天气|打卡|习惯|运动|健身|喝水|早睡|补剂|体重|体脂|身高|健康|饮食|热量|卡路里|kcal|吃了|午饭|晚饭|早饭|倒数日|纪念日|生日|周复盘|复盘|总结").containsMatchIn(q)) {
+            if ("diary" in allowed && Regex("日记|心情|天气|打卡|习惯|运动|健身|喝水|早睡|补剂|体重|体脂|身高|健康|饮食|热量|卡路里|kcal|吃了|午饭|晚饭|早饭|倒数日|纪念日|生日|复盘|总结").containsMatchIn(q)) {
                 selected += AssistantToolset.LIFE
             }
             if ("notes" in allowed && Regex("笔记|摘录|主题|文章|文档|收藏|灵感|资料|备忘|写一篇|整理|note").containsMatchIn(q)) {

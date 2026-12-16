@@ -28,8 +28,6 @@ import com.assetboard.data.TodoKind
 import com.assetboard.data.TodoList
 import com.assetboard.data.TodoSection
 import com.assetboard.data.Valuation
-import com.assetboard.data.WeeklyDraft
-import com.assetboard.data.WeeklyReview
 import com.assetboard.data.deletedTombstone
 import com.assetboard.data.newId
 import com.assetboard.data.sync.CanonicalJson
@@ -211,9 +209,9 @@ class RollbackEngine(
         policy: RollbackPolicy,
         summaryBuilder: (count: Int, skipped: Int) -> String,
     ): RollbackOutcome {
-        // Guard against dirty open text editors on diary/notes/weekly reviews.
+        // Guard against dirty open text editors on diary/notes.
         val touchedTables = targets.flatMap { cp -> cp.changes.map { it.table } }.toSet()
-        if (container.editors.any { it.pendingForRestore() != null } && touchedTables.any { it in setOf("diaryEntries", "notes", "weeklyReviews") }) {
+        if (container.editors.any { it.pendingForRestore() != null } && touchedTables.any { it in setOf("diaryEntries", "notes") }) {
             return RollbackOutcome.Blocked("当前编辑器里有未保存的正文改动，请先保存或关闭编辑页后再撤回")
         }
 
@@ -221,6 +219,7 @@ class RollbackEngine(
         val grouped = linkedMapOf<Pair<String, String>, MutableList<UndoRowChange>>()
         for (cp in targets) {
             for (ch in cp.changes) {
+                if (ch.table !in FK_PARENT_FIRST) continue
                 grouped.getOrPut(ch.table to ch.rowKey) { mutableListOf() } += ch
             }
         }
@@ -305,23 +304,24 @@ class RollbackEngine(
         isUndo: Boolean,
         policy: RollbackPolicy,
     ): RollbackOutcome {
-        // Guard against dirty open text editors on diary/notes/weekly reviews.
-        val touchedTables = cp.changes.map { it.table }.toSet()
-        if (container.editors.any { it.pendingForRestore() != null } && touchedTables.any { it in setOf("diaryEntries", "notes", "weeklyReviews") }) {
+        // Guard against dirty open text editors on diary/notes.
+        val supportedChanges = cp.changes.filter { it.table in FK_PARENT_FIRST }
+        val touchedTables = supportedChanges.map { it.table }.toSet()
+        if (container.editors.any { it.pendingForRestore() != null } && touchedTables.any { it in setOf("diaryEntries", "notes") }) {
             return RollbackOutcome.Blocked("当前编辑器里有未保存的正文改动，请先保存或关闭编辑页后再撤回")
         }
 
         val domain = UndoDomain.fromKey(cp.domain)
         val currentSlice = captureSlice(domain)
-        val (cleanChanges, conflicts) = partitionStale(cp.changes, currentSlice, isUndo)
+        val (cleanChanges, conflicts) = partitionStale(supportedChanges, currentSlice, isUndo)
         if (conflicts.isNotEmpty() && policy == RollbackPolicy.ABORT_ON_STALE) {
             return RollbackOutcome.StaleConflict(cp, conflicts, cleanChanges.size)
         }
         val toApply = when (policy) {
-            RollbackPolicy.FORCE_ALL -> cp.changes
-            RollbackPolicy.SKIP_STALE, RollbackPolicy.ABORT_ON_STALE -> protectSkippedParents(cleanChanges, conflicts, cp.changes, isUndo)
+            RollbackPolicy.FORCE_ALL -> supportedChanges
+            RollbackPolicy.SKIP_STALE, RollbackPolicy.ABORT_ON_STALE -> protectSkippedParents(cleanChanges, conflicts, supportedChanges, isUndo)
         }
-        val skipped = cp.changes.size - toApply.size
+        val skipped = supportedChanges.size - toApply.size
 
         val affectedTodoIds = mutableSetOf<String>()
         val writtenByKey = mutableMapOf<Pair<String, String>, String>()
@@ -379,6 +379,7 @@ class RollbackEngine(
                 val toDelete = mutableListOf<Pair<String, String>>()
 
                 for (ch in toApply) {
+                    if (ch.table !in FK_PARENT_FIRST) continue
                     val targetUpsert = if (isUndo) {
                         if (ch.op == "delete" || ch.op == "update") ch.beforeJson else null
                     } else {
@@ -604,9 +605,6 @@ class RollbackEngine(
             putList("bodyMeasurements", health.all(), BodyMeasurement.serializer())
             putList("foodEntries", db.foodDao().all(), FoodEntry.serializer())
             putList("countdowns", db.countdownDao().all(), Countdown.serializer())
-            val week = db.weekDao()
-            putList("weeklyReviews", week.all(), WeeklyReview.serializer())
-            putList("weeklyDrafts", week.allDrafts(), WeeklyDraft.serializer())
         }
         if (domain == UndoDomain.NOTES || domain == UndoDomain.ALL) {
             val note = db.noteDao()
@@ -746,21 +744,6 @@ class RollbackEngine(
                 db.noteDao().deleteDraft(row.id)
                 db.noteDao().insertDraft(row)
             }
-            "weeklyReviews" -> {
-                val row = json.decodeFromJsonElement(WeeklyReview.serializer(), obj)
-                if (row.deletedAt == null) {
-                    val live = db.weekDao().liveByWeek(row.weekStart)
-                    if (live != null && live.id != row.id) {
-                        db.weekDao().update(live.copy(deletedAt = row.changedAt, deleteBatch = newId(), bodyRev = live.bodyRev + 1, changedAt = row.changedAt, changeId = row.changeId))
-                    }
-                }
-                if (db.weekDao().review(row.id) == null) db.weekDao().insert(row) else db.weekDao().update(row)
-            }
-            "weeklyDrafts" -> {
-                val row = json.decodeFromJsonElement(WeeklyDraft.serializer(), obj)
-                db.weekDao().deleteDraft(row.id)
-                db.weekDao().insertDraft(row)
-            }
             "countdowns" -> {
                 val row = json.decodeFromJsonElement(Countdown.serializer(), obj)
                 if (db.countdownDao().get(row.id) == null) db.countdownDao().insert(row) else db.countdownDao().update(row)
@@ -815,8 +798,6 @@ class RollbackEngine(
                 if (noteId != null && kind != null && ref != null) db.noteDao().deleteSource(noteId, kind, ref)
             }
             "noteDrafts" -> (obj["id"] as? JsonPrimitive)?.contentOrNull?.let { db.noteDao().deleteDraft(it) }
-            "weeklyReviews" -> (obj["id"] as? JsonPrimitive)?.contentOrNull?.let { db.weekDao().deleteReviewRow(it) }
-            "weeklyDrafts" -> (obj["id"] as? JsonPrimitive)?.contentOrNull?.let { db.weekDao().deleteDraft(it) }
             "countdowns" -> (obj["id"] as? JsonPrimitive)?.contentOrNull?.let { db.countdownDao().delete(it) }
         }
     }
@@ -824,7 +805,7 @@ class RollbackEngine(
     companion object {
         private val STATE_TABLES = setOf("diaryEntries", "notes", "todos", "countdowns")
 
-        /** Strict parent-first foreign-key order across all 24 synced Room tables. */
+        /** Strict parent-first foreign-key order across all 22 synced Room tables. */
         internal val FK_PARENT_FIRST = listOf(
             "groups", "accounts", "snapshots", "valuations", "snapshotItems", "flows",
             "todoLists", "todoSections", "todos", "checklistItems",
@@ -832,7 +813,6 @@ class RollbackEngine(
             "habits", "habitChecks",
             "healthProfile", "bodyMeasurements", "foodEntries",
             "noteTopics", "notes", "noteSources", "noteDrafts",
-            "weeklyReviews", "weeklyDrafts",
             "countdowns",
         )
 
@@ -852,7 +832,6 @@ class RollbackEngine(
             "foodEntries" -> "饮食记录"
             "noteTopics" -> "笔记主题"
             "notes", "noteSources", "noteDrafts" -> "笔记"
-            "weeklyReviews", "weeklyDrafts" -> "周复盘"
             "countdowns" -> "倒数日"
             else -> "本地记录"
         }

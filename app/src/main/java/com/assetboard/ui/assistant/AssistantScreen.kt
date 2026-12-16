@@ -666,7 +666,7 @@ fun AssistantContent(
                                 StarterPrompt(Icons.Outlined.AccountBalanceWallet, "看懂我的资产与近期支出", "请结合我的资产结构和最近 30 天的账单收支，给出清晰概览和实用建议。", directSend = true, requiresAssets = true, subtitle = assetSub),
                                 StarterPrompt(Icons.Outlined.TaskAlt, "安排今天的待办优先级", "请查看我的未完成待办，结合截止日期、计划日期和重要标记，建议今天先做什么。", directSend = true, subtitle = todoSub),
                                 StarterPrompt(Icons.Outlined.EditNote, "帮我写今天的日记", "请结合今天的日记原文、心情、打卡、待办与记录，帮我整理或生成今天的日记预览。", directSend = true, subtitle = diarySub),
-                                StarterPrompt(Icons.Outlined.DateRange, "总结最近一周的状态", "请回顾我最近 7 天的日记、打卡、健康与周复盘，帮我总结这一周的亮点与下周建议。", directSend = true),
+                                StarterPrompt(Icons.Outlined.DateRange, "总结最近一周的状态", "请回顾我最近 7 天的日记、打卡与健康，帮我总结这一周的亮点与下周建议。", directSend = true),
                                 StarterPrompt(Icons.Outlined.AutoStories, "找一篇笔记", "帮我找关于 ", directSend = false),
                             )
                             SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {

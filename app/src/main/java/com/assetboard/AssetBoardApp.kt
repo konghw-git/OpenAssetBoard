@@ -32,7 +32,6 @@ import com.assetboard.data.SettingsStore
 import com.assetboard.data.sync.SyncGateway
 import com.assetboard.data.TodoRepository
 import com.assetboard.data.net.WeatherService
-import com.assetboard.data.WeekRepository
 import com.assetboard.data.WriteGate
 import com.assetboard.reminder.ReminderScheduler
 import com.assetboard.data.CountdownRepository
@@ -110,7 +109,6 @@ class AppContainer(
     val diary by lazy { DiaryRepository(db, gate, editors = editors) }
     val notes by lazy { NoteRepository(db, gate, editors) { WidgetRefresh.request(context, appScope, ::NoteWidget) } }
     val countdowns by lazy { CountdownRepository(db, gate) { WidgetRefresh.request(context, appScope, ::CountdownWidget) } }
-    val weeks by lazy { WeekRepository(db, gate, editors) }
     val habits by lazy { HabitRepository(db, gate) }
     val health by lazy { HealthRepository(db, gate) }
     val food by lazy { FoodRepository(db, gate) }
@@ -156,7 +154,6 @@ class AppContainer(
                 _restoreGeneration.value++
                 appScope.launch { WidgetRefresh.all(context) }
             },
-            weeks = weeks,
             profileId = profile.id,
             onLocalReplace = { account.noteLocalChange() },
         )

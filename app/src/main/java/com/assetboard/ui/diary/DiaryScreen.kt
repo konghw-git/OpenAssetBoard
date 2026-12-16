@@ -110,6 +110,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,8 +136,6 @@ import com.assetboard.ui.TabPageBottomInset
 import androidx.compose.animation.scaleOut
 import androidx.compose.material3.FabPosition
 import androidx.compose.ui.draw.shadow
-import androidx.compose.material.icons.outlined.ViewWeek
-import com.assetboard.data.Weeks
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.material.icons.Icons
@@ -234,8 +233,6 @@ fun DiaryScreen(
     /** The text is being typed in; the shell stops tab swiping meanwhile. */
     onEditingChange: (Boolean) -> Unit = {},
     onOpenNote: (String) -> Unit = {},
-    /** A week's review page, by any day of that week. */
-    onOpenWeek: (LocalDate) -> Unit = {},
     onOpenStocktake: (String) -> Unit = { onStocktake() },
     onBackToResults: (() -> Unit)? = null,
     backDescription: String = "返回搜索结果",
@@ -323,7 +320,6 @@ fun DiaryScreen(
     }
     val cs = MaterialTheme.colorScheme
     val today = rememberToday()
-    val streak by vm.streak.collectAsStateWithLifecycle()
     val habits by remember(date) { container.habits.observeDay(date) }.collectAsStateWithLifecycle(null)
     val habitsSince by remember { container.habits.observeFirstDate() }.collectAsStateWithLifecycle(null)
     // From the first check on, every day shows its record, an empty one too; never the future.
@@ -384,7 +380,10 @@ fun DiaryScreen(
         containerColor = Color.Transparent,
         snackbarHost = { GlassSnackbarHost(snackbar, Modifier.imePadding().padding(bottom = TabPageBottomInset + if (editing) toolbarHeight + 16.dp else 0.dp)) },
         topBar = {
-            TabHeader("日记", streakText(streak)) {
+            TabHeader(
+                titleContent = { DiaryArtTitle() },
+                subtitle = null,
+            ) {
                 AnimatedContent(editing, transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith fadeOut() }, label = "actions") { on ->
                     if (on) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -428,9 +427,7 @@ fun DiaryScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
             // Pinned: the day stays put while the page scrolls.
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val due by vm.dueWeek.collectAsStateWithLifecycle()
-                due?.takeIf { !editing && date == today }?.let { w -> DuePrompt(w, today) { onOpenWeek(w) } }
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pastMidnight) {
                     Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.large, glass, cs.secondary.copy(alpha = 0.12f))) {
                         Row(Modifier.padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -474,7 +471,6 @@ fun DiaryScreen(
                         habits = habits?.takeIf { showHabits && it.shown.isNotEmpty() },
                         onStocktake = onStocktake,
                         onOpenStocktake = onOpenStocktake,
-                        onOpenWeek = { onOpenWeek(date) },
                         onOpenNote = onOpenNote,
                     )
                 }
@@ -580,9 +576,9 @@ private enum class DayFold { DONE, NOTES, YEARS, STOCKTAKES }
 
 /**
  * Everything the day gathered besides the writing, on one card above it instead of around it: the
- * mood; the daily habits as the battery left them; three tiles for the stocktake, the week's
- * review and what got done; and, when there are any, the notes taken from the day and the same
- * day in earlier years. Lists unfold inside the card, one at a time. Read-only but for the mood.
+ * mood; the daily habits as the battery left them; two tiles for the stocktake and what got done;
+ * and, when there are any, the notes taken from the day and the same day in earlier years. Lists
+ * unfold inside the card, one at a time. Read-only but for the mood.
  */
 @Composable
 private fun DayCard(
@@ -593,7 +589,6 @@ private fun DayCard(
     habits: HabitDay?,
     onStocktake: () -> Unit,
     onOpenStocktake: (String) -> Unit,
-    onOpenWeek: () -> Unit,
     onOpenNote: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -601,7 +596,6 @@ private fun DayCard(
     val settings = LocalContainer.current.settings
     val collapsed by settings.compactDiaryCard.collectAsStateWithLifecycle()
     val stocktakes by vm.stocktakes.collectAsStateWithLifecycle()
-    val review by vm.weekReview.collectAsStateWithLifecycle()
     val completed by vm.completed.collectAsStateWithLifecycle()
     val onThisDay by vm.onThisDay.collectAsStateWithLifecycle()
     val fromDay by vm.fromDay.collectAsStateWithLifecycle()
@@ -666,7 +660,7 @@ private fun DayCard(
                     DiaryHabits(date, it, if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null)
                 }
             }
-            // Three compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
+            // Two compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
             DayFigures { tile, inline ->
                 val last = stocktakes.lastOrNull()
                 DayTile(
@@ -686,18 +680,6 @@ private fun DayCard(
                         date == today -> onStocktake
                         else -> null
                     },
-                )
-                val first = review?.body?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
-                DayTile(
-                    icon = Icons.Outlined.ViewWeek,
-                    label = "周复盘",
-                    value = if (first != null) "已写" else "去写",
-                    note = first ?: Weeks.shortTitle(Weeks.start(date)),
-                    tint = cs.secondary,
-                    muted = first == null,
-                    modifier = tile,
-                    inline = inline,
-                    onClick = onOpenWeek,
                 )
                 DayTile(
                     icon = Icons.Outlined.TaskAlt,
@@ -878,16 +860,16 @@ private fun CardFoldButton(collapsed: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Switch to compact inline rows only when three equal bento tiles would squeeze labels on narrow large-font screens. */
+/** Switch to compact inline rows only when two equal bento tiles would squeeze labels on very narrow large-font screens. */
 @Composable
 private fun DayFigures(content: @Composable (Modifier, Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth / LocalDensity.current.fontScale < 235.dp) {
+        if (maxWidth / LocalDensity.current.fontScale < 195.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) { content(Modifier.fillMaxWidth(), true) }
         } else {
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 content(Modifier.weight(1f).fillMaxHeight(), false)
@@ -982,10 +964,10 @@ private fun DayTile(
         }
     } else {
         Column(
-            surface.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(1.5.dp),
+            surface.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
                 Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (interactive) {
@@ -993,13 +975,26 @@ private fun DayTile(
                         if (expandable) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         null,
                         tint = tint.copy(alpha = 0.68f),
-                        modifier = Modifier.size(12.dp).rotate(if (expandable) chevronTurn else 0f),
+                        modifier = Modifier.size(13.dp).rotate(if (expandable) chevronTurn else 0f),
                     )
                 }
             }
-            Text(value, style = valueStyle, fontWeight = FontWeight.SemiBold, color = valueColor, maxLines = 1, softWrap = false)
-            note?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(value, style = valueStyle, fontWeight = FontWeight.SemiBold, color = valueColor, maxLines = 1, softWrap = false)
+                note?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -1180,7 +1175,7 @@ private fun DiaryHabits(date: LocalDate, day: HabitDay, onCheck: ((Habit) -> Uni
 
 /**
  * The day's mood as a sleek segmented capsule rail on the day card's first line; tapping the
- * chosen one again clears it. Only shown here, in the calendar and on the week's page.
+ * chosen one again clears it. Only shown here and in the calendar.
  */
 @Composable
 private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit, onCollapse: () -> Unit) {
@@ -1282,12 +1277,6 @@ private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit, onCol
             }
         }
     }
-}
-
-private fun streakText(n: Int): String = when (n) {
-    0 -> "今天写下第一篇吧"
-    1 -> "已连续记录 1 天"
-    else -> "已连续记录 $n 天"
 }
 
 private object EXTRACT_ITEM
@@ -1425,76 +1414,197 @@ private fun DayHeader(
     val info = remember(date) { ChineseCalendar.info(date) }
     val mark = holidays.mark(date)
     var cityPicker by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 6.dp, vertical = 2.dp)) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs), itemVerticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button, onClickLabel = "选择日期", onClick = onJump)
-                .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                // The date rolls with the step: a later day comes up from below, an earlier one from above.
-                val roll: AnimatedContentTransitionScope<LocalDate>.() -> ContentTransform = {
-                    val later = targetState > initialState
-                    (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { if (later) it / 2 else -it / 2 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
-                        (slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { if (later) -it / 2 else it / 2 } + fadeOut(tween(140))) using
-                        SizeTransform(clip = false)
-                }
-                AnimatedContent(date, transitionSpec = roll, label = "day") { d ->
+
+    val showWeather = !compact && networkOn && weatherOn && entry != null && entry.body.isNotBlank()
+    val hasCalendarTags = !compact && (info.solarTerm != null || info.festivals.isNotEmpty() || mark != null)
+
+    // The date rolls with the step: a later day comes up from below, an earlier one from above.
+    val roll: AnimatedContentTransitionScope<LocalDate>.() -> ContentTransform = {
+        val later = targetState > initialState
+        (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { if (later) it / 2 else -it / 2 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
+            (slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { if (later) -it / 2 else it / 2 } + fadeOut(tween(140))) using
+            SizeTransform(clip = false)
+    }
+
+    val dateBlock: @Composable (Modifier) -> Unit = { mod ->
+        Row(
+            mod.clip(MaterialTheme.shapes.medium)
+                .clickable(role = Role.Button, onClickLabel = "选择日期", onClick = onJump)
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedContent(date, transitionSpec = roll, label = "day") { d ->
+                Text(
+                    d.dayOfMonth.toString(),
+                    style = (if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall)
+                        .merge(com.assetboard.ui.theme.NumberStyle),
+                    fontWeight = FontWeight.Bold,
+                    color = cs.primary,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            AnimatedContent(date, transitionSpec = roll, label = "dayInfo") { d ->
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        d.dayOfMonth.toString(),
-                        style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = cs.primary,
+                        "${d.monthValue}月 · ${Recurrence.weekName(d.dayOfWeek)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        "${d.year} · 农历${ChineseCalendar.info(d).lunar}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                AnimatedContent(date, transitionSpec = roll, label = "dayInfo") { d ->
-                    Column {
-                        Text("${d.monthValue}月 · ${Recurrence.weekName(d.dayOfWeek)}", style = MaterialTheme.typography.titleMedium)
-                        Text("${d.year} · 农历${ChineseCalendar.info(d).lunar}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                }
-            }
-            // Day stepping around the calendar: previous, the month view, back to today when away, next up to today.
-            Row(
-                Modifier.clip(CircleShape).background(cs.surfaceContainerHigh),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onPrev) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前一天") }
-                IconButton(onClick = onCalendar) { Icon(Icons.Outlined.CalendarMonth, "日历", tint = cs.primary, modifier = Modifier.size(20.dp)) }
-                if (onToday != null) {
-                    TextButton(onClick = onToday) { Text("今天") }
-                }
-                IconButton(onClick = { onNext?.invoke() }, enabled = onNext != null) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "后一天") }
             }
         }
-        if (!compact) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                onWrite?.let { Chip(Icons.Outlined.EditNote, if (entry?.body.isNullOrBlank()) "写日记" else "继续写", cs.primary, it) }
-                info.solarTerm?.let { Tag(it, cs.tertiary) }
-                info.festivals.forEach { Tag(it, cs.secondary) }
-                mark?.let { Tag(if (it.isOffDay) "${it.name} · 休" else "${it.name} · 班", if (it.isOffDay) AppTheme.extra.gain else cs.onSurfaceVariant) }
-                if (networkOn && weatherOn && entry != null && entry.body.isNotBlank()) {
-                    when {
-                        weather == WeatherUi.Loading -> Chip(Icons.Outlined.Cloud, "正在获取天气…", cs.onSurfaceVariant)
-                        entry.weatherCode != null -> Chip(
-                            weatherIcon(entry.weatherCode),
-                            listOfNotNull(
-                                WeatherService.describe(entry.weatherCode),
-                                if (entry.tempMin != null && entry.tempMax != null) "${entry.tempMin.toInt()}~${entry.tempMax.toInt()}°C" else null,
-                                entry.city,
-                            ).joinToString(" · "),
-                            cs.tertiary,
-                        ) { cityPicker = true }
-                        weather == WeatherUi.NeedCity -> Chip(Icons.Outlined.LocationOn, "定位不可用 · 选城市", cs.primary) { cityPicker = true }
-                        else -> {
-                            Chip(Icons.Outlined.Refresh, "天气未获取 · 重试", cs.primary) { vm.retryWeather() }
-                            Chip(Icons.Outlined.LocationOn, "选城市", cs.primary) { cityPicker = true }
+    }
+
+    val switcherPill: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(cs.surfaceContainerHigh)
+                .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.55f), CircleShape)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DayNavButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前一天", onClick = onPrev)
+            DayNavButton(Icons.Outlined.CalendarMonth, "日历", tint = cs.primary, iconSize = 18.dp, onClick = onCalendar)
+            if (onToday != null) {
+                Box(
+                    Modifier
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onToday)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("今天", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            DayNavButton(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                "后一天",
+                enabled = onNext != null,
+                onClick = { onNext?.invoke() },
+            )
+        }
+    }
+
+    val weatherOrWrite: @Composable () -> Unit = {
+        if (showWeather) {
+            when {
+                weather == WeatherUi.Loading -> Chip(Icons.Outlined.Cloud, "正在获取天气…", cs.onSurfaceVariant)
+                entry?.weatherCode != null -> Chip(
+                    weatherIcon(entry.weatherCode),
+                    listOfNotNull(
+                        WeatherService.describe(entry.weatherCode),
+                        if (entry.tempMin != null && entry.tempMax != null) "${entry.tempMin.toInt()}~${entry.tempMax.toInt()}°C" else null,
+                        entry.city,
+                    ).joinToString(" · "),
+                    cs.tertiary,
+                ) { cityPicker = true }
+                weather == WeatherUi.NeedCity -> Chip(Icons.Outlined.LocationOn, "定位不可用 · 选城市", cs.primary) { cityPicker = true }
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Chip(Icons.Outlined.Refresh, "天气未获取 · 重试", cs.primary) { vm.retryWeather() }
+                    Chip(Icons.Outlined.LocationOn, "选城市", cs.primary) { cityPicker = true }
+                }
+            }
+        } else if (!compact) {
+            onWrite?.let { Chip(Icons.Outlined.EditNote, if (entry?.body.isNullOrBlank()) "写日记" else "继续写", cs.primary, it) }
+        }
+    }
+
+    val calendarTags: @Composable () -> Unit = {
+        info.solarTerm?.let { Tag(it, cs.tertiary) }
+        info.festivals.forEach { Tag(it, cs.secondary) }
+        mark?.let { Tag(if (it.isOffDay) "${it.name} · 休" else "${it.name} · 班", if (it.isOffDay) AppTheme.extra.gain else cs.onSurfaceVariant) }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 4.dp)) {
+        val unified = maxWidth / LocalDensity.current.fontScale >= 275.dp
+        Column(Modifier.fillMaxWidth()) {
+            if (unified) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    dateBlock(Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        switcherPill()
+                        if (!compact && (showWeather || onWrite != null)) {
+                            weatherOrWrite()
                         }
+                    }
+                }
+                if (hasCalendarTags) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        calendarTags()
+                    }
+                }
+            } else {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    dateBlock(Modifier)
+                    switcherPill()
+                }
+                if (!compact && (showWeather || onWrite != null || hasCalendarTags)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        weatherOrWrite()
+                        if (hasCalendarTags) calendarTags()
                     }
                 }
             }
         }
     }
     if (cityPicker) CityDialog(vm, onDismiss = { cityPicker = false }) { cityPicker = false; vm.retryWeather(it) }
+}
+
+@Composable
+private fun DayNavButton(
+    icon: ImageVector,
+    description: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .size(width = 36.dp, height = 34.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (enabled) tint else cs.onSurface.copy(alpha = 0.32f),
+            modifier = Modifier.size(iconSize),
+        )
+    }
 }
 
 private fun weatherIcon(code: Int?): ImageVector = when (code) {
@@ -1556,21 +1666,4 @@ private fun CityDialog(vm: DiaryViewModel, onDismiss: () -> Unit, onPick: (Place
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
-}
-
-/** Monday for last week, Sunday evening for this one: a nudge while the review is empty. */
-@Composable
-private fun DuePrompt(week: LocalDate, today: LocalDate, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxWidth().glass(MaterialTheme.shapes.large, glass, cs.secondary.copy(alpha = 0.14f))) {
-        Row(Modifier.padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.ViewWeek, null, tint = cs.secondary, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(
-                if (week == Weeks.start(today)) "这周快过完了，写写复盘？" else "上周的复盘还没写",
-                color = cs.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onClick) { Text("去写") }
-        }
-    }
 }

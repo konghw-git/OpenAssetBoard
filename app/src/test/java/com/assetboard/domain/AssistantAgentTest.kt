@@ -530,6 +530,16 @@ class AssistantAgentTest {
         assertTrue("Later reasoning round must be preserved", thoughts.last().contains("第二轮整理结论。"))
     }
 
+    @Test fun replyPreservesLeadingFullWidthSpacesOnFirstParagraph() = runBlocking {
+        val indented = "　　早上六点半起床，跑了五公里。\n\n　　晚上和朋友吃了火锅。"
+        val out = AssistantAgent.run(
+            request,
+            emptyList(),
+            chat = { _, emit -> emit(indented); "\n$indented\n" },
+        )
+        assertEquals(indented, out)
+    }
+
     private fun call(name: String, args: Map<String, String> = emptyMap()): String = JsonObject(mapOf(
         "tool" to JsonPrimitive(name),
         "args" to JsonObject(args.mapValues { JsonPrimitive(it.value) }),

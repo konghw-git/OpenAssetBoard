@@ -144,7 +144,7 @@ class WriteGate(
             "account_groups", "accounts", "snapshots", "valuations", "snapshot_items", "flows",
             "todo_lists", "todo_sections", "todos", "checklist_items", "diary_entries", "diary_drafts",
             "habit_checks", "habits", "health_profile", "body_measurements", "food_entries", "note_topics",
-            "notes", "note_sources", "note_drafts", "weekly_reviews", "weekly_drafts", "countdowns",
+            "notes", "note_sources", "note_drafts", "countdowns",
         )
         val queries = tables.map { "SELECT MAX(changed_at) AS stamp FROM `$it`" } +
             listOf("todos", "diary_entries", "notes", "countdowns").map { "SELECT MAX(state_at) AS stamp FROM `$it`" } +

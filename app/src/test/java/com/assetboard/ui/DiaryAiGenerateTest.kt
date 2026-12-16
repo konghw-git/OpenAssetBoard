@@ -223,4 +223,25 @@ class DiaryAiGenerateTest {
         assertTrue("day measurements reach the first request without a model tool round trip", ai.lastUser.contains("64.5kg"))
         assertTrue(ai.lastUser.contains("晨起称重"))
     }
+
+    @Test fun generatedDiaryIndentsFirstParagraphEvenWhenModelOmitsLeadingSpaces() {
+        val ai = object : AiGateway {
+            override suspend fun complete(system: String, user: String): String =
+                "早上跑了五公里。\n\n　　晚上和朋友吃了火锅。"
+        }
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext(), ai)
+        c.settings.setBool(c.settings.networkEnabled, false)
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { DiaryScreen(null, {}, {}, {}, {}) }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("今天过得怎么样？", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("AI生成日记").performClick()
+        awaitApplied("晚上和朋友吃了火锅。")
+        val saved = kotlinx.coroutines.runBlocking(c.gate.bound()) { c.diary.entryOn(java.time.LocalDate.now())?.body }
+        assertEquals("　　早上跑了五公里。\n\n　　晚上和朋友吃了火锅。", saved)
+    }
 }

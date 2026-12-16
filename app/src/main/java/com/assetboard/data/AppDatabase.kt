@@ -163,7 +163,7 @@ interface LedgerDao {
         Holiday::class, HolidayYear::class, AppMeta::class, HabitCheck::class, com.assetboard.domain.Habit::class,
         HealthProfile::class, BodyMeasurement::class, FoodEntry::class,
         NoteTopic::class, Note::class, NoteSource::class, NoteDraft::class,
-        WeeklyReview::class, WeeklyDraft::class, Countdown::class,
+        Countdown::class,
         Tombstone::class,
     ],
     version = AppDatabase.SCHEMA_VERSION,
@@ -178,11 +178,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun healthDao(): HealthDao
     abstract fun foodDao(): FoodDao
     abstract fun noteDao(): NoteDao
-    abstract fun weekDao(): WeekDao
     abstract fun countdownDao(): CountdownDao
 
     companion object {
-        const val SCHEMA_VERSION = 15
+        const val SCHEMA_VERSION = 16
 
         /** [name] is null only in tests and for a pre-profile install; the app names every profile's file. */
         fun build(context: Context, name: String? = null): AppDatabase =

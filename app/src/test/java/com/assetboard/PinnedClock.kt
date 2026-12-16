@@ -11,7 +11,7 @@ import java.time.ZoneId
 
 /**
  * Screenshots are dated from today; this rule makes "today" one fixed Sunday evening, so a baseline
- * stays true on any day (a Sunday after 18:00 also shows the weekly review's nudge). Time still runs
+ * stays true on any day. Time still runs
  * monotonically from that instant, so anything that measures how long something took sees real
  * seconds without host NTP steps ever moving test time backwards. Demo data built in a test reads
  * [AppClock] too, or it would sit around the real date instead.

@@ -76,4 +76,57 @@ class DiaryFormatTest {
         }
         assertEquals("", DiaryFormat.tidy("\n \n　\n"))
     }
+
+    @Test fun indentParagraphsAlwaysIndentsFirstParagraphAndPreservesMarkdown() {
+        val raw = """
+            今天早上六点半起床，跑了五公里。
+
+            　　下午改了论文，链接 https://example.com/a,b 保留。
+
+            ## 晚上
+            - 吃了火锅
+              - 点了毛肚
+            > 一句引用
+            ---
+            | 项目 | 状态 |
+            ```kotlin
+            val x = 1
+            ```
+
+            睡前看了半小时书
+        """.trimIndent()
+        val expected = """
+            ${i}今天早上六点半起床，跑了五公里。
+
+            ${i}下午改了论文，链接 https://example.com/a,b 保留。
+
+            ## 晚上
+            - 吃了火锅
+              - 点了毛肚
+            > 一句引用
+            ---
+            | 项目 | 状态 |
+            ```kotlin
+            val x = 1
+            ```
+
+            ${i}睡前看了半小时书
+        """.trimIndent()
+        assertEquals(expected, DiaryFormat.indentParagraphs(raw))
+        // Idempotent when run twice, and indents even a short first paragraph without punctuation.
+        assertEquals(expected, DiaryFormat.indentParagraphs(expected))
+        assertEquals("${i}今天状态不错\n\n${i}下午去散步了。", DiaryFormat.indentParagraphs("今天状态不错\n\n　　下午去散步了。"))
+    }
+
+    @Test fun normalizeMissingFirstParagraphIndentRepairsIndentedBodiesWithoutTouchingPlainSingleLines() {
+        assertEquals("新日记", DiaryFormat.normalizeMissingFirstParagraphIndent("新日记"))
+        assertEquals(
+            "${i}第一段。\n\n${i}第二段。",
+            DiaryFormat.normalizeMissingFirstParagraphIndent("第一段。\n\n${i}第二段。"),
+        )
+        assertEquals(
+            "${i}第一段。\n\n${i}第二段。",
+            DiaryFormat.normalizeMissingFirstParagraphIndent("第一段。\n\n第二段。", forceMultiParagraph = true),
+        )
+    }
 }

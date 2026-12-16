@@ -43,8 +43,6 @@ object CanonicalJson {
         "notes" to listOf("id"),
         "noteSources" to listOf("noteId", "kind", "ref"),
         "noteDrafts" to listOf("id"),
-        "weeklyReviews" to listOf("id"),
-        "weeklyDrafts" to listOf("id"),
         "countdowns" to listOf("id"),
     )
 

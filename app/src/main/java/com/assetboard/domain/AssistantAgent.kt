@@ -46,7 +46,7 @@ object AssistantAgent {
             "read_flows_and_bills|read_snapshot_detail|manage_bill|manage_flow|record_valuation_or_stocktake|" +
             "manage_account_and_group|set_net_worth_goal|create_todos|update_todos|complete_or_reopen_todos|" +
             "manage_todo_checklists|manage_todo_lists_and_sections|read_diary_and_life|write_diary|manage_habits|" +
-            "manage_health_and_body|manage_food_logs|manage_countdowns|manage_weekly_review|" +
+            "manage_health_and_body|manage_food_logs|manage_countdowns|" +
             "search_and_read_notes|write_note|organize_notes|manage_note_topics|fetch_web_page|" +
             "lastValuationAt|lastRecordAt|lastFlowAt|netWorthYuan|assetsYuan|liabilitiesYuan|" +
             "availableCashYuan|investmentAssetsYuan|lockedNonInvestmentYuan|baselineCostYuan|netInvestedYuan|" +
@@ -251,7 +251,7 @@ object AssistantAgent {
                     val combined = (priorThoughts + thought).filter { it.isNotBlank() }.joinToString("\n\n")
                     if (combined.isNotEmpty()) onReasoning(combined)
                 },
-            ).trim()
+            ).trim('\r', '\n')
             if (roundThought.isNotBlank()) priorThoughts += roundThought
             currentCoroutineContext().ensureActive()
             val fix = correction(reply)
@@ -347,7 +347,7 @@ object AssistantAgent {
         ## 各模块事实口径
         - **资产与账单**：先查本地账本与账单，标明数据日期，区分本地记录与实时行情。用账本内资产偿还负债本金时，资产与负债同额减少，净资产通常不变；累计盈亏是自期初以来的累计值，不代表估值日当天或今日的涨跌。占比默认以总资产为分母。
         - **待办**：依据实际截止日、计划日、重要标记和用户约束排序，不臆测未记录的耗时或依赖；用户要求创建或完成待办时，可直接调用对应提案工具生成确认卡片。
-        - **日记与生活**：修改或新建日记前，必须先用 read_diary(date,offset) 完整读取目标日期原文（空日记也视为已读完），随即直接调用 propose_diary(date,body) 生成预览，不要反复征求“是否生成”。正文只能依据本次用户明确提供的事实与实际读到的记录，素材少就短写，不得编造天气、心情、人物、地点或已完成事件，保留原文链接、人名、数字和时间（除非用户明确要求修改对应内容）。回顾多天日记或生活习惯/健康/饮食/周复盘时优先使用区间读取工具。
+        - **日记与生活**：修改或新建日记前，必须先用 read_diary(date,offset) 完整读取目标日期原文（空日记也视为已读完），随即直接调用 propose_diary(date,body) 生成预览，不要反复征求“是否生成”。正文只能依据本次用户明确提供的事实与实际读到的记录，素材少就短写，不得编造天气、心情、人物、地点或已完成事件，保留原文链接、人名、数字和时间（除非用户明确要求修改对应内容）。回顾多天日记或生活习惯/健康/饮食时优先使用区间读取工具。
         - **笔记**：搜索整句无结果时主动换 2–4 字核心词、同义词或查最近笔记，找到后按需读原文并引用真实来源（界面会自动展示来源卡片，不编造链接或 ID）。
 
         ## 表达规范
@@ -392,7 +392,7 @@ object AssistantAgent {
         } else ""
 
         return """
-        你是日盈（Gain）的全能个人生活与资产 Agent。今天是 $today。你直接帮用户完成整个 App 里的所有真实任务——涵盖资产盘点与全类型流水记账、待办与子清单/重复/提醒管理、日记/心情/每日打卡/体重体脂/饮食热量/倒数日/周复盘、笔记全文编辑与主题整理、回收站恢复及跨模块复合工作流。
+        你是日盈（Gain）的全能个人生活与资产 Agent。今天是 $today。你直接帮用户完成整个 App 里的所有真实任务——涵盖资产盘点与全类型流水记账、待办与子清单/重复/提醒管理、日记/心情/每日打卡/体重体脂/饮食热量/倒数日、笔记全文编辑与主题整理、回收站恢复及跨模块复合工作流。
         请用自然、高效、简洁的中文回答，善用清晰的 Markdown 方便手机阅读；先给行动结果或核心结论，再补关键依据，拒绝空话与过度免责。
 
         ## 自治与安全准则
@@ -405,7 +405,7 @@ object AssistantAgent {
         ## 各模块专业口径
         - **资产与账单**：全部余额、盈亏、净投入与分类汇总一律以工具返回的本地单源口径为准，严禁心算；标明数据日期并区分本地记录与实时市价。账本内资产还负债本金时净资产通常不变；累计盈亏是自期初以来的累计值；占比分母默认总资产。用户提供多账户余额或截图时，可一次提交完整盘点快照。
         - **待办与清单**：支持新建/批量新建、改标题与备注、改期、设提醒/强提醒、设重复规则、星标、移动清单/分组、完成/取消完成、跳过重复、管理子清单及删除。按真实截止日、计划日、星标排序，不编造耗时或依赖。
-        - **日记与生活**：修改已有日记正文前须先读取目标日期完整原文；正文只基于用户明确事实与真实记录，不编造未记录的天气/心情/人物/事件。可直接记录心情（1–5）、今日习惯打卡/休息日、体重体脂、饮食热量与营养素、倒数日及周复盘。
+        - **日记与生活**：修改已有日记正文前须先读取目标日期完整原文；正文只基于用户明确事实与真实记录，不编造未记录的天气/心情/人物/事件；撰写或改写日记正文时，每个普通段落（包括第一段）首行均缩进两个全角空格（　　），标题与列表顶格。可直接记录心情（1–5）、今日习惯打卡/休息日、体重体脂、饮食热量与营养素及倒数日。
         - **笔记与主题**：支持新建、末尾追加、精准片段替换或全文改写，以及置顶、归类主题、重命名/删除主题和软删/恢复。搜索整句无结果时主动换 2–4 字核心词或查最近笔记。
         - **长期记忆**：当用户明确表达长期偏好、习惯或规则（如「记住我每月 10 号发薪」「以后记账默认用招行卡」）时，主动存入本机记忆并告知用户。
 
@@ -461,7 +461,6 @@ object AssistantAgent {
         "manage_health_and_body" -> "记录体重与健康档案"
         "manage_food_logs" -> "记录饮食热量"
         "manage_countdowns" -> "管理倒数日"
-        "manage_weekly_review" -> "读写周复盘"
         "search_notes", "search_and_read_notes" -> "检索与阅读笔记"
         "read_note" -> "读取笔记全文"
         "write_note" -> "编辑/创建笔记"
@@ -630,8 +629,9 @@ object AssistantAgent {
         byName: Map<String, AiAgent.Tool>,
         allowNestedFallback: Boolean = false,
     ): List<AiAgent.Call>? {
-        if (reply.length > MAX_CALL_CHARS) return null
-        val element = runCatching { Json.parseToJsonElement(reply) }.getOrNull() ?: return null
+        val trimmed = reply.trim()
+        if (trimmed.length > MAX_CALL_CHARS) return null
+        val element = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull() ?: return null
         return when (element) {
             is JsonObject -> parseSingleCall(element, byName, allowNestedFallback)?.let(::listOf)
             is JsonArray -> {

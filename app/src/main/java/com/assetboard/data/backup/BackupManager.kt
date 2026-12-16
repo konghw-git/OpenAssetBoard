@@ -36,9 +36,6 @@ import com.assetboard.data.TodoKind
 import com.assetboard.data.TodoList
 import com.assetboard.data.TodoSection
 import com.assetboard.data.Valuation
-import com.assetboard.data.WeeklyDraft
-import com.assetboard.data.WeeklyReview
-import com.assetboard.data.WeekRepository
 import com.assetboard.data.WriteGate
 import com.assetboard.data.newId
 import com.assetboard.data.sync.CanonicalJson
@@ -93,7 +90,9 @@ private const val PENDING_REPLACE = "sync_pending_replace"
  * format 11 each habit's rubric, format 12 how far ahead a todo reminds, format 13 记账 (flows
  * of kind 支出 and 收入 with a category), format 14 the countdowns, format 15 an account's own
  * icon, format 16 the merge stamps (`changedAt`/`changeId`, plus `stateAt`/`stateId` on the four
- * state tables), the tombstones and the net worth goal's stamp; older files read with the newer
+ * state tables), the tombstones and the net worth goal's stamp, format 18 removes weekly reviews
+ * and weekly drafts (older files still load by stripping those fields before strict decode); older
+ * files read with the newer
  * tables empty and the newer fields unset, and their rows take `legacy:` stamps derived from the
  * content. Device-local state (the data epoch, the holiday cache, settings) is never part of a backup.
  */
@@ -124,8 +123,6 @@ data class BackupFile(
     val notes: List<Note> = emptyList(),
     val noteSources: List<NoteSource> = emptyList(),
     val noteDrafts: List<NoteDraft> = emptyList(),
-    val weeklyReviews: List<WeeklyReview> = emptyList(),
-    val weeklyDrafts: List<WeeklyDraft> = emptyList(),
     /** Cents; null for none. */
     val netWorthGoal: Long? = null,
     val countdowns: List<Countdown> = emptyList(),
@@ -165,8 +162,6 @@ data class BackupPreview(
     val currentFoodEntries: Int = 0,
     val notes: Int = 0,
     val currentNotes: Int = 0,
-    val weeks: Int = 0,
-    val currentWeeks: Int = 0,
     /** The habits the backup itself carries; empty in files before format 8 and for the five built in. */
     val habits: Int = 0,
     val currentHabits: Int = 0,
@@ -207,7 +202,6 @@ class BackupManager(
     private val effects: RestoreEffects,
     private val onRestored: () -> Unit,
     private val clock: () -> Long = AppClock::millis,
-    private val weeks: WeekRepository = WeekRepository(db, gate, editors, clock),
     /** Names this profile's backup files apart from the first install's and other accounts'. */
     private val profileId: String = Profile.LOCAL_ID,
     private val onLocalReplace: () -> Unit = {},
@@ -256,7 +250,7 @@ class BackupManager(
             file.habitChecks.isEmpty() && file.habits.isEmpty() && file.healthProfile == null &&
             file.bodyMeasurements.isEmpty() && file.foodEntries.isEmpty() && file.noteTopics.isEmpty() &&
             file.notes.isEmpty() && file.noteSources.isEmpty() && file.noteDrafts.isEmpty() &&
-            file.weeklyReviews.isEmpty() && file.weeklyDrafts.isEmpty() && file.netWorthGoal == null &&
+            file.netWorthGoal == null &&
             file.countdowns.isEmpty() && file.tombstones.isEmpty() && !hasGoalStamp(file)
 
     /** Everything a backup holds, read in one transaction. */
@@ -290,9 +284,7 @@ class BackupManager(
                 notes = db.noteDao().all(),
                 noteSources = db.noteDao().allSources(),
                 noteDrafts = db.noteDao().allDrafts(),
-                weeklyReviews = db.weekDao().all(),
                 netWorthGoal = GoalRepository.parse(db.metaDao().get(GoalRepository.KEY)),
-                weeklyDrafts = db.weekDao().allDrafts(),
                 countdowns = db.countdownDao().all(),
                 tombstones = dao.tombstones(),
                 netWorthGoalAt = db.metaDao().get(GoalRepository.AT_KEY)?.toLongOrNull() ?: 0,
@@ -468,14 +460,52 @@ class BackupManager(
     }
 
     private fun parse(text: String): BackupFile {
+        val root = try {
+            json.parseToJsonElement(text) as? JsonObject
+        } catch (e: Exception) {
+            null
+        } ?: throw LedgerException("不是有效的备份文件")
+        val formatVersion = (root["formatVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+            ?: throw LedgerException("不是有效的备份文件")
+        val schemaVersion = (root["schemaVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+            ?: throw LedgerException("不是有效的备份文件")
+        ensure(formatVersion in 1..FORMAT_VERSION) { "备份格式版本 $formatVersion 不受支持" }
+        ensure(schemaVersion <= AppDatabase.SCHEMA_VERSION) { "备份来自更新版本的 app，请先升级" }
+        val cleaned = if (formatVersion < 18) stripLegacyWeeklyReview(root) else root
         val file = try {
-            json.decodeFromString(BackupFile.serializer(), text)
+            json.decodeFromJsonElement(BackupFile.serializer(), cleaned)
         } catch (e: Exception) {
             throw LedgerException("不是有效的备份文件")
         }
-        ensure(file.formatVersion in 1..FORMAT_VERSION) { "备份格式版本 ${file.formatVersion} 不受支持" }
-        ensure(file.schemaVersion <= AppDatabase.SCHEMA_VERSION) { "备份来自更新版本的 app，请先升级" }
         return if (file.formatVersion >= 16) file else backfillLegacy(file)
+    }
+
+    /**
+     * Backups before format 18 may carry removed weekly review tables, WEEK note sources, and
+     * weekly tombstones. Strip only those keys before strict decoding so format 18+ backups still
+     * reject unknown fields.
+     */
+    private fun stripLegacyWeeklyReview(root: JsonObject): JsonObject {
+        val fields = LinkedHashMap<String, JsonElement>(root)
+        fields.remove("weeklyReviews")
+        fields.remove("weeklyDrafts")
+        (fields["noteSources"] as? JsonArray)?.let { sources ->
+            fields["noteSources"] = JsonArray(
+                sources.filterNot { el ->
+                    val kind = (el as? JsonObject)?.get("kind") as? JsonPrimitive
+                    kind?.isString == true && kind.content == "WEEK"
+                },
+            )
+        }
+        (fields["tombstones"] as? JsonArray)?.let { tombstones ->
+            fields["tombstones"] = JsonArray(
+                tombstones.filterNot { el ->
+                    val table = (el as? JsonObject)?.get("table") as? JsonPrimitive
+                    table?.isString == true && table.content in LEGACY_WEEKLY_TABLES
+                },
+            )
+        }
+        return JsonObject(fields)
     }
 
     private fun hasGoalStamp(file: BackupFile): Boolean =
@@ -518,10 +548,6 @@ class BackupManager(
             }, stateAt = { it.reviewedAt ?: 0 }),
             noteSources = legacyRows(file.noteSources, NoteSource.serializer()) { it.createdAt },
             noteDrafts = legacyRows(file.noteDrafts, NoteDraft.serializer()) { it.createdAt },
-            weeklyReviews = legacyRows(file.weeklyReviews, WeeklyReview.serializer()) {
-                maxOf(it.createdAt, it.updatedAt, it.deletedAt ?: 0)
-            },
-            weeklyDrafts = legacyRows(file.weeklyDrafts, WeeklyDraft.serializer()) { it.createdAt },
             countdowns = legacyRows(file.countdowns, Countdown.serializer(), at = {
                 maxOf(it.createdAt, it.updatedAt)
             }, stateAt = { it.updatedAt }),
@@ -588,8 +614,6 @@ class BackupManager(
             currentFoodEntries = db.foodDao().all().size,
             notes = file.notes.count { it.deletedAt == null },
             currentNotes = db.noteDao().all().count { it.deletedAt == null },
-            weeks = file.weeklyReviews.count { it.deletedAt == null && it.body.isNotBlank() },
-            currentWeeks = db.weekDao().all().count { it.deletedAt == null && it.body.isNotBlank() },
             habits = file.habits.size,
             currentHabits = db.habitDao().habits().size,
             countdowns = file.countdowns.size,
@@ -660,7 +684,6 @@ class BackupManager(
         for (f in file.flows) Rules.checkFlow(f, f.fromAccountId?.let(byId::get), f.toAccountId?.let(byId::get))
         TodoInvariants.checkAll(file.todoLists, file.todoSections, file.todos, file.checklistItems, file.diaryEntries, file.diaryDrafts, calendar())
         NoteRepository.checkBackup(file.noteTopics, file.notes, file.noteSources, file.noteDrafts)
-        WeekRepository.checkBackup(file.weeklyReviews, file.weeklyDrafts)
         CountdownRepository.checkBackup(file.countdowns)
         ensure(file.netWorthGoal == null || file.netWorthGoal > 0) { "备份里的目标资产无效" }
     }
@@ -920,6 +943,7 @@ class BackupManager(
             val id = (pending.getValue("id") as JsonPrimitive).content
             val tables = pending.getValue("tables") as JsonObject
             for ((table, keysValue) in tables) {
+                if (table !in CanonicalJson.rowKeyFields) continue
                 val keys = (keysValue as JsonArray).map { (it as JsonPrimitive).content }.toSet()
                 val live = (local[table] as? JsonArray).orEmpty().map { CanonicalJson.rowKey(table, it as JsonObject) }.toSet()
                 for (value in (remote[table] as? JsonArray).orEmpty()) {
@@ -1080,8 +1104,6 @@ class BackupManager(
         n.clearSources()
         n.clear()
         n.clearTopics()
-        db.weekDao().clearDrafts()
-        db.weekDao().clear()
         db.countdownDao().clear()
         dao.insertGroups(file.groups)
         dao.insertAccounts(file.accounts)
@@ -1107,8 +1129,6 @@ class BackupManager(
         n.insertAll(if (file.formatVersion >= 6) file.notes else file.notes.sortedByDescending { it.updatedAt }.mapIndexed { i, x -> x.copy(position = i.toLong()) })
         n.insertSources(file.noteSources)
         n.insertDrafts(file.noteDrafts)
-        db.weekDao().insertAll(file.weeklyReviews)
-        db.weekDao().insertDrafts(file.weeklyDrafts)
         db.countdownDao().insertAll(file.countdowns)
         dao.clearTombstones()
         dao.putTombstones(file.tombstones)
@@ -1144,14 +1164,12 @@ class BackupManager(
                     when (p) {
                         is PendingText.Diary -> "有未保存的日记，恢复已取消"
                         is PendingText.Note -> "有未保存的笔记，恢复已取消"
-                        is PendingText.Week -> "有未保存的周复盘，恢复已取消"
                     },
                 )
             }
             val id = when (p) {
                 is PendingText.Diary -> p.entryId
                 is PendingText.Note -> p.noteId
-                is PendingText.Week -> p.reviewId
             }
             editor.flushedByRestore(id, null)
         }
@@ -1167,7 +1185,6 @@ class BackupManager(
     private suspend fun writeBody(p: PendingText): Pair<String, Long>? = when (p) {
         is PendingText.Diary -> writeDiaryBody(p)
         is PendingText.Note -> writeNoteBody(p)
-        is PendingText.Week -> writeWeekBody(p)
     }
 
     private suspend fun writeDraft(p: PendingText) {
@@ -1183,38 +1200,6 @@ class BackupManager(
                 val n = db.noteDao()
                 n.insertDraft(NoteDraft(newId(), p.noteId?.takeIf { n.note(it) != null }, p.text, reason, clock()))
             }
-            is PendingText.Week -> {
-                if (weeks.failDraftWrites) throw IllegalStateException("模拟写盘失败")
-                val w = db.weekDao()
-                w.insertDraft(WeeklyDraft(newId(), p.weekStart, p.reviewId?.takeIf { w.review(it) != null }, p.text, reason, clock()))
-            }
-        }
-    }
-
-    /** Like a diary entry: an existing row at the session's version, or a new or empty one for the week. */
-    private suspend fun writeWeekBody(p: PendingText.Week): Pair<String, Long>? {
-        if (weeks.failBodyWrites) throw IllegalStateException("模拟写盘失败")
-        val w = db.weekDao()
-        val now = clock()
-        val stamp = ChangeStamps.stamp(now)
-        if (p.reviewId != null) {
-            return if (w.updateBody(p.reviewId, p.text, p.expectedRev ?: -1, now, stamp.at, stamp.id) == 1) {
-                p.reviewId to (p.expectedRev!! + 1)
-            } else null
-        }
-        val existing = w.liveByWeek(p.weekStart)
-        return when {
-            existing == null -> {
-                val r = WeeklyReview(
-                    newId(), p.weekStart, p.text, bodyRev = 1, createdAt = now, updatedAt = now,
-                    changedAt = stamp.at, changeId = stamp.id,
-                )
-                w.insert(r)
-                r.id to 1L
-            }
-            existing.body.isEmpty() && w.updateBody(existing.id, p.text, existing.bodyRev, now, stamp.at, stamp.id) == 1 ->
-                existing.id to existing.bodyRev + 1
-            else -> null
         }
     }
 
@@ -1312,11 +1297,12 @@ class BackupManager(
     }
 
     companion object {
-        const val FORMAT_VERSION = 17
+        const val FORMAT_VERSION = 18
         const val AUTO_BACKUP_DELAY_MS = 3_000L
 
         /** The four tables whose display/system fields move a separate state stamp. */
         private val STATE_TABLES = setOf("diaryEntries", "notes", "todos", "countdowns")
+        private val LEGACY_WEEKLY_TABLES = setOf("weeklyReviews", "weeklyDrafts")
         private const val MAX_BACKUP_BYTES = 64L * 1024 * 1024
 
         /**

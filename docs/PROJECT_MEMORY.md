@@ -26,9 +26,9 @@
 
 - **入口与依赖容器**：`AssetBoardApp.kt`（应用级依赖容器、后台备份/同步协调）、`MainActivity.kt`（五标签主壳：资产 / 待办 / AI / 日记 / 笔记）、`WidgetSheetActivity.kt`（桌面小组件快速弹层）。
 - **`domain/`（纯 Kotlin 业务规则，零 Android / DAO 依赖）**：
-  - 资产：`Ledger.kt`、`LedgerData.kt`、`NetWorthTrend.kt`、`Money.kt`、`Bills.kt`、`GoalProgress.kt`、`Rules.kt`、`Dates.kt`、`AppClock.kt`、`WeekStats.kt`、`Countdowns.kt`、`Habit.kt`、`DiaryFormat.kt`
+  - 资产：`Ledger.kt`、`LedgerData.kt`、`NetWorthTrend.kt`、`Money.kt`、`Bills.kt`、`GoalProgress.kt`、`Rules.kt`、`Dates.kt`、`AppClock.kt`、`Countdowns.kt`、`Habit.kt`、`DiaryFormat.kt`
   - 子领域：`domain/health/`（`Health.kt`、`HealthTrend.kt`、`Energy.kt`）、`domain/todo/`（视图、重复规则、提醒状态、不变量）、`domain/notes/`（Markdown 与撤销历史）、`domain/calendar/`（农历/节气/调休）
-  - AI 抽象：`AiEdit.kt` + `AiAgent.kt`（日记/笔记/周报内联 AI）；`AssistantAgent.kt` + `AssistantModels.kt`（中央 AI 助手多轮编排与提案模型）
+  - AI 抽象：`AiEdit.kt` + `AiAgent.kt`（日记/笔记内联 AI）；`AssistantAgent.kt` + `AssistantModels.kt`（中央 AI 助手多轮编排与提案模型）
 - **`data/`（SQLite / Room、存储、同步、备份、网络与 AI 网关）**：
   - 持久化：`AppDatabase.kt`、`Migrations.kt`、`Entities.kt`、`TodoDao.kt` 及各域 Entity/Repository、`WriteGate.kt`、`ChangeStamps.kt`、`SettingsStore.kt`、`ProfileStore.kt`、`SessionStore.kt`、`CrashLog.kt`
   - 备份：`data/backup/BackupManager.kt`、`FixedBackupStorage.kt`
@@ -36,7 +36,7 @@
   - AI 基础设施：`data/ai/AiService.kt`（OpenAI 兼容流式底座与内联 AI 网关）、`AiDayTools.kt`（日记内联工具）、`NativeAssistantGateway.kt` + `AssistantTools.kt` + `AssistantHistory.kt`（中央 AI 助手网关、14 工具与本机历史）
   - 网络：`data/net/Http.kt`、`AppUpdater.kt`、`WeatherService.kt`
 - **`reminder/`**：精确闹钟调度、通知投递、强提醒前台响铃与全屏界面（`AlarmActivity` 为非导出组件）。
-- **`ui/` & `widget/`**：按业务模块拆分页面与 ViewModel（`overview`、`stocktake`、`trend`、`account`、`bills`、`health`、`todo`、`assistant`、`diary`、`notes`、`week`、`settings`、`components`、`theme`）以及 4 个 Glance 桌面小组件。
+- **`ui/` & `widget/`**：按业务模块拆分页面与 ViewModel（`overview`、`stocktake`、`trend`、`account`、`bills`、`health`、`todo`、`assistant`、`diary`、`notes`、`settings`、`components`、`theme`）以及 4 个 Glance 桌面小组件。
 
 ### 2.2 只读 Web 资产看板（`web/`）
 
@@ -56,7 +56,7 @@
 
 ## 3. 持久化与隔离边界（跨模块容易混淆的事实）
 
-- **Room 数据库（28 张表）** = **24 张同步表** + **1 张 `tombstones` 墓碑表** + **3 张设备本地表**（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。
+- **Room 数据库（26 张表）** = **22 张同步表** + **1 张 `tombstones` 墓碑表** + **3 张设备本地表**（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。
 - **多账号本地隔离**：每个登录账号对应独立的本机 SQLite 数据库；未登录时使用独立本地档案，完全离线可运行。
 - **不进入 Room / 备份 / 同步的数据**：
   - `SettingsStore` 中的设备偏好（深浅色、涨跌色、玻璃风格、隐藏金额等）与 Keystore 加密存储的本地刷新令牌 / AI Key；
@@ -72,4 +72,4 @@
 - **正式签名密钥**：仓库外保存在 `~/.config/asset-board/{release.jks,keystore.properties}`；`scripts/publish-release.sh` 用固定 SHA-256 指纹校验成品 APK 证书，防止签名漂移导致覆盖升级失败。
 - **Mira Git 网关兼容**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` 或 `relay.mirasim.ai`，网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，常规终端下走 `gh auth git-credential`。
 - **线上部署边界（`gain.magnusk.top`）**：US VPS 由 Docker Caddy 在 443 统一接入并分流（`/v1`、`/v1/*`、`/healthz` → Go 同步服务 `127.0.0.1:18090`；其余路径 → Web 看板 `127.0.0.1:18091` 且覆盖 `X-Gain-Client-IP`）。`us-vps:/opt/assetboard-web/node` 为预置 Node 二进制，更新 Web 时严禁删改。
-- **历史兼容测试资产（勿误删）**：`app/schemas/1.json..15.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..17.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`RoundTwoShotTest` / `RoundThreeShotTest`（现役 UI 交互与截图回归）、`app/src/test/resources/sync/*.json`（canonical JSON 与 LWW 合并向量）。
+- **历史兼容测试资产（勿误删）**：`app/schemas/1.json..16.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..18.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`RoundTwoShotTest` / `RoundThreeShotTest`（现役 UI 交互与截图回归）、`app/src/test/resources/sync/*.json`（canonical JSON 与 LWW 合并向量）。

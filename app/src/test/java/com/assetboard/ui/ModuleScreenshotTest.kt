@@ -35,6 +35,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -356,13 +357,19 @@ class ModuleScreenshotTest {
                 DiaryScreen(null, {}, {}, {}, {})
             }
         }
-        val layouts = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText("已连续记录", substring = true, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
-        val last = layout.lineCount - 1
-        org.junit.Assert.assertFalse("The streak must be readable beside a full diary toolbar", layout.isLineEllipsized(last))
-        org.junit.Assert.assertEquals(layout.layoutInput.text.length, layout.getLineEnd(last, visibleEnd = true))
+        org.junit.Assert.assertTrue(
+            "Streak line should be removed from diary header",
+            compose.onAllNodesWithText("已连续记录", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+        )
+        for (expectedText in listOf("10月 · 周日", "定位不可用 · 选城市")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(expectedText, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            val last = layout.lineCount - 1
+            org.junit.Assert.assertFalse("'$expectedText' must not ellipsize on narrow layout", layout.isLineEllipsized(last))
+            org.junit.Assert.assertEquals(layout.layoutInput.text.length, layout.getLineEnd(last, visibleEnd = true))
+        }
         compose.onNodeWithText("吃补剂").assertDoesNotExist()
         compose.onNodeWithText("3 / 6", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("每日指标").performClick()

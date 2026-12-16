@@ -64,7 +64,7 @@ import androidx.compose.material3.IconButton
 import com.assetboard.ui.components.verticalScrollWithIndicator
 
 /**
- * Copies parts of a day's diary (or a week's review) into a note; the original stays as it is. Read-only apart
+ * Copies parts of a day's diary into a note; the original stays as it is. Read-only apart
  * from the optional title, so opening it never brings up the keyboard. Appending picks the note
  * on a second page of the same sheet.
  */

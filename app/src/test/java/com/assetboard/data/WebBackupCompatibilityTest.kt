@@ -22,11 +22,12 @@ class WebBackupCompatibilityTest {
             f.run {
                 val text = javaClass.getResourceAsStream("/backups/web-roundtrip.json")!!
                     .use { it.readBytes().decodeToString() }
-                val codec = Json { encodeDefaults = true }
-                val source = codec.decodeFromString<BackupFile>(text)
+                val legacyCodec = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+                val strictCodec = Json { encodeDefaults = true; ignoreUnknownKeys = false }
+                val source = legacyCodec.decodeFromString<BackupFile>(text)
                 val uri = Uri.fromFile(File(f.context.cacheDir, "web-roundtrip.json").apply { writeText(text) })
                 f.backup.restore(uri)
-                val restored = codec.decodeFromString<BackupFile>(f.backup.exportJson())
+                val restored = strictCodec.decodeFromString<BackupFile>(f.backup.exportJson())
                 // A format-15 file gains legacy stamps on restore; the content must come through untouched.
                 val expected = source.contentOnly()
                 val actual = restored.contentOnly()

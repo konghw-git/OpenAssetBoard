@@ -15,8 +15,8 @@
 
 ```jsonc
 {
-  "formatVersion": 17,     // 备份格式版本，读取时校验
-  "schemaVersion": 15,     // 数据库 schema 版本
+  "formatVersion": 18,     // 备份格式版本，读取时校验
+  "schemaVersion": 16,     // 数据库 schema 版本
   "exportedAt": 1760000000000,
   "groups": [...],
   "accounts": [...],
@@ -36,10 +36,8 @@
   "foodEntries": [...],    // 吃了什么，一天任意条：包装的份量与吃了多少（或份数、整份）、能量（cal = 1/1000 kcal）、营养素（mg）
   "noteTopics": [...],     // 笔记主题，一层
   "notes": [...],          // 笔记，含回收站里的；position 是手动排序的位置，小的在前
-  "noteSources": [...],    // 笔记摘自哪里（note_id, kind, ref）：DAY 是某天的日记，WEEK 是某周的复盘（ref 为该周周一）
+  "noteSources": [...],    // 笔记摘自哪里（note_id, kind, ref）：DAY 是某天的日记
   "noteDrafts": [...],     // 笔记保存冲突时留下的草稿
-  "weeklyReviews": [...],  // 周复盘，week_start 为该周周一；未删除的每周至多一篇
-  "weeklyDrafts": [...],   // 周复盘保存冲突时留下的草稿
   "netWorthGoal": 100000000, // 目标资产（分）；没设为 null
   "netWorthGoalAt": 0,     // 目标资产的内容戳；null 目标 + 非零戳 = 已清空
   "netWorthGoalChangeId": "",
@@ -49,11 +47,12 @@
 }
 ```
 
-### 合并戳与格式 16–17
+### 合并戳与格式 16–18
 
-- 24 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile` 也有内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
-- 格式 17 起允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self` 表达健康档案已删除；较新的档案编辑可重新创建。旧客户端拒绝格式 17 并提示升级，服务端无需升级。
-- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
+- 22 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile` 也有内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
+- 格式 17 起允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self` 表达健康档案已删除；较新的档案编辑可重新创建。
+- 格式 18（Schema v16）移除周复盘（`weeklyReviews` / `weeklyDrafts`）、`kind="WEEK"` 的笔记来源以及对应的周复盘墓碑。读取 `formatVersion < 18` 的历史备份或旧端同步快照时，`BackupManager.parse` 会在严格解码前仅剥离上述遗留周复盘字段、来源与墓碑（其余笔记正文与 `DAY` 来源完好保留）；`formatVersion >= 18` 仍保持严格解码，拒绝任何未知字段。
+- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑；v18 移除周复盘与周复盘草稿。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
 - 导出的所有表在**一个事务**里读取（Room 的事务与写入串行，读期间没有别的写入落库），保证文件内部一致：不会出现「盘点已写、条目还没写」的半个快照。
 - 备份包含回收站和日记草稿——用户删掉的东西在 30 天内还在回收站里，它也应该被备份。
 
@@ -79,7 +78,7 @@
 恢复/导入/重置是**整库覆盖（replace）**，不是逐行挑拣；覆盖意图会编码成合并可见的变更：文件里的行统一重新打戳（压过云端旧版本），文件里已没有的旧行写墓碑（包括文件自带的墓碑，也重新打戳），目标资产同样打戳。随后正常同步即可把这套意图传播到云端和其他设备。流程：
 
 1. 合上写入闸门，拒绝所有新写入（见 [写入闸门与数据纪元](write-gate.md)）。
-2. 把编辑器里未保存的日记、笔记和周复盘文字直接写进库（版本号对得上写进正文，对不上存成草稿）。
+2. 把编辑器里未保存的日记和笔记文字直接写进库（版本号对得上写进正文，对不上存成草稿）。
 3. 读取并校验备份文件：`formatVersion`、`schemaVersion`、外键与各项不变量（不匹配直接拒绝，库不变）。
 4. 导出当前数据为恢复前副本。
 5. 在一个事务里清空并重建全部表；任何一步失败整体回滚。

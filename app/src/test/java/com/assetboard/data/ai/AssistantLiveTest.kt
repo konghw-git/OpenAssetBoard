@@ -110,7 +110,7 @@ class AssistantLiveTest {
                             for (question in scenario.questions) {
                                 val data = AssistantTools(
                                     f.ledger, f.todos, f.diary, f.notes, f.editors, f.gate, scenario.scopes,
-                                    habits = f.habits, health = f.health, food = f.food, weeks = f.weeks,
+                                    habits = f.habits, health = f.health, food = f.food,
                                 )
                                 latestTools = data
                                 val tools = data.tools().map { tool ->

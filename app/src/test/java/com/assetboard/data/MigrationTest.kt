@@ -418,6 +418,71 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrationFifteenToSixteenDropsWeeklyTablesAndCleansRefs() = runBlocking {
+        helper.createDatabase(name, 15).use { db ->
+            db.put(
+                "notes",
+                "id" to "n1", "topic_id" to null, "body" to "保留的笔记", "body_rev" to 1L, "pinned" to false,
+                "position" to 0, "created_at" to 1_000L, "updated_at" to 1_000L, "reviewed_at" to null,
+                "deleted_at" to null, "delete_batch" to null, "changed_at" to 1_000L, "change_id" to "c1",
+                "state_at" to 0L, "state_id" to "",
+            )
+            db.put(
+                "note_sources",
+                "note_id" to "n1", "kind" to "DAY", "ref" to "2026-10-20",
+                "created_at" to 1_000L, "changed_at" to 1_000L, "change_id" to "c1",
+            )
+            db.put(
+                "note_sources",
+                "note_id" to "n1", "kind" to "WEEK", "ref" to "2026-10-19",
+                "created_at" to 1_000L, "changed_at" to 1_000L, "change_id" to "c1",
+            )
+            db.put(
+                "weekly_reviews",
+                "id" to "w1", "week_start" to "2026-10-19", "body" to "旧周复盘", "body_rev" to 1L,
+                "created_at" to 1_000L, "updated_at" to 1_000L, "deleted_at" to null, "delete_batch" to null,
+                "changed_at" to 1_000L, "change_id" to "c1",
+            )
+            db.put(
+                "weekly_drafts",
+                "id" to "wd1", "week_start" to "2026-10-19", "review_id" to "w1", "text" to "旧草稿",
+                "reason" to "冲突", "created_at" to 1_000L, "changed_at" to 1_000L, "change_id" to "c1",
+            )
+            db.put("tombstones", "tbl" to "weeklyReviews", "row_key" to "weeklyReviews#w0", "deleted_at" to 1_000L, "change_id" to "T:w0")
+            db.put("tombstones", "tbl" to "weeklyDrafts", "row_key" to "weeklyDrafts#wd0", "deleted_at" to 1_000L, "change_id" to "T:wd0")
+            db.put("tombstones", "tbl" to "flows", "row_key" to "flows#f0", "deleted_at" to 1_000L, "change_id" to "T:f0")
+        }
+        helper.runMigrationsAndValidate(name, 16, true, Migrations.MIGRATION_15_16).use { db ->
+            val tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { c ->
+                buildSet { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            assertTrue("weekly_reviews" !in tables)
+            assertTrue("weekly_drafts" !in tables)
+            fun List<Any?>.col(name: String) = this[indexOf(name) - size / 2]
+            assertEquals(listOf("保留的笔记"), db.dump("notes").map { it.col("body") })
+            val sources = db.dump("note_sources")
+            assertEquals(1, sources.size)
+            assertEquals("DAY", sources.single().col("kind"))
+            assertEquals("2026-10-20", sources.single().col("ref"))
+            val tombstones = db.dump("tombstones")
+            assertEquals(1, tombstones.size)
+            assertEquals("flows", tombstones.single().col("tbl"))
+            assertEquals("flows#f0", tombstones.single().col("row_key"))
+        }
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, context.getDatabasePath(name).absolutePath)
+            .addMigrations(*Migrations.ALL)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            assertEquals(listOf("保留的笔记"), room.noteDao().all().map { it.body })
+            assertEquals(listOf("DAY"), room.noteDao().allSources().map { it.kind })
+            assertEquals(listOf("flows#f0"), room.dao().tombstones().map { it.rowKey })
+        } finally {
+            room.close()
+        }
+    }
+
     @Test fun databaseAtThreeOpensWithRoomAfterTheHealthMigration() = runBlocking {
         helper.createDatabase(name, 1).use(::seedV1)
         val context = ApplicationProvider.getApplicationContext<Application>()
