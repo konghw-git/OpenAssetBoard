@@ -173,7 +173,7 @@ class AccountManagerTest {
 
     /** A complete, valid snapshot in the current format. */
     private fun snapshotBody(): String =
-        checkNotNull(javaClass.classLoader?.getResource("backups/format-17.json")).readText()
+        checkNotNull(javaClass.classLoader?.getResource("backups/format-18.json")).readText()
 
     private fun snapshotHash(text: String): String =
         CanonicalJson.contentHash(Json.parseToJsonElement(text) as JsonObject)
@@ -341,7 +341,13 @@ class AccountManagerTest {
         val text = snapshotBody()
         val hash = snapshotHash(text)
         val fake = FakeGateway().apply {
-            meta = RemoteMeta(revision = 1, contentHash = hash, formatVersion = 17, schemaVersion = 15, size = text.length.toLong())
+            meta = RemoteMeta(
+                revision = 1,
+                contentHash = hash,
+                formatVersion = BackupManager.FORMAT_VERSION,
+                schemaVersion = AppDatabase.SCHEMA_VERSION,
+                size = text.length.toLong(),
+            )
             downloadSnapshot = RemoteSnapshot(text, revision = 1, contentHash = hash)
         }
         val container = AppContainer(context, profile, profile.dbFile, store, {}, fake)
@@ -511,7 +517,13 @@ class AccountManagerTest {
         val text = snapshotBody()
         val hash = snapshotHash(text)
         val fake = FakeGateway().apply {
-            meta = RemoteMeta(revision = 1, contentHash = hash, formatVersion = 17, schemaVersion = 15, size = text.length.toLong())
+            meta = RemoteMeta(
+                revision = 1,
+                contentHash = hash,
+                formatVersion = BackupManager.FORMAT_VERSION,
+                schemaVersion = AppDatabase.SCHEMA_VERSION,
+                size = text.length.toLong(),
+            )
             downloadSnapshot = RemoteSnapshot(text, revision = 1, contentHash = hash)
         }
         val container = AppContainer(context, profile, profile.dbFile, store, {}, fake)

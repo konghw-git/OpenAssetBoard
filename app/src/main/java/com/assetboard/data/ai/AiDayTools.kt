@@ -8,8 +8,6 @@ import com.assetboard.data.HabitRepository
 import com.assetboard.data.HealthRepository
 import com.assetboard.data.LedgerRepository
 import com.assetboard.data.TodoRepository
-import com.assetboard.data.WeekRepository
-import com.assetboard.data.Weeks
 import com.assetboard.data.net.WeatherService
 import com.assetboard.domain.AiAgent
 import com.assetboard.domain.AiEdit
@@ -40,7 +38,6 @@ class AiDayTools(
     private val food: FoodRepository,
     private val ledger: LedgerRepository,
     private val countdowns: CountdownRepository,
-    private val weeks: WeekRepository,
     private val goal: GoalRepository,
 ) {
     /** The seed for a day, read fresh: the facts the old prompt hard-coded, minus nothing. */
@@ -191,14 +188,6 @@ class AiDayTools(
                 "${c.title}：${c.date}" + (if (c.yearly) "（每年）" else "") + "，" +
                     (if (left >= 0) "还有 $left 天" else "已过 ${-left} 天")
             }
-        },
-        AiAgent.Tool(
-            name = "week_review",
-            description = "某天所在周的周复盘正文",
-            args = "date: yyyy-MM-dd（可省，默认当天）",
-        ) { args ->
-            val r = weeks.reviewOf(Weeks.start(args.date("date", day)))
-            if (r == null || r.body.isBlank()) "（这周还没写复盘）" else r.body
         },
         AiAgent.Tool(
             name = "goal",

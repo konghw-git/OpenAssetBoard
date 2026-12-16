@@ -19,7 +19,6 @@ import com.assetboard.reminder.Notifier
 import com.assetboard.reminder.ReminderToken
 import com.assetboard.ui.notes.NoteViewModel
 import com.assetboard.ui.todo.TodoDetailViewModel
-import com.assetboard.ui.week.WeekViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -69,41 +68,6 @@ class DataSafetyTest {
     }
 
     // ------------------------------------------------------------ leaving an editor
-
-    @Test fun weekStaysWhenItsTextCannotBeSavedOnTheWayOut() = withContainer { c, store ->
-        val start = LocalDate.of(2026, 10, 19)
-        val vm = WeekViewModel(c, SavedStateHandle(mapOf(WeekViewModel.KEY_START to start.toString())))
-        store.put("week", vm)
-        val old = withTimeout(5000) { vm.session.first { it != null }!! }
-        c.weeks.failBodyWrites = true
-        c.weeks.failDraftWrites = true
-        vm.onInput("must not disappear")
-        vm.go(start.minusWeeks(1))
-        withTimeout(5000) { vm.unsavedLeave.first { it != null } }
-        assertEquals(start, vm.start.value)
-        assertEquals(old, vm.session.value)
-        assertEquals("must not disappear", old.text.value)
-        var left: WeekViewModel.Leave? = null
-        vm.leave(WeekViewModel.Leave.Back) { left = it }
-        delay(100)
-        assertNull(left)
-        // A diary row is a way out too.
-        val day = start.plusDays(1)
-        vm.leave(WeekViewModel.Leave.Diary(day)) { left = it }
-        assertEquals(WeekViewModel.Leave.Diary(day), withTimeout(5000) { vm.unsavedLeave.first { it is WeekViewModel.Leave.Diary } })
-        assertNull(left)
-    }
-
-    @Test fun weekMovesOnOnceItsTextIsSaved() = withContainer { c, store ->
-        val start = LocalDate.of(2026, 10, 19)
-        val vm = WeekViewModel(c, SavedStateHandle(mapOf(WeekViewModel.KEY_START to start.toString())))
-        store.put("week", vm)
-        withTimeout(5000) { vm.session.first { it != null } }
-        vm.onInput("kept")
-        vm.go(start.minusWeeks(1))
-        withTimeout(5000) { vm.start.first { it == start.minusWeeks(1) } }
-        assertEquals("kept", c.db.weekDao().all().single().body)
-    }
 
     @Test fun noteWaitsForTheFinalSaveBeforeLeaving() = withContainer { c, store ->
         val vm = NoteViewModel(c, SavedStateHandle())
@@ -259,21 +223,6 @@ class DataSafetyTest {
         assertNull((updater.state.value as UpdateState.Ready).backupFailed)
     }
     // ------------------------------------------------------------ the second review
-
-    @Test fun weekDiaryRowWaitsForTheReviewToo() = withContainer { c, store ->
-        val start = LocalDate.of(2026, 10, 19)
-        val vm = WeekViewModel(c, SavedStateHandle(mapOf(WeekViewModel.KEY_START to start.toString())))
-        store.put("week", vm)
-        withTimeout(5000) { vm.session.first { it != null } }
-        c.weeks.failBodyWrites = true
-        c.weeks.failDraftWrites = true
-        vm.onInput("only copy")
-        val day = start.plusDays(2)
-        var left: WeekViewModel.Leave? = null
-        vm.leave(WeekViewModel.Leave.Diary(day)) { left = it }
-        assertEquals(WeekViewModel.Leave.Diary(day), withTimeout(5000) { vm.unsavedLeave.first { it != null } })
-        assertNull(left)
-    }
 
     @Test fun aFlowOnAValuationInstantIsRefused() = runBlocking {
         val f = Fixture()

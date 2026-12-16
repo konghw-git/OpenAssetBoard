@@ -145,7 +145,7 @@ internal fun HabitEditorSheet(habits: List<Habit>, vm: TodoViewModel, onDismiss:
             AlertDialog(
                 onDismissRequest = { removing = null },
                 title = { Text("移除「${h.label}」？") },
-                text = { Text("从今天起不再打这一项。过去的日记和周复盘里，它的记录照旧保留。") },
+                text = { Text("从今天起不再打这一项。过去的日记里，它的记录照旧保留。") },
                 confirmButton = {
                     TextButton(onClick = {
                         removing = null

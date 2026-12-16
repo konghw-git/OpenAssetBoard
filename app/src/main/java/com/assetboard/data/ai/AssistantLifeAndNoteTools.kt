@@ -8,13 +8,13 @@ import com.assetboard.data.MeasurementDraft
 import com.assetboard.data.NoteSession
 import com.assetboard.data.NoteText
 import com.assetboard.data.Sex
-import com.assetboard.data.Weeks
 import com.assetboard.data.newId
 import com.assetboard.domain.AiAgent
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.AssistantAutonomyMode
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolset
+import com.assetboard.domain.DiaryFormat
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.Habit
 import com.assetboard.domain.Mood
@@ -105,13 +105,13 @@ internal fun AssistantTools.buildCoreTools(): List<AiAgent.Tool> = listOf(
         scope = null,
         toolset = AssistantToolset.CORE,
         riskTier = ToolRiskTier.MEDIUM_WRITE,
-        description = "查看统一回收站（已软删的待办/清单/分区/日记/笔记/周复盘），或按批次恢复/彻底清空",
-        argsDoc = "action: list/restore/purge; batchId; kind: todo/diary/note/week",
+        description = "查看统一回收站（已软删的待办/清单/分区/日记/笔记），或按批次恢复/彻底清空",
+        argsDoc = "action: list/restore/purge; batchId; kind: todo/diary/note",
         schema = objSchema(
             props = mapOf(
                 "action" to enumProp(listOf("list", "restore", "purge"), "操作类型"),
                 "batchId" to strProp("要恢复或彻底清除的 deleteBatch", 200),
-                "kind" to enumProp(listOf("todo", "diary", "note", "week"), "restore 时的模块类型"),
+                "kind" to enumProp(listOf("todo", "diary", "note"), "restore 时的模块类型"),
             ),
             required = listOf("action"),
         ),
@@ -150,7 +150,7 @@ internal fun AssistantTools.buildLifeTools(): List<AiAgent.Tool> = listOf(
     tool("read_diary", "diary", "读取指定日期日记原文（含心情、天气、打卡、体重饮食概览）", "date: yyyy-MM-dd（必填）; offset", setOf("date", "offset"), ::readDiary, ToolRiskTier.READ, AssistantToolset.LIFE),
     tool("read_diaries_range", "diary", "读取多天（最多 31 天）日记摘录与每日心情/天气/打卡概览", "from/to: yyyy-MM-dd", setOf("from", "to"), ::readDiariesRange, ToolRiskTier.READ, AssistantToolset.LIFE),
     tool("search_diaries", "diary", "按关键词检索历史日记（支持近似词）", "query; from/to; offset", setOf("query", "from", "to", "offset"), ::searchDiaries, ToolRiskTier.READ, AssistantToolset.LIFE),
-    tool("read_life_summary", "diary", "读取区间内习惯打卡、体重体脂、饮食热量、倒数日与周复盘", "from/to: yyyy-MM-dd", setOf("from", "to"), ::readLifeSummary, ToolRiskTier.READ, AssistantToolset.LIFE),
+    tool("read_life_summary", "diary", "读取区间内习惯打卡、体重体脂、饮食热量与倒数日", "from/to: yyyy-MM-dd", setOf("from", "to"), ::readLifeSummary, ToolRiskTier.READ, AssistantToolset.LIFE),
     jsonTool(
         name = "write_diary",
         scope = "diary",
@@ -252,22 +252,6 @@ internal fun AssistantTools.buildLifeTools(): List<AiAgent.Tool> = listOf(
             required = listOf("action"),
         ),
     ) { args -> manageCountdownsTool(args) },
-    jsonTool(
-        name = "manage_weekly_review",
-        scope = "diary",
-        toolset = AssistantToolset.LIFE,
-        riskTier = ToolRiskTier.MEDIUM_WRITE,
-        description = "读取、撰写/更新或软删除指定周（任意周内日期自动对齐周一）的周复盘正文",
-        argsDoc = "action: read/write/delete; date(周内任意日期，默认本周); body",
-        schema = objSchema(
-            props = mapOf(
-                "action" to enumProp(listOf("read", "write", "delete"), "周复盘操作"),
-                "date" to dateProp("目标周内任意日期 yyyy-MM-dd，默认本周"),
-                "body" to strProp("周复盘完整正文", 30_000),
-            ),
-            required = listOf("action"),
-        ),
-    ) { args -> manageWeeklyReviewTool(args) },
     // Legacy alias
     tool("propose_diary", "diary", "生成等待用户确认的日记修改预览", "date; body", setOf("date", "body"), ::proposeDiary, ToolRiskTier.MEDIUM_WRITE, AssistantToolset.LIFE),
 )
@@ -486,10 +470,6 @@ private suspend fun AssistantTools.manageTrash(args: JsonObject): String {
                     kind = "note"
                     parts += "笔记：${b.notes.take(2).joinToString("、") { it.title }}"
                 }
-                if ("diary" in allowed && b.weeks.isNotEmpty()) {
-                    kind = "week"
-                    parts += "周复盘：${b.weeks.joinToString("、") { it.weekStart }}"
-                }
                 if (parts.isEmpty()) null else buildJsonObject {
                     put("kind", kind)
                     put("batchId", b.batch)
@@ -518,7 +498,6 @@ private suspend fun AssistantTools.manageTrash(args: JsonObject): String {
                     "todo" -> todos.restoreBatch(batch)
                     "diary" -> diary.restore(batch, replace = false)
                     "note" -> notes.restore(batch)
-                    "week" -> weeks?.restore(batch, replace = false)
                     else -> throw IllegalArgumentException("不支持的类型：$kind")
                 }
                 ActionApplyResult.Applied("已从回收站恢复所选记录")
@@ -543,10 +522,6 @@ private suspend fun AssistantTools.manageTrash(args: JsonObject): String {
             if (target.notes.isNotEmpty()) {
                 requiredScopes += "notes"
                 parts += "笔记 ${target.notes.size} 篇"
-            }
-            if (target.weeks.isNotEmpty()) {
-                requiredScopes += "diary"
-                parts += "周复盘 ${target.weeks.size} 篇"
             }
             val missing = requiredScopes.filterNot { it in allowed }
             if (missing.isNotEmpty()) {
@@ -595,7 +570,8 @@ private suspend fun AssistantTools.writeDiaryTool(args: JsonObject): String {
             if (autonomyMode == AssistantAutonomyMode.READ_ONLY) {
                 return actionableError("READ_ONLY_MODE", "当前处于「只读咨询」模式，未生成写入提案。")
             }
-            val body = rawStr(args, "body")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("edit_body 必须提供 body")
+            val rawBody = rawStr(args, "body")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("edit_body 必须提供 body")
+            val body = DiaryFormat.normalizeMissingFirstParagraphIndent(rawBody, forceMultiParagraph = true)
             val existing = diary.entryOn(date)
             // If existing diary has content, enforce full up-to-date read before replacing so nothing is accidentally dropped!
             val read = diaryReads[date.toString()]
@@ -984,58 +960,6 @@ private suspend fun AssistantTools.manageCountdownsTool(args: JsonObject): Strin
             }
         }
         else -> actionableError("INVALID_ACTION", "不支持的倒数日操作：$action")
-    }
-}
-
-private suspend fun AssistantTools.manageWeeklyReviewTool(args: JsonObject): String {
-    val repo = weeks ?: return actionableError("UNAVAILABLE", "周复盘模块不可用")
-    val action = (str(args, "action") ?: "read").lowercase()
-    val date = str(args, "date")?.let(::strictDate) ?: AppClock.today()
-    val monday = Weeks.start(date)
-    return when (action) {
-        "read" -> {
-            val r = repo.reviewOf(monday)
-            buildJsonObject {
-                put("weekStart", monday.toString())
-                put("exists", r != null)
-                put("body", r?.body.orEmpty().take(6_000))
-            }.toString()
-        }
-        "write" -> {
-            val body = str(args, "body") ?: throw IllegalArgumentException("write 必须提供 body")
-            val existing = repo.reviewOf(monday)
-            dispatchWrite(
-                scope = "diary",
-                domain = UndoDomain.LIFE,
-                riskTier = ToolRiskTier.MEDIUM_WRITE,
-                kind = "write_weekly_review",
-                title = "保存周复盘（$monday）",
-                summary = "$monday 周复盘（${body.length} 字）",
-                fields = linkedMapOf("周期" to "$monday 起", "字数" to "${body.length} 字"),
-                diffBefore = existing?.body?.take(500),
-                diffAfter = body.take(500),
-            ) {
-                when (val saved = repo.saveBody(monday, existing?.id, existing?.bodyRev, body)) {
-                    is BodySave.Saved -> ActionApplyResult.Applied("已保存 $monday 周复盘")
-                    is BodySave.Conflict -> ActionApplyResult.Conflict(saved.reason)
-                }
-            }
-        }
-        "delete" -> {
-            val existing = repo.reviewOf(monday) ?: return actionableError("NOT_FOUND", "该周没有复盘记录")
-            dispatchWrite(
-                scope = "diary",
-                domain = UndoDomain.LIFE,
-                riskTier = ToolRiskTier.DESTRUCTIVE,
-                kind = "delete_weekly_review",
-                title = "删除周复盘",
-                summary = "将 $monday 周复盘移入回收站",
-            ) {
-                repo.delete(existing.id)
-                ActionApplyResult.Applied("已将 $monday 周复盘移入回收站")
-            }
-        }
-        else -> actionableError("INVALID_ACTION", "不支持的周复盘操作：$action")
     }
 }
 

@@ -40,7 +40,6 @@ class AssistantToolsTest {
         health = f.health,
         food = f.food,
         countdowns = CountdownRepository(f.db, f.gate, clock = { f.now }),
-        weeks = f.weeks,
         goal = GoalRepository(f.db, f.gate, clock = { f.now }),
     )
 
@@ -102,6 +101,12 @@ class AssistantToolsTest {
         assertTrue(tools.apply(proposal) is BodySave.Saved)
         assertEquals("新日记", f.diary.entryOn(day)!!.body)
         assertTrue(f.diary.observeDrafts().first().isEmpty())
+    }
+
+    @Test fun proposeDiaryRestoresMissingFirstParagraphIndentWhenLaterParagraphsAreIndented() = f.run {
+        val tools = tools()
+        val proposal = tools.proposal("早上跑了五公里。\n\n　　晚上和朋友吃了火锅。")
+        assertEquals("　　早上跑了五公里。\n\n　　晚上和朋友吃了火锅。", proposal.after)
     }
 
     @Test fun forgedAndTamperedProposalsCannotWrite() = f.run {
@@ -632,21 +637,19 @@ class AssistantToolsTest {
         assertEquals("+500.00", stocktakes[1].jsonObject["changeFromPrevYuan"]?.jsonPrimitive?.content)
     }
 
-    @Test fun readLifeSummaryReturnsHabitsHealthFoodCountdownsAndWeekReview() = f.run {
+    @Test fun readLifeSummaryReturnsHabitsHealthFoodAndCountdowns() = f.run {
         val hKey = f.habits.add("早睡", "bedtime", 0xFF2E7D32L)
         val habit = f.habits.observeDay(day).first().shown.first { it.key == hKey }
         f.habits.toggle(habit, displayedDate = day)
         f.health.save(MeasurementDraft(null, day, weightG = 68_500, bodyFatBp = 1850, note = "晨起空腹"))
         f.food.save(FoodDraft(null, day, "鸡胸肉沙拉", null, null, null, energyCal = 450_000, inKj = false, null, null, null, null))
         CountdownRepository(f.db, f.gate, clock = { f.now }).save(null, "体检复查", day.plusDays(10), yearly = false, pinned = true)
-        f.weeks.saveBody(Weeks.start(day), null, null, "本周节奏稳健，坚持了四次跑步。")
         val res = tools().call("read_life_summary", "from" to day.minusDays(6).toString(), "to" to day.toString())
         val habitRow = res["habits"]!!.jsonArray.first { it.jsonObject["habit"]!!.jsonPrimitive.content == "早睡" }.jsonObject
         assertEquals(1, habitRow["done"]!!.jsonPrimitive.int)
         assertEquals("68.5", res["health"]!!.jsonArray.single().jsonObject["weightKg"]!!.jsonPrimitive.content)
         assertEquals("450", res["food"]!!.jsonArray.single().jsonObject["totalKcal"]!!.jsonPrimitive.content)
         assertEquals("体检复查", res["countdowns"]!!.jsonArray.single().jsonObject["title"]!!.jsonPrimitive.content)
-        assertTrue(res["weekReview"]!!.jsonPrimitive.content.contains("坚持了四次跑步"))
     }
 
     @Test fun proposeNoteAppendChecksRevisionAndAppendsCleanly() = f.run {

@@ -63,7 +63,7 @@ internal data class SlashWorkflow(
 internal val SLASH_WORKFLOWS = listOf(
     SlashWorkflow("/盘点", "60秒盘点", "请列出我当前各活跃账户的最近余额和距今时间，准备帮我快速盘点更新。", Icons.Outlined.AccountBalanceWallet, requiresAssets = true),
     SlashWorkflow("/记账", "快速记账", "帮我记一笔：", Icons.AutoMirrored.Outlined.ReceiptLong, requiresAssets = true),
-    SlashWorkflow("/周复盘", "生成周复盘", "请并行汇总我最近 7 天的日记、习惯打卡、健康饮食、待办完成情况与支出变化，帮我撰写本周复盘并建议下周安排。", Icons.Outlined.DateRange),
+    SlashWorkflow("/周总结", "近 7 天回顾", "请并行汇总我最近 7 天的日记、习惯打卡、健康饮食、待办完成情况与支出变化，帮我总结这一周的亮点与下周安排。", Icons.Outlined.DateRange),
     SlashWorkflow("/整理待办", "整理待办", "请检查我所有未完成和逾期的待办，按截止日和重要程度帮我整理优先级并给出批量改期建议。", Icons.Outlined.TaskAlt),
     SlashWorkflow("/今日计划", "今日简报", "请结合我今天的待办、打卡和倒数日，给我一份清晰的今日行动计划。", Icons.Outlined.WbSunny),
     SlashWorkflow("/清空已完成", "回收站与清理", "请查看我已完成的旧待办或回收站内容，帮我确认哪些可以清理。", Icons.Outlined.CleaningServices),

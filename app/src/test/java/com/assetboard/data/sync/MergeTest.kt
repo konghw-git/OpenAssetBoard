@@ -47,11 +47,11 @@ class MergeTest {
         }
     }
 
-    /** A real format-16 backup, with every typed field present, survives a merge and decodes back. */
+    /** A real format-18 backup, with every typed field present, survives a merge and decodes back. */
     @Test
     fun aRealBackupMergesWithItselfAndStillDecodes() {
         val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
-        val text = checkNotNull(javaClass.classLoader?.getResource("backups/format-16.json")).readText()
+        val text = checkNotNull(javaClass.classLoader?.getResource("backups/format-18.json")).readText()
         val file = Json.parseToJsonElement(text) as JsonObject
 
         val result = Merge.merge(file, file)
@@ -59,8 +59,31 @@ class MergeTest {
 
         val decoded = json.decodeFromJsonElement(BackupFile.serializer(), result.data)
         assertNotNull(decoded)
-        assertEquals(16, decoded.formatVersion)
+        assertEquals(18, decoded.formatVersion)
+        assertEquals(16, decoded.schemaVersion)
         assertEquals(file["tombstones"], result.data["tombstones"])
+    }
+
+    /** A legacy format-17 backup carrying removed weekly tables merges cleanly with a format-18 snapshot. */
+    @Test
+    fun legacyFormatSeventeenMergesCleanlyWithFormatEighteen() {
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
+        val v17 = Json.parseToJsonElement(
+            checkNotNull(javaClass.classLoader?.getResource("backups/format-17.json")).readText(),
+        ) as JsonObject
+        val v18 = Json.parseToJsonElement(
+            checkNotNull(javaClass.classLoader?.getResource("backups/format-18.json")).readText(),
+        ) as JsonObject
+
+        val forward = Merge.merge(v17, v18)
+        val reverse = Merge.merge(v18, v17)
+        assertEquals(CanonicalJson.canonicalJson(forward.data), CanonicalJson.canonicalJson(reverse.data))
+        assertEquals(false, forward.data.containsKey("weeklyReviews"))
+        assertEquals(false, forward.data.containsKey("weeklyDrafts"))
+
+        val decoded = json.decodeFromJsonElement(BackupFile.serializer(), forward.data)
+        assertEquals(18, decoded.formatVersion)
+        assertEquals(16, decoded.schemaVersion)
     }
 
     private fun adjustments(case: JsonObject): List<Adj> =

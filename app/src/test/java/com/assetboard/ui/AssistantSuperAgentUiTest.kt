@@ -175,7 +175,7 @@ class AssistantSuperAgentUiTest {
 
         compose.onNodeWithText("/指令").performClick()
         awaitText("快捷指令")
-        awaitText("/周复盘", substring = true)
+        awaitText("/周总结", substring = true)
 
         compose.onNodeWithText("@引用").performClick()
         awaitText("引用本地记录", substring = true)

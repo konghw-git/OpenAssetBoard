@@ -2,7 +2,6 @@ package com.assetboard.data
 
 import android.app.Application
 import com.assetboard.domain.Habit
-import com.assetboard.domain.WeekStats
 import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -57,18 +56,5 @@ class HabitRestTest {
         f.habits.remove(key)
         assertTrue(f.habits.observeAll().first().none { it.key == key })
         assertTrue(f.db.habitDao().all().none { it.habit == key })
-    }
-
-    @Test fun theWeekCountsRestDaysApart() {
-        val start = LocalDate.parse("2026-10-19")
-        val checks = listOf(
-            HabitCheck("2026-10-19", Habit.WORKOUT.key, 1),
-            HabitCheck("2026-10-20", Habit.WORKOUT.key, 1, skipped = true),
-            HabitCheck("2026-10-21", Habit.WORKOUT.key, 1, skipped = true),
-        )
-        val s = WeekStats.of(start, start.plusDays(6), emptyList(), checks, emptyList(), emptyList(), null, 0L)
-        assertEquals(1, s.habits.getValue(Habit.WORKOUT))
-        assertEquals(2, s.habitRestDays.getValue(Habit.WORKOUT))
-        assertNull(s.habitRestDays[Habit.WATER])
     }
 }

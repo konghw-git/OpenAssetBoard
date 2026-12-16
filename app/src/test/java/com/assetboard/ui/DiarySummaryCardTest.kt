@@ -44,7 +44,7 @@ class DiarySummaryCardTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(compose).around(CloseTestContainers())
 
-    @Test fun normalPhoneWithLargerFontKeepsThreeColumnsAndLeavesRoomForWriting() {
+    @Test fun normalPhoneWithLargerFontKeepsTwoColumnsAndLeavesRoomForWriting() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         c.settings.setBool(c.settings.networkEnabled, false)
         val today = AppClock.today()
@@ -73,11 +73,10 @@ class DiarySummaryCardTest {
                 compose.onAllNodes(hasText("今天过得怎么样？"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         val stocktakeTop = compose.onNodeWithText("盘点 2 次", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
-        val weekTop = compose.onNodeWithText("周复盘", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
         val doneTop = compose.onNodeWithText("完成待办", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
         assertTrue(
-            "Three summary tiles should stay on one row (tops: $stocktakeTop, $weekTop, $doneTop)",
-            abs(stocktakeTop - weekTop) < 8f && abs(weekTop - doneTop) < 8f,
+            "Two summary tiles should stay on one row (tops: $stocktakeTop, $doneTop)",
+            abs(stocktakeTop - doneTop) < 8f,
         )
         val rootHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
         val editorTop = compose.onNodeWithText("今天过得怎么样？", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
@@ -115,7 +114,7 @@ class DiarySummaryCardTest {
         compose.onNodeWithContentDescription("收起今日概览").performClick()
         compose.waitForIdle()
         assertTrue(c.settings.compactDiaryCard.value)
-        compose.onNodeWithText("周复盘").assertDoesNotExist()
+        compose.onNodeWithText("完成待办").assertDoesNotExist()
         compose.onNodeWithText("¥416.50", substring = true).assertExists()
         compose.onNodeWithText("2 / 5", substring = true).assertExists()
         val foldedTop = compose.onNodeWithText("今天过得怎么样？", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
@@ -129,6 +128,6 @@ class DiarySummaryCardTest {
         compose.onNodeWithContentDescription("展开今日概览").performClick()
         compose.waitForIdle()
         assertFalse(c.settings.compactDiaryCard.value)
-        compose.onNodeWithText("周复盘", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("完成待办", useUnmergedTree = true).assertExists()
     }
 }

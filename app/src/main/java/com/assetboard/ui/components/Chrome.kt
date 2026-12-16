@@ -73,13 +73,38 @@ fun TabHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
+    TabHeader(
+        titleContent = {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = cs.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+        },
+        subtitle = subtitle,
+        modifier = modifier,
+        statusBar = statusBar,
+        actions = actions,
+    )
+}
+
+/** Overload allowing a custom artistic title composable while sharing the exact same responsive layout. */
+@Composable
+fun TabHeader(
+    titleContent: @Composable () -> Unit,
+    subtitle: String?,
+    modifier: Modifier = Modifier,
+    statusBar: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val cs = MaterialTheme.colorScheme
     Layout(
         modifier = modifier.fillMaxWidth()
             .then(if (statusBar) Modifier.statusBarsPadding() else Modifier)
             .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
         content = {
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = cs.onSurface,
-                modifier = Modifier.semantics { heading() })
+            titleContent()
             Row(verticalAlignment = Alignment.CenterVertically, content = actions)
             if (subtitle != null) {
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,

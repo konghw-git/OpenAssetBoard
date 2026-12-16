@@ -59,7 +59,7 @@ data class Note(
     val title: String get() = NoteText.title(body)
 }
 
-/** Where a note's text came from: a diary day for now, a week later on. Written idempotently. */
+/** Where a note's text came from: a diary day. Written idempotently. */
 @Serializable
 @Entity(
     tableName = "note_sources",
@@ -97,10 +97,7 @@ data class NoteDraft(
 data class SourceRef(val kind: String, val ref: String) {
     companion object {
         const val DAY = "DAY"
-        /** A weekly review; [ref] is the week's Monday. */
-        const val WEEK = "WEEK"
         fun day(date: java.time.LocalDate) = SourceRef(DAY, date.toString())
-        fun week(start: java.time.LocalDate) = SourceRef(WEEK, start.toString())
     }
 }
 
@@ -146,14 +143,6 @@ interface NoteDao {
             "WHERE note_sources.kind = :kind AND note_sources.ref = :ref AND notes.deleted_at IS NULL ORDER BY notes.updated_at DESC",
     )
     fun observeFromSource(kind: String, ref: String): Flow<List<Note>>
-
-    /** Live notes with something from the days of the week starting [from], or from its review. */
-    @Query(
-        "SELECT DISTINCT notes.* FROM note_sources JOIN notes ON notes.id = note_sources.note_id " +
-            "WHERE ((note_sources.kind = 'DAY' AND note_sources.ref >= :from AND note_sources.ref <= :to) " +
-            "OR (note_sources.kind = 'WEEK' AND note_sources.ref = :from)) AND notes.deleted_at IS NULL ORDER BY notes.updated_at DESC",
-    )
-    fun observeFromWeek(from: String, to: String): Flow<List<Note>>
 
     @Query("""SELECT * FROM notes WHERE deleted_at IS NULL AND body LIKE '%' || :q || '%' ESCAPE '\'
         AND (:fromAt IS NULL OR updated_at >= :fromAt) AND (:untilAt IS NULL OR updated_at < :untilAt)

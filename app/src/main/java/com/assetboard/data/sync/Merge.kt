@@ -27,6 +27,7 @@ object Merge {
     data class Result(val data: JsonObject, val adjustments: List<Adjustment>)
 
     private val STAMP_FIELDS = setOf("changedAt", "changeId", "stateAt", "stateId")
+    private val REMOVED_TABLES = setOf("weeklyReviews", "weeklyDrafts")
 
     /** Fields that move the state stamp instead of the content one (§1.2). */
     private val stateFields = linkedMapOf(
@@ -40,7 +41,6 @@ object Merge {
     private val ARCHIVE = linkedMapOf(
         "diaryEntries" to "diaryDrafts",
         "notes" to "noteDrafts",
-        "weeklyReviews" to "weeklyDrafts",
     )
 
     private class Natural(
@@ -57,7 +57,6 @@ object Merge {
      */
     private val NATURAL = linkedMapOf(
         "diaryEntries" to Natural(listOf("date"), live = true),
-        "weeklyReviews" to Natural(listOf("weekStart"), live = true),
         "noteTopics" to Natural(listOf("name"), live = true, special = "topic"),
         "bodyMeasurements" to Natural(listOf("date")),
         "snapshots" to Natural(listOf("at"), special = "snapshot"),
@@ -211,6 +210,7 @@ object Merge {
         val tombs = LinkedHashMap<String, Row>()
         for (source in sources) for (value in (source["tombstones"] as? JsonArray).orEmpty()) {
             val tomb = Row(value as JsonObject)
+            if (tomb.string("table") in REMOVED_TABLES) continue
             val key = tomb.string("rowKey") ?: continue
             val old = tombs[key]
             if (old == null || compareVersion(tombVersion(tomb), tombVersion(old)) > 0) tombs[key] = tomb
@@ -283,6 +283,7 @@ object Merge {
             for (source in listOf(a, b)) {
                 for (element in (source["tombstones"] as? JsonArray).orEmpty()) {
                     val tomb = Row(element as JsonObject)
+                    if (tomb.string("table") in REMOVED_TABLES) continue
                     val key = tomb.string("rowKey") ?: continue
                     val old = tombs[key]
                     if (old == null || compareVersion(tombVersion(tomb), tombVersion(old)) > 0) tombs[key] = tomb
@@ -316,7 +317,6 @@ object Merge {
             val pending = linkedMapOf(
                 "diaryDrafts" to mutableListOf<Row>(),
                 "noteDrafts" to mutableListOf<Row>(),
-                "weeklyDrafts" to mutableListOf<Row>(),
             )
             for (table in CanonicalJson.rowKeyFields.keys) {
                 val union = LinkedHashMap<String, Row>()
@@ -447,10 +447,6 @@ object Merge {
                     draft.putNullable("diaryId", loser.get("id"))
                 }
                 "notes" -> draft.putNullable("noteId", loser.get("id"))
-                "weeklyReviews" -> {
-                    draft.putNullable("weekStart", loser.get("weekStart"))
-                    draft.putNullable("reviewId", loser.get("id"))
-                }
             }
             val tomb = tombs[rowKey(ARCHIVE.getValue(table), draft.toJson())]
             if (tomb != null && compareVersion(tombVersion(tomb), contentVersion(draft)) >= 0) return
@@ -915,7 +911,6 @@ object Merge {
             val draftTargets = listOf(
                 Triple("diaryDrafts", "diaryId", "diaryEntries"),
                 Triple("noteDrafts", "noteId", "notes"),
-                Triple("weeklyDrafts", "reviewId", "weeklyReviews"),
             )
             for ((table, field, target) in draftTargets) {
                 val targets = out.getValue(target).mapNotNull { it.string("id") }.toHashSet()

@@ -19,6 +19,7 @@ import com.assetboard.data.WeatherResult
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.AiAgent
 import com.assetboard.domain.AiEdit
+import com.assetboard.domain.DiaryFormat
 import com.assetboard.domain.DocKind
 import com.assetboard.domain.Mood
 import com.assetboard.domain.NetWorthPoint
@@ -28,20 +29,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
-import com.assetboard.data.Weeks
-import com.assetboard.data.WeeklyReview
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -133,39 +127,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     val fromDay: StateFlow<List<Note>> = _date.flatMapLatest { container.notes.observeFromDay(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** The review of the week the page is on, for its row under the entry. */
-    val weekReview: StateFlow<WeeklyReview?> = _date.flatMapLatest { container.weeks.observe(Weeks.start(it)) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    /**
-     * The week whose review is due and still empty: last week on a Monday, this week from
-     * Sunday 18:00. Null the rest of the time, or once it has text.
-     */
-    val dueWeek: StateFlow<LocalDate?> = _date.flatMapLatest {
-        val now = java.time.LocalDateTime.now(AppClock.clock)
-        val due = when {
-            now.dayOfWeek == java.time.DayOfWeek.MONDAY -> Weeks.start(now.toLocalDate()).minusWeeks(1)
-            now.dayOfWeek == java.time.DayOfWeek.SUNDAY && now.hour >= 18 -> Weeks.start(now.toLocalDate())
-            else -> null
-        }
-        if (due == null) flowOf(null) else container.weeks.observe(due).map { r -> due.takeIf { r == null || r.body.isBlank() } }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val extracted = MutableSharedFlow<Extracted>(extraBufferCapacity = 2)
-
-    /**
-     * Days in a row with text, ending today (or yesterday while today is still empty). The day is
-     * re-read while the streak is on screen: fixed at construction, it froze when the tab stayed
-     * open across midnight, and counted the next day against a query that did not include it.
-     */
-    val streak: StateFlow<Int> = flow {
-        while (true) {
-            emit(AppClock.today())
-            delay(60_000)
-        }
-    }.distinctUntilChanged().flatMapLatest { today ->
-        diary.observeDatesWithText(today.minusDays(400), today)
-            .map { dates -> DiaryStreak.of(dates.toSet(), today) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     init {
         open(AppClock.today())
@@ -344,7 +306,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
                     else aiPreview.value = ""
                 }
                 val out = when (kind) {
-                    AiAction.GENERATE -> generate(s.date, before, ::preview)
+                    AiAction.GENERATE -> DiaryFormat.indentParagraphs(generate(s.date, before, ::preview))
                     AiAction.SUMMARIZE -> {
                         val targetText = before.substring(range)
                         val summary = AiEdit.unwrap(
@@ -459,7 +421,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     /** The agent's data window: every domain but the notes, read fresh when a tool runs. */
     private val dayTools = AiDayTools(
         container.diary, container.todos, container.habits, container.health, container.food,
-        container.repository, container.countdowns, container.weeks, container.goal,
+        container.repository, container.countdowns, container.goal,
     )
 
     // ------------------------------------------------------------ extract into notes

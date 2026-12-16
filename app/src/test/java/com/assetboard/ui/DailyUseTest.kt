@@ -26,7 +26,6 @@ import com.assetboard.PinnedClock
 import com.assetboard.TestContainers
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.TodoDraft
-import com.assetboard.data.Weeks
 import com.assetboard.domain.AppClock
 import com.assetboard.ui.diary.DiarySearchScreen
 import com.assetboard.ui.diary.DiaryScreen
@@ -35,7 +34,6 @@ import com.assetboard.ui.theme.AssetBoardTheme
 import com.assetboard.ui.todo.ReminderBanners
 import com.assetboard.ui.todo.TodoHomeScreen
 import com.assetboard.ui.todo.todoViewModel
-import com.assetboard.ui.week.WeekScreen
 import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -235,21 +233,5 @@ class DailyUseTest {
         compose.onNodeWithText("草稿全文").assertExists()
         compose.onNodeWithText("关闭").performClick()
         compose.onNodeWithText("追加到正文").assertExists()
-    }
-
-    @Test fun historicalReviewCanReturnDirectlyToCurrentWeek() {
-        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
-        val week = Weeks.start(AppClock.today())
-        compose.setContent {
-            CompositionLocalProvider(LocalContainer provides c) {
-                AssetBoardTheme(ThemeMode.LIGHT, true) { WeekScreen({}, {}, {}) }
-            }
-        }
-        waitFor("0 字")
-        compose.onNodeWithContentDescription("上一周").performClick()
-        waitFor(Weeks.title(week.minusWeeks(1)))
-        compose.onNodeWithText("回到本周").performClick()
-        waitFor(Weeks.title(week))
-        compose.onNodeWithText("回到本周").assertDoesNotExist()
     }
 }

@@ -25,7 +25,6 @@ import com.assetboard.AppContainer
 import com.assetboard.CloseTestContainers
 import com.assetboard.TestContainers
 import com.assetboard.data.DiarySession
-import com.assetboard.data.Weeks
 import com.assetboard.data.SourceRef
 import com.assetboard.data.ThemeMode
 import com.assetboard.ui.theme.AssetBoardTheme
@@ -334,40 +333,6 @@ class NoteScreenshotTest {
         compose.onNodeWithText("追加到笔记…").performClick()
         waitFor("追加到哪篇笔记？")
         capture("59-extract-pick")
-    }
-
-    @Test fun weekReview() {
-        val c = demo()
-        runBlocking(c.gate.bound()) {
-            c.habits.toggle(com.assetboard.domain.Habit.WORKOUT)
-            c.habits.toggle(com.assetboard.domain.Habit.WATER)
-        }
-        show(c)
-        compose.onNodeWithText("日记").performClick()
-        // The week's tile on the day card.
-        compose.waitUntil(8_000) { compose.onAllNodes(hasText("周复盘", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        capture("64-diary-week-row")
-        compose.onAllNodes(hasText("周复盘", substring = true))[0].performClick()
-        val thisWeek = Weeks.start(today)
-        waitFor(Weeks.range(thisWeek))
-        waitFor("1/7")
-        capture("65-week")
-        compose.onNodeWithContentDescription("上一周").performClick()
-        waitFor(Weeks.range(thisWeek.minusWeeks(1)))
-        waitFor("0/7")
-        compose.waitUntil(8_000) { compose.onAllNodes(hasText("没写")).fetchSemanticsNodes().size >= 7 }
-        capture("66-week-before")
-    }
-
-    @Test fun calendarWeeks() {
-        val c = demo()
-        runBlocking(c.gate.bound()) { c.weeks.saveBody(com.assetboard.data.Weeks.start(today), null, null, "这周做成了：笔记功能上线。") }
-        show(c)
-        compose.onNodeWithText("日记").performClick()
-        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("日历")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("日历").performClick()
-        waitFor("日记日历")
-        capture("67-calendar-weeks")
     }
 
     @Test fun extractSelection() {

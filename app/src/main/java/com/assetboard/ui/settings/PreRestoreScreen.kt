@@ -86,7 +86,6 @@ fun RestoreConfirm(vm: RestoreViewModel) {
         if (p.formatVersion < 3) add("每日打卡记录会清空。")
         if (p.formatVersion < 4 && p.currentHealthRecords > 0) add("本机的 ${p.currentHealthRecords} 条健康记录会清空。")
         if (p.formatVersion < 5 && p.currentNotes > 0) add("本机的 ${p.currentNotes} 篇笔记会清空。")
-        if (p.formatVersion < 6 && p.currentWeeks > 0) add("本机的 ${p.currentWeeks} 篇周复盘会清空。")
         if (p.formatVersion < 7) add("目标资产会清空。")
         if (p.habits == 0 && p.currentHabits > 0) add("打卡将恢复为内置五项，本机的 ${p.currentHabits} 项自定义打卡会清空。")
         if (p.formatVersion < 9 && p.currentFoodEntries > 0) add("本机的 ${p.currentFoodEntries} 条饮食记录会清空。")
@@ -108,7 +107,7 @@ fun RestoreConfirm(vm: RestoreViewModel) {
                 ) {
                     Text("备份于 " + Dates.dateTime(p.exportedAt), style = MaterialTheme.typography.titleSmall)
                     Text("${p.accounts} 个账户 · ${p.bills} 条收支 · ${p.todos} 条待办", style = MaterialTheme.typography.bodySmall)
-                    Text("${p.diaries} 篇日记 · ${p.notes} 篇笔记 · ${p.weeks} 篇周复盘", style = MaterialTheme.typography.bodySmall)
+                    Text("${p.diaries} 篇日记 · ${p.notes} 篇笔记", style = MaterialTheme.typography.bodySmall)
                     Text("${p.healthRecords} 条健康记录 · ${p.foodEntries} 条饮食记录 · ${p.countdowns} 个倒数日", style = MaterialTheme.typography.bodySmall)
                 }
                 if (warnings.isNotEmpty()) {

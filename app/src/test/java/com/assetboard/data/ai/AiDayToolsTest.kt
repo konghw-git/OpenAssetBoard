@@ -28,7 +28,7 @@ class AiDayToolsTest {
     }
 
     private fun tools(c: AppContainer) = AiDayTools(
-        c.diary, c.todos, c.habits, c.health, c.food, c.repository, c.countdowns, c.weeks, c.goal,
+        c.diary, c.todos, c.habits, c.health, c.food, c.repository, c.countdowns, c.goal,
     )
 
     @Test

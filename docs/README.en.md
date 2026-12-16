@@ -71,7 +71,7 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **Reminders that fire**: normal notifications, a strong reminder (full screen, ring, vibrate — still on time in deep doze), per-occurrence reminders for repeating todos, catch-up after reboot, and recovery after the permission is revoked. Choose an on-time reminder or 5, 15 or 30 minutes, 1 or 2 hours, or a day early in the todo details.
 - **Quick capture**: tap `+` on the widget, type, save — target under 5 seconds.
 - **Swipe actions**: swipe left to delete (the card breaks into dust; a small capsule at the bottom offers undo), right for complete, reschedule and the important flag; checklist items swipe away on their own. A swipe on a row works the row; the tabs turn from anywhere off the rows, or by sliding along the bottom bar. Pull the list down for a new todo, the assets page for a new bill.
-- **Trash and logbook**: deleted todos, lists, diary entries, weekly reviews and notes stay for 30 days; completed occurrences of repeating todos stay in the logbook.
+- **Trash and logbook**: deleted todos, lists, diary entries and notes stay for 30 days; completed occurrences of repeating todos stay in the logbook.
 
 <img src="images/11-todo-home.webp" width="24%" alt="Todo"> <img src="images/12-todo-composer.webp" width="24%" alt="Quick capture"> <img src="images/25-todo-unfold.webp" width="24%" alt="Todo on a foldable"> <img src="images/15-todo-detail.webp" width="24%" alt="Todo detail">
 
@@ -80,25 +80,24 @@ This app is built for it. One stocktake walks every account, you change the thre
 - **One plain-text entry per day**, automatically annotated with the lunar date, solar term, public holidays and make-up workdays, the day's weather, and the todos and stocktake you completed. You write straight on the page, with no box around the text.
 - **Nothing gets lost**: a save lands one second after you stop typing, and at least every 4.5 seconds while you type without pausing. A failed save says so and keeps your text in the editor.
 - **Calendar and search**: browse by month, search every entry, and revisit the same day in past years.
-- **Weekly review**: one per week, on the diary's timeline. The page opens with the week in numbers (diary days, daily habits, todos done, change in weight and net worth), then the week's seven entries and the notes taken from them, and the review itself at the bottom, saved as you type. Weight compares the two weeks' average weigh-ins; net worth uses account balances, including inline edits and flows, excluding the opening balance of newly tracked accounts. Each diary day links to its week, Monday and Sunday evening bring a nudge, and the calendar marks every week.
 
 <img src="images/18-diary.webp" width="24%" alt="Diary"> <img src="images/19-diary-calendar.webp" width="24%" alt="Calendar"> <img src="images/20-diary-dark.webp" width="24%" alt="Diary, dark"> <img src="images/23-reminder-guide.webp" width="24%" alt="Reminder setup check">
 
 ### Notes
 
 - **The diary goes by day, notes go by topic**: one idea per note, revised and grown over time. The first line is the title; `#tags` are highlighted.
-- **Extract from the diary**: tap the light bulb on a diary day and tick paragraphs, or select some text and pick 提炼到笔记 from the selection menu; save it as a new note (titled after the day unless you type one) or append it to one. The original is untouched; the note remembers where it came from and takes you back there. Weekly reviews extract the same way.
+- **Extract from the diary**: tap the light bulb on a diary day and tick paragraphs, or select some text and pick 提炼到笔记 from the selection menu; save it as a new note (titled after the day unless you type one) or append it to one. The original is untouched; the note remembers where it came from and takes you back there.
 - **Today's review**: each day one note left alone the longest comes back to the top of the list.
 - **One level of topics**: a single 主题 pill opens the topics as the same 3D deck — swipe, then tap to filter; a new topic is named in the deck and its management lives one tap away. Search covers every note.
 - **Order and swipes**: long-press a note to drag it (or sort by last updated or created); swipe left to delete, right to pin or move to a topic. Each note is a clear glass card, its topic and time at the end of the title line over two lines of text, as on the home screen widget; the glass is clear or deep (a setting). Pull the list down to start a new note.
 - **Never loses text either**: the diary's autosave and conflict-to-draft rules; unsaved notes are committed before a restore.
 
-<img src="images/32-notes.webp" width="24%" alt="Notes"> <img src="images/33-note.webp" width="24%" alt="A note"> <img src="images/34-extract.webp" width="24%" alt="Extract from the diary"> <img src="images/35-week.webp" width="24%" alt="Weekly review">
+<img src="images/32-notes.webp" width="32%" alt="Notes"> <img src="images/33-note.webp" width="32%" alt="A note"> <img src="images/34-extract.webp" width="32%" alt="Extract from the diary">
 
 ### AI assistant (Android)
 
 - The **AI** tab in the middle of the bottom bar reuses the existing API key, endpoint URL, and model settings. It supports multi-turn chat, native parallel function calling, reasoning/thinking model streams (`reasoning_content` in a collapsible progress pill), streaming replies, stopping generation, retrying failed replies, and device-local chat history.
-- Registers up to 14 local tools according to your allowed data scopes (assets, bills, todos, diary, habits/health/weekly reviews, and notes); source cards open the original local records directly. Expanding scopes applies to the current conversation, while narrowing starts a new conversation to protect privacy.
+- Registers local tools according to your allowed data scopes (assets, bills, todos, diary, habits/health, and notes); source cards open the original local records directly. Expanding scopes applies to the current conversation, while narrowing starts a new conversation to protect privacy.
 - Every write requires **explicit confirmation**: diary drafts and edits show a line-level diff and editable full-text preview before saving (checking entry revisions and keeping previous text as a diary draft); bills, new/completed todos, and new/appended notes produce action proposal cards that only write through `WriteGate` after you tap confirm. Does not provide live market quotes.
 - Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and supports search, renaming, and deletion.
 
@@ -122,8 +121,8 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 ### Shared
 
 - **Local first**: everything lives in SQLite on the phone by default. The backup is one JSON file written to a folder you pick and overwritten each time.
-- **Optional account and sync**: an administrator creates the account on your own server. Before signing in, the app checks that the server is reachable and shows the round trip, so a blocked network gets a "change networks" message instead of a long wait. Once you sign in, the whole backup is synced over HTTPS to that server; the account page can change the password with the old one, which signs other devices out and keeps this one signed in. One phone can switch between accounts, each with its own local database; without signing in, everything stays local. When both sides changed, records are merged automatically: the newer edit wins, and the losing text of a diary entry, note or weekly review is kept as a draft. There is no "keep this copy or the cloud" question. See [`server/README.md`](../server/README.md).
-- **Versioned backup and restore**: format v17, reads v1–v16. Older clients must upgrade before syncing v17 data. Restore is still a deliberate whole-database replace: its rows take a fresh stamp, rows the file no longer has become tombstones, and the intent propagates through sync. It copies the current data aside first and runs behind a write gate so an in-flight old operation can't land in the restored data.
+- **Optional account and sync**: an administrator creates the account on your own server. Before signing in, the app checks that the server is reachable and shows the round trip, so a blocked network gets a "change networks" message instead of a long wait. Once you sign in, the whole backup is synced over HTTPS to that server; the account page can change the password with the old one, which signs other devices out and keeps this one signed in. One phone can switch between accounts, each with its own local database; without signing in, everything stays local. When both sides changed, records are merged automatically: the newer edit wins, and the losing text of a diary entry or note is kept as a draft. There is no "keep this copy or the cloud" question. See [`server/README.md`](../server/README.md).
+- **Versioned backup and restore**: format v18, reads v1–v17. Older clients must upgrade before syncing v18 data. Restore is still a deliberate whole-database replace: its rows take a fresh stamp, rows the file no longer has become tombstones, and the intent propagates through sync. It copies the current data aside first and runs behind a write gate so an in-flight old operation can't land in the restored data.
 - **Networking is optional and one switch away**: turn it off and the app makes no request at all — holidays come from built-in data and no weather is shown.
 - **Glass throughout**: every page sits on a few fields of colour that bloom in as it opens; cards, chips and buttons are translucent panes with a lit rim, and the tab bar is frosted glass floating over the pages. The net worth card is warm glass, amber, coral and persimmon drifting slowly under it and a spark of light running round its edge. The glass is clear or deep (a setting).
 - **Motion**: cards arrive one after another and tilt toward a holding finger, a ticked box spreads a ring of the theme colour, the net worth rolls up from zero as the overview opens, pages rise in from the right, and the tab bar's highlight glides with the pager.
@@ -212,7 +211,7 @@ scripts/dev-test.sh --accept   # after an intended UI change: what this run drew
 |---|---|
 | Language / UI | Kotlin 2.4, Jetpack Compose, Material 3 |
 | Architecture | MVVM with `StateFlow`, a hand-written `AppContainer` (no DI framework) |
-| Storage | Room, with exported schemas committed and explicit migrations through version 15 |
+| Storage | Room, with exported schemas committed and explicit migrations through version 16 |
 | Web / sync | Vanilla JavaScript + Node.js; optional Go sync server |
 | Background | WorkManager, AlarmManager, a foreground service |
 | Home screen | Jetpack Glance widgets |
@@ -240,7 +239,7 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 | `domain/health/` | BMI, body-fat grades, body type, health trend and moving average |
 | `domain/todo/` | View membership and ordering, recurrence, reminder state, invariants |
 | `data/WriteGate.kt` | The read-write gate and the data epoch |
-| `data/backup/BackupManager.kt` | JSON export (v17, reads v1–v16), validation, restore coordinator |
+| `data/backup/BackupManager.kt` | JSON export (v18, reads v1–v17), validation, restore coordinator |
 | `domain/calendar/` | Lunar calendar, solar terms, festivals, the official workday table |
 
 ## Roadmap
@@ -251,8 +250,8 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 - [x] Health as an asset (weight, body fat, BMI), cash at hand
 - [x] Food energy log (label conversion, intake compared with estimated basal metabolic rate)
 - [x] Notes: one level of topics, extracted from the diary, traced back to their day, searchable
-- [x] Today's note review, extracting a selection, weekly review
-- [ ] One search across diary, weekly reviews and notes; `[[links]]`
+- [x] Today's note review, extracting a selection
+- [ ] One search across diary and notes; `[[links]]`
 - [ ] Rates of return (XIRR, money-weighted annualised)
 - [ ] Target allocation comparison
 - [ ] Credit-card statement and due-date reminders
@@ -266,7 +265,7 @@ Rules written down can be argued with. These are the answers to "why is it calcu
 - [Calculation rules](calculations.md) — balances, net invested, cumulative P&L, net worth trend, and why a fee is counted once
 - [The write gate and the data epoch](write-gate.md) — why an operation from before a restore cannot land in restored data
 - [How reminders stay on time](reminders.md) — exact alarms, strong reminders, recovery after a permission is revoked, tokens
-- [Backup and restore](backup-format.md) — the file format (v17 / schema v15), atomic replacement, whole-database restore
+- [Backup and restore](backup-format.md) — the file format (v18 / schema v16), atomic replacement, whole-database restore
 - [Sync merge semantics](sync-merge-semantics.md) — record-level LWW merge, tombstones, invariant repair, and canonical hashing
 - [Health](health.md) — one record a day, missed days, anchored periods, where the grade tables come from
 

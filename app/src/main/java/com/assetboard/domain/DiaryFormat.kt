@@ -32,6 +32,67 @@ object DiaryFormat {
         }.joinToString("\n")
     }
 
+    /**
+     * Normalizes paragraph indentation for AI-authored diaries without rewriting punctuation, URLs,
+     * inline code, or Markdown structure. Every ordinary prose paragraph — including the very first
+     * paragraph — starts with [INDENT] (`　　`), while Markdown headings, lists, blockquotes,
+     * horizontal rules, tables, leading timestamps, and fenced code blocks stay flush/verbatim.
+     */
+    fun indentParagraphs(text: String): String {
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var first = 0
+        while (first < lines.size && lines[first].isBlank()) first++
+        var last = lines.lastIndex
+        while (last >= first && lines[last].isBlank()) last--
+        if (first > last) return ""
+
+        val out = ArrayList<String>(last - first + 1)
+        var fenceChar: Char? = null
+        var fenceLen = 0
+        for (idx in first..last) {
+            val raw = lines[idx]
+            val fence = FENCE.matchEntire(raw)
+            if (fenceChar != null) {
+                out += raw
+                if (fence != null && fence.groupValues[1][0] == fenceChar && fence.groupValues[1].length >= fenceLen && fence.groupValues[2].isBlank()) {
+                    fenceChar = null
+                    fenceLen = 0
+                }
+                continue
+            }
+            if (fence != null) {
+                fenceChar = fence.groupValues[1][0]
+                fenceLen = fence.groupValues[1].length
+                out += raw
+                continue
+            }
+            val leadTrimmed = raw.trimStart { it.isWhitespace() || it == '\u00A0' }
+            if (leadTrimmed.isEmpty()) {
+                out += ""
+            } else if (isBlockOrListLine(leadTrimmed)) {
+                out += raw
+            } else {
+                out += INDENT + leadTrimmed
+            }
+        }
+        return out.joinToString("\n")
+    }
+
+    /**
+     * Repairs the common LLM omission where paragraph 2+ are indented with full-width spaces (`　`)
+     * while paragraph 1 starts flush. Leaves deliberately unindented text untouched unless [forceMultiParagraph]
+     * is true and the text contains multiple paragraphs.
+     */
+    fun normalizeMissingFirstParagraphIndent(text: String, forceMultiParagraph: Boolean = false): String {
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val hasFullWidthIndent = normalized.lineSequence().any { it.startsWith('　') }
+        val isMultiParagraph = forceMultiParagraph && normalized.contains("\n\n")
+        return if (hasFullWidthIndent || isMultiParagraph) indentParagraphs(normalized) else text
+    }
+
+    private fun isBlockOrListLine(leadTrimmed: String): Boolean =
+        LIST.containsMatchIn(leadTrimmed) || MARKDOWN.containsMatchIn(leadTrimmed) || TABLE.containsMatchIn(leadTrimmed)
+
     /** One line as [tidy] leaves it, before the indent. */
     internal fun clean(line: String): String {
         var s = line.trim { it.isWhitespace() || it == ' ' }
@@ -91,5 +152,11 @@ object DiaryFormat {
     private val LIST = Regex("^(?:[-*·•] |\\d{1,3}[.、)）](?!\\d)|[（(]\\d{1,3}[)）]|[①-⑳]|[一二三四五六七八九十]{1,3}、|\\d{1,2}:\\d{2})")
 
     /** Markdown block markers: indented, the renderer would stop reading them as blocks. */
-    private val MARKDOWN = Regex("^(?:#{1,6} |> |-{3,}$|\\*{3,}$|_{3,}$)")
+    private val MARKDOWN = Regex("^(?:#{1,6} |> ?|-{3,}$|\\*{3,}$|_{3,}$)")
+
+    /** Markdown table rows stay flush. */
+    private val TABLE = Regex("^\\|.*\\|?$")
+
+    /** Fenced code block delimiter (backticks or tildes, up to 3 leading spaces). */
+    private val FENCE = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 }

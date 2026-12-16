@@ -1,6 +1,6 @@
 # 同步合并语义与不变量
 
-适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 17` / `schemaVersion = 15`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
+适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 18` / `schemaVersion = 16`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
 
 ---
 
@@ -11,7 +11,7 @@
 | 三元组比较器 | `(changedAt, kind, changeId)`，kind 等级 `repair(R:) > tombstone(T:) > row`；全同再比 canonical 内容哈希 |
 | `changeId` 前缀 | 普通变更：随机唯一串（不得以 `R:`/`T:` 开头）；修复派生：`R:`；墓碑：`T:`；旧版回填：`legacy:`（按普通行比较） |
 | 修复派生戳 | 合并修复改动的行必须重打戳：`changedAt = max(触发修复的各行戳, 原戳)`，`changeId = "R:" + hash(规则名, 输入)`，确保对陈旧副本收敛 |
-| 败者归档 | 文本三表（`diaryEntries`、`notes`、`weeklyReviews`）进对应草稿表；其余表依赖服务端历史版本与本地合并前副本 |
+| 败者归档 | 文本两表（`diaryEntries`、`notes`）进对应草稿表；其余表依赖服务端历史版本与本地合并前副本 |
 | 离线 `replace` | 恢复/导入/重置按 `replace` 语义执行：文件行统一重新打戳，旧有而文件缺失的行写墓碑，随后经正常合并传播 |
 | 父删子活 | 依赖父行的 `RESTRICT/CASCADE` 子行若内容戳晚于父墓碑，父行以 `R:` 戳复活；否则子行随父删并写墓碑（§3.2-R10） |
 | 锚点吸收同刻流水 | `flow.at == valuation.at` 合并后保留双行，余额口径按估值锚定（流水不重复叠加），在 `adjustments` 如实计数（§3.2-R7） |
@@ -37,13 +37,13 @@
 | `todos` | `remindedPeriod`, `snoozeAt` | 提醒投递/推迟不抢任务版本 |
 | `countdowns` | `pinned` | 置顶不抢内容 |
 
-- 其余 20 张同步表无状态戳，整行共用内容戳。软删标记（`deletedAt`/`deleteBatch`/`removedOn`）属于内容字段；`bodyRev`/`revision`/`stateSeq` 为并发计数器，不参与 LWW 比较。
+- 其余 18 张同步表无状态戳，整行共用内容戳。软删标记（`deletedAt`/`deleteBatch`/`removedOn`）属于内容字段；`bodyRev`/`revision`/`stateSeq` 为并发计数器，不参与 LWW 比较。
 - 顶层 `netWorthGoal` 伴随 `netWorthGoalAt` + `netWorthGoalChangeId`；清空目标（值置 `null`）同样保留并推进戳。
 - 批量整写操作（`habits` 更新、分组/清单/分区/主题重排等）写回前先逐行 diff，无变化不推戳。
 
 ### 1.3 全表矩阵
 
-Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。设备本地表不进快照、不写墓碑、不参与合并。
+Room 共 26 表 = 22 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。设备本地表不进快照、不写墓碑、不参与合并。
 
 | # | 备份字段 | rowKey 尾段 | 外键动作 | 自然键 | 旧版回填 `changedAt` 源（取 max） |
 |---|---|---|---|---|---|
@@ -68,9 +68,7 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 | 19 | `notes` | `id` | `topicId` SET_NULL | 无 | `max(created, updated, deleted)`；`stateAt = reviewedAt ?? 0` |
 | 20 | `noteSources` | `noteId\|kind\|ref` | `noteId` CASCADE | 同主键 | `createdAt` |
 | 21 | `noteDrafts` | `id` | `noteId` SET_NULL | 无 | `createdAt` |
-| 22 | `weeklyReviews` | `id` | — | `weekStart`（仅未删） | `max(created, updated, deleted)` |
-| 23 | `weeklyDrafts` | `id` | `reviewId` SET_NULL | 无 | `createdAt` |
-| 24 | `countdowns` | `id` | — | 无 | `max(createdAt, updatedAt)` |
+| 22 | `countdowns` | `id` | — | 无 | `max(createdAt, updatedAt)` |
 
 默认账户分组使用固定 ID（首次初始化版本 `(0, seed)`），用户编辑与删除优先；旧版随机 ID 生成的整批默认模板若与标准模板重复且无账户（含停用账户）引用，合并时写派生墓碑去重。
 
@@ -78,18 +76,18 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 
 ## 2. 败者归档
 
-### 2.1 文本三表 → 草稿
+### 2.1 文本两表 → 草稿
 
-`diaryEntries`、`notes`、`weeklyReviews` 在 LWW 或自然键去重中落败且内容与胜者有任意差异时：
+`diaryEntries`、`notes` 在 LWW 或自然键去重中落败且内容与胜者有任意差异时：
 
-1. 整行归档到对应草稿表（`diaryDrafts`、`noteDrafts`、`weeklyDrafts`），字段与实体严格一致；
+1. 整行归档到对应草稿表（`diaryDrafts`、`noteDrafts`），字段与实体严格一致；
 2. 草稿 ID 确定性派生为 `syncLose:<rowKey>:<败者 changeId>`（超 120 字符时取其 SHA-256 前 32 位十六进制）；
 3. `reason = "同步合并保留败者版本"`、`createdAt = 败者 changedAt`，草稿行自身带 `(败者 changedAt, "R:" + hash("archive", rowKey, 败者 changeId))` 内容戳；
 4. 生成前先与对应草稿墓碑比较，用户已丢弃的草稿不会重生；完全相同的败者直接丢弃。
 
 ### 2.2 其余表 → 历史与副本
 
-其余 21 张表的败者不建冲突表，由服务端历史版本（`GET /v1/sync/revisions`）与 Android 合并前本地副本（`asset-board-presync.json`）兜底，并在界面以调整计数告知。
+其余 20 张表的败者不建冲突表，由服务端历史版本（`GET /v1/sync/revisions`）与 Android 合并前本地副本（`asset-board-presync.json`）兜底，并在界面以调整计数告知。
 
 ---
 
@@ -100,7 +98,6 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 | 表 | 自然键 | 仅限未删 | 去重败者处理 |
 |---|---|---|---|
 | `diaryEntries` | `date` | 是 | 草稿（§2.1） |
-| `weeklyReviews` | `weekStart` | 是 | 草稿（§2.1） |
 | `noteTopics` | `name`（trim + lowercase） | 是 | 笔记重指 + 败者墓碑（R1） |
 | `bodyMeasurements` | `date` | 否 | 墓碑 + 历史/副本 |
 | `habitChecks` | `(date, habit)` | 否 | 墓碑 + 历史/副本 |
@@ -154,7 +151,7 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 
 ### 4.2 逐表删除路径矩阵
 
-软删表（`todoLists`、`todoSections`、`todos`、`diaryEntries`、`notes`、`weeklyReviews`）打 `deletedAt` 属内容变更、不写墓碑；真正物理删除（含立即 purge 与 30 天到期 `purgeExpired`）在同一事务写墓碑：
+软删表（`todoLists`、`todoSections`、`todos`、`diaryEntries`、`notes`）打 `deletedAt` 属内容变更、不写墓碑；真正物理删除（含立即 purge 与 30 天到期 `purgeExpired`）在同一事务写墓碑：
 
 | 表 | 物理删除路径 | 级联 / 伴随处理 |
 |---|---|---|
@@ -163,8 +160,8 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 | `snapshots` | `deleteSnapshot` | `snapshot` + 级联 `snapshotItems` 与归属 `valuations` 逐行写墓碑（不含沿用独立估值） |
 | `valuations` / `snapshotItems` / `flows` | `deleteValuation` / 级联 / `deleteFlow` | 逐行墓碑 |
 | `todoLists` / `todoSections` / `todos` | purge 物理删；`uncomplete` 物理删完成记录；`gather`/`dissolve`/`extract` 立即 purge | 级联 `todoSections` / `checklistItems` 逐行墓碑；`SET_NULL` 留存行不写墓碑 |
-| `checklistItems` / 三草稿表 / `noteSources` | 手动删除 / 级联 / 丢弃或转正 | 逐行墓碑 |
-| `diaryEntries` / `notes` / `weeklyReviews` | purge 物理删 | 保留原 `deletedAt` 写墓碑；草稿 `SET_NULL` 留存 |
+| `checklistItems` / 两草稿表 / `noteSources` | 手动删除 / 级联 / 丢弃或转正 | 逐行墓碑 |
+| `diaryEntries` / `notes` | purge 物理删 | 保留原 `deletedAt` 写墓碑；草稿 `SET_NULL` 留存 |
 | `habitChecks` | 取消打卡 / `deleteChecksOf` | 物理删写墓碑（否则取消打卡无法同步） |
 | `habits` | 无打卡记录直接硬删；有打卡则设 `removedOn`（软标记走内容戳） | 硬删时连同被删 checks 写墓碑 |
 | `healthProfile` | 覆盖保存不写墓碑；显式删除档案写 `healthProfile#self` 墓碑（format 17） | 单行自然键 `self` |
@@ -185,7 +182,7 @@ Room 共 28 表 = 24 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 ```text
 merge(a, b) -> (merged, adjustments[])
   1. 逐表按 rowKey 并集：内容字段取内容戳胜者，4 张状态表状态字段取状态戳胜者；墓碑参与比较（同版本墓碑胜）
-  2. 自然键去重（§3.1）→ 确定性墓碑 + 文本三表败者归档（§2.1）
+  2. 自然键去重（§3.1）→ 确定性墓碑 + 文本两表败者归档（§2.1）
   3. 跨行不变量修复迭代至 fixpoint（§3.2），修复行重打 R: 戳
   4. validate L1/L2（L3 降级提示）
 ```
@@ -206,7 +203,7 @@ merge(a, b) -> (merged, adjustments[])
 
 ### 5.4 undo / revive / restore 重新打戳
 
-所有写回旧行对象的撤销与回收站恢复路径（待办、账户、倒数日、饮食、笔记、日记、周复盘）一律视为新变更并重新打戳（`changedAt = now`、新随机 `changeId`、清理软删字段），确保撤销意图能压过远端旧删除。
+所有写回旧行对象的撤销与回收站恢复路径（待办、账户、倒数日、饮食、笔记、日记）一律视为新变更并重新打戳（`changedAt = now`、新随机 `changeId`、清理软删字段），确保撤销意图能压过远端旧删除。
 
 ### 5.5 resetLedgerHistory
 
@@ -218,9 +215,9 @@ merge(a, b) -> (merged, adjustments[])
 
 ### 6.1 Room 迁移 14→15 与旧格式回填
 
-- `MIGRATION_14_15` 为 24 张同步表增加 `changed_at`/`change_id`（4 张状态表加 `state_at`/`state_id`），新增 `tombstones` 表与 `net_worth_goal_at`/`net_worth_goal_change_id` 元数据键；
+- `MIGRATION_14_15` 为当时的 24 张同步表增加 `changed_at`/`change_id`（4 张状态表加 `state_at`/`state_id`），新增 `tombstones` 表与 `net_worth_goal_at`/`net_worth_goal_change_id` 元数据键；`MIGRATION_15_16` 删除已下线的 `weekly_drafts` / `weekly_reviews` 表，并清理 `note_sources` 中 `kind = 'WEEK'` 及对应墓碑；
 - `changed_at` 按 §1.3 末列取各时间字段最大值回填，`change_id`/`state_id` 对除戳列外的全部字段做确定性哈希，加 `legacy:` 前缀；
-- 解析 format 1–15 旧备份执行同款 `legacy:` 回填，升级端首次同步自然收敛。
+- 解析 format 1–15 旧备份执行同款 `legacy:` 回填，解析 format 1–17 旧备份自动剥离已下线的周复盘字段、来源与墓碑，合并引擎同步忽略遗留周复盘表与墓碑，升级端首次同步自然收敛。
 
 ### 6.2 isEmpty 与 goal 元数据
 

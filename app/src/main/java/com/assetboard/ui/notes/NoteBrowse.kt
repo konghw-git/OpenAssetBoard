@@ -130,10 +130,6 @@ fun extractTitle(date: java.time.LocalDate): String = "${dayLabel(date)} 日记�
 data class ExtractOrigin(val label: String, val defaultTitle: String, val blockHeader: String, val source: com.assetboard.data.SourceRef) {
     companion object {
         fun day(date: java.time.LocalDate) = ExtractOrigin("${dayLabel(date)}的日记", extractTitle(date), date.toString(), com.assetboard.data.SourceRef.day(date))
-        fun week(start: java.time.LocalDate) = ExtractOrigin(
-            "${com.assetboard.data.Weeks.shortTitle(start)}复盘", "${com.assetboard.data.Weeks.shortTitle(start)}复盘摘录",
-            com.assetboard.data.Weeks.title(start), com.assetboard.data.SourceRef.week(start),
-        )
     }
 }
 

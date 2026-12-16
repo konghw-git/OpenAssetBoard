@@ -205,18 +205,4 @@ class AiEditTest {
             com.assetboard.data.ai.AiService.normalizeBaseUrl("https://api.openai.com/v1/chat/completions"),
         )
     }
-
-    @Test fun weekUserPromptIncludesStatsCompletedTodosAndDraft() {
-        val p = AiEdit.weekUser(
-            weekLabel = "2026年第43周",
-            statsLines = listOf("写日记 5/7 天"),
-            diarySummaries = listOf("【2026-10-20】今天跑了五公里"),
-            completedTitles = listOf("提交周报"),
-            existing = "初稿内容",
-        )
-        assertTrue(p.contains("2026年第43周"))
-        assertTrue(p.contains("写日记 5/7 天"))
-        assertTrue(p.contains("提交周报"))
-        assertTrue(p.contains("初稿内容"))
-    }
 }

@@ -1,10 +1,17 @@
 package com.assetboard.data
 
 import android.app.Application
+import com.assetboard.data.backup.BackupFile
 import com.assetboard.data.backup.BackupManager
 import android.net.Uri
 import com.assetboard.domain.Habit
 import kotlinx.coroutines.plus
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,12 +50,115 @@ class BackupFixtureTest {
         return Uri.fromFile(File(f.context.cacheDir, name).apply { writeText(text) })
     }
 
+    private val legacyJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val strictJson = Json { encodeDefaults = true; ignoreUnknownKeys = false }
+
+    @Test fun formatEighteenFixtureRestores() = f.run {
+        val uri = fixture("format-18.json")
+        assertEquals(18, f.backup.inspect(uri).formatVersion)
+        f.backup.restore(uri)
+        assertTrue(f.db.dao().accounts().isNotEmpty())
+        assertTrue(f.db.healthDao().profile() != null)
+    }
+
     @Test fun formatSeventeenFixtureRestores() = f.run {
         val uri = fixture("format-17.json")
         assertEquals(17, f.backup.inspect(uri).formatVersion)
         f.backup.restore(uri)
         assertTrue(f.db.dao().accounts().isNotEmpty())
         assertTrue(f.db.healthDao().profile() != null)
+    }
+
+    @Test fun legacyBackupWithWeeklyReviewsNoteSourcesAndTombstonesRestoresCleanly() = f.run {
+        val raw = javaClass.getResourceAsStream("/backups/format-17.json")!!.use { it.readBytes().decodeToString() }
+        val base = Json.parseToJsonElement(raw) as JsonObject
+        val noteId = ((base["notes"] as JsonArray).first() as JsonObject)["id"]!!
+        val existingSources = (base["noteSources"] as JsonArray).toList()
+        val weekSource = buildJsonObject {
+            put("noteId", noteId)
+            put("kind", "WEEK")
+            put("ref", "2026-10-19")
+            put("createdAt", 1792468800000L)
+            put("changedAt", 1792468800031L)
+            put("changeId", "week-src-1")
+        }
+        val weeklyDraft = buildJsonObject {
+            put("id", "wd-legacy-1")
+            put("weekStart", "2026-10-19")
+            put("reviewId", "768a47be-9710-4152-a4ef-21e76677ef29")
+            put("text", "旧周复盘草稿")
+            put("reason", "冲突")
+            put("createdAt", 1792468800000L)
+            put("changedAt", 1792468800032L)
+            put("changeId", "wd-1")
+        }
+        val tombstones = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("table", "weeklyReviews")
+                    put("rowKey", "weeklyReviews#legacy-w1")
+                    put("deletedAt", 1792468800033L)
+                    put("changeId", "T:legacy-w1")
+                },
+                buildJsonObject {
+                    put("table", "weeklyDrafts")
+                    put("rowKey", "weeklyDrafts#legacy-wd1")
+                    put("deletedAt", 1792468800034L)
+                    put("changeId", "T:legacy-wd1")
+                },
+                buildJsonObject {
+                    put("table", "flows")
+                    put("rowKey", "flows#kept-tomb")
+                    put("deletedAt", 1792468800035L)
+                    put("changeId", "T:kept-tomb")
+                },
+            ),
+        )
+        val mutated = JsonObject(
+            LinkedHashMap(base).apply {
+                put("weeklyDrafts", JsonArray(listOf(weeklyDraft)))
+                put("noteSources", JsonArray(existingSources + weekSource))
+                put("tombstones", tombstones)
+            },
+        )
+        val uri = Uri.fromFile(File(f.context.cacheDir, "legacy-weekly-17.json").apply { writeText(mutated.toString()) })
+        assertEquals(17, f.backup.inspect(uri).formatVersion)
+        f.backup.restore(uri)
+
+        assertEquals(listOf("读书笔记\n第一章讲了复利"), f.db.noteDao().all().map { it.body })
+        val sources = f.db.noteDao().allSources()
+        assertEquals(1, sources.size)
+        assertEquals(SourceRef.DAY, sources.single().kind)
+        assertEquals("2026-10-20", sources.single().ref)
+        val remainingTombstones = f.db.dao().tombstones()
+        assertTrue(remainingTombstones.none { it.table == "weeklyReviews" || it.table == "weeklyDrafts" })
+        assertEquals(listOf("flows#kept-tomb"), remainingTombstones.map { it.rowKey })
+    }
+
+    @Test fun legacyFormatSeventeenSnapshotMergesCleanlyWithFormatEighteenViaBackupManager() = f.run {
+        val localNoteId = f.notes.create("本地 v18 笔记", SourceRef.day(date("2026-10-21")))
+        val legacy17 = javaClass.getResourceAsStream("/backups/format-17.json")!!.use { it.readBytes().decodeToString() }
+        val merged = f.backup.mergeFromJson(legacy17)
+        val exported = strictJson.decodeFromString<BackupFile>(merged.snapshot.json)
+        assertEquals(18, exported.formatVersion)
+        assertEquals(16, exported.schemaVersion)
+        assertTrue(exported.notes.any { it.id == localNoteId && it.body == "本地 v18 笔记" })
+        assertTrue(exported.notes.any { it.body == "读书笔记\n第一章讲了复利" })
+        assertTrue(exported.noteSources.none { it.kind == "WEEK" })
+        assertTrue(exported.tombstones.none { it.table == "weeklyReviews" || it.table == "weeklyDrafts" })
+    }
+
+    @Test fun formatEighteenRejectsUnknownWeeklyReviewFields() = f.run {
+        val currentObj = Json.parseToJsonElement(f.backup.exportJson()) as JsonObject
+        val polluted = JsonObject(
+            LinkedHashMap(currentObj).apply {
+                put("formatVersion", JsonPrimitive(18))
+                put("weeklyReviews", JsonArray(emptyList()))
+            },
+        )
+        val uri = Uri.fromFile(File(f.context.cacheDir, "invalid-format-18-weekly.json").apply { writeText(polluted.toString()) })
+        expectRule { f.backup.inspect(uri) }
+        expectRule { f.backup.restore(uri) }
     }
 
     /**
@@ -58,11 +168,10 @@ class BackupFixtureTest {
     @Test fun formatSixteenRestoresContentWithOneFreshReplaceStamp() = f.run {
         val uri = fixture("format-16.json")
         assertEquals(16, f.backup.inspect(uri).formatVersion)
-        val codec = kotlinx.serialization.json.Json { encodeDefaults = true }
         val text = javaClass.getResourceAsStream("/backups/format-16.json")!!.use { it.readBytes().decodeToString() }
-        val source = codec.decodeFromString<com.assetboard.data.backup.BackupFile>(text)
+        val source = legacyJson.decodeFromString<BackupFile>(text)
         f.backup.restore(uri)
-        val restored = codec.decodeFromString<com.assetboard.data.backup.BackupFile>(f.backup.exportJson())
+        val restored = strictJson.decodeFromString<BackupFile>(f.backup.exportJson())
         assertEquals(source.accounts.map { it.id }.toSet(), restored.accounts.map { it.id }.toSet())
         assertEquals(source.notes.map { it.id }.toSet(), restored.notes.map { it.id }.toSet())
         val stamp = restored.accounts.first().let { it.changedAt to it.changeId }
@@ -178,7 +287,6 @@ class BackupFixtureTest {
         assertEquals(2, f.db.foodDao().all().size)
         assertEquals(2, f.db.healthDao().all().size)
         assertEquals(listOf("读书笔记\n第一章讲了复利"), f.db.noteDao().all().map { it.body })
-        assertEquals(1, f.db.weekDao().all().size)
         assertEquals(1_000_000_00L, GoalRepository.parse(f.db.metaDao().get(GoalRepository.KEY)))
     }
 
@@ -215,7 +323,6 @@ class BackupFixtureTest {
         f.diary.setMood(date("2026-10-20"), 4)
         f.diary.setMood(date("2026-10-19"), 2)
         f.notes.create("读书笔记\n第一章讲了复利", SourceRef.day(date("2026-10-20")))
-        f.db.weekDao().insert(WeeklyReview(newId(), "2026-10-19", "这周按时跑步", bodyRev = 1, createdAt = f.now, updatedAt = f.now))
         GoalRepository(f.db, f.gate).set(1_000_000_00L)
         val countdowns = CountdownRepository(f.db, f.gate, clock = { f.now })
         countdowns.save(null, "生日", date("2001-08-02"), yearly = true, pinned = true)
