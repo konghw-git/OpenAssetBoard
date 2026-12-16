@@ -13,9 +13,30 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.assetboard.ui.components.LocalDust
+import com.assetboard.ui.theme.NumberStyle
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,12 +45,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,8 +63,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Event
@@ -173,15 +186,42 @@ fun badgeColor(tone: DateBadge.Tone): Color = when (tone) {
 }
 
 /**
- * The round check box. A repeat source shows a double ring; checking springs the fill in and
- * sends a ring of the theme colour out from it, the way a drop lands.
+ * Semantic multi-form check control:
+ * 1. Ordinary task — clean squircle box;
+ * 2. Important task — warm-red rounded diamond emblem with a micro center dot;
+ * 3. Repeating task — symmetric twin-arc cycle ring with tiny directional arrowheads;
+ * 4. Timed / strong-reminder task — squircle crowned with delicate twin bell ears;
+ * 5. Checklist task — progress squircle tracing checklist completion around its perimeter.
+ *
+ * Checking smoothly transitions any form into a solid primary squircle with a rounded checkmark
+ * and a soft expanding halo.
  */
 @Composable
-fun CheckCircle(checked: Boolean, important: Boolean, label: String, onToggle: () -> Unit, modifier: Modifier = Modifier, repeat: Boolean = false, enabled: Boolean = true) {
+fun CheckCircle(
+    checked: Boolean,
+    important: Boolean,
+    label: String,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    repeat: Boolean = false,
+    enabled: Boolean = true,
+    hasReminder: Boolean = false,
+    strongRemind: Boolean = false,
+    checklistProgress: Float? = null,
+) {
     val cs = MaterialTheme.colorScheme
-    val scale by animateFloatAsState(if (checked) 1f else 0.92f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow), label = "check")
-    val fill by animateColorAsState(if (checked) cs.primary else Color.Transparent, tween(220), label = "fill")
-    val ring = if (important && !checked) cs.error else cs.outline
+    val scale by animateFloatAsState(
+        if (checked) 1f else 0.94f,
+        spring(dampingRatio = 0.48f, stiffness = Spring.StiffnessMediumLow),
+        label = "check",
+    )
+    val fill by animateColorAsState(if (checked) cs.primary else Color.Transparent, tween(200), label = "fill")
+    val uncheckedAlpha by animateFloatAsState(if (checked) 0f else 1f, tween(160), label = "uncheckedAlpha")
+    val shownProgress by animateFloatAsState(
+        (checklistProgress ?: 0f).coerceIn(0f, 1f),
+        tween(360),
+        label = "checkProgress",
+    )
     // The burst runs only on a tick made while on screen, not for a box composed already checked.
     val burst = remember { Animatable(1f) }
     var seen by remember { mutableStateOf(checked) }
@@ -193,6 +233,12 @@ fun CheckCircle(checked: Boolean, important: Boolean, label: String, onToggle: (
         seen = checked
     }
     val burstColor = cs.primary
+    val squircleShape = CheckSquircleShape
+    val perimeterPath = remember { Path() }
+    val progressSegment = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
+    val arrowPath = remember { Path() }
+
     Box(
         modifier
             .size(TodoCheckWidth)
@@ -202,27 +248,250 @@ fun CheckCircle(checked: Boolean, important: Boolean, label: String, onToggle: (
             .drawBehind {
                 val p = burst.value
                 if (p <= 0f || p >= 1f) return@drawBehind
-                val r = 11.dp.toPx() + (size.minDimension / 2 - 11.dp.toPx()) * p
-                drawCircle(burstColor.copy(alpha = 0.55f * (1f - p)), r, center, style = Stroke(2.5.dp.toPx() * (1f - p * 0.6f)))
+                val base = 22.dp.toPx()
+                val side = base + (size.minDimension - base) * p
+                val topLeft = Offset((size.width - side) / 2f, (size.height - side) / 2f)
+                val corner = 7.dp.toPx() + 10.dp.toPx() * p
+                drawRoundRect(
+                    color = burstColor.copy(alpha = 0.48f * (1f - p)),
+                    topLeft = topLeft,
+                    size = Size(side, side),
+                    cornerRadius = CornerRadius(corner, corner),
+                    style = Stroke(2.2.dp.toPx() * (1f - p * 0.55f)),
+                )
             },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
                 .size(22.dp)
-                .scale(scale)
-                .clip(CircleShape)
-                .background(fill)
-                .border(if (checked) 0.dp else 1.8.dp, ring, CircleShape),
+                .scale(scale),
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedVisibility(checked, enter = scaleIn(spring(dampingRatio = 0.4f)) + fadeIn(), exit = fadeOut()) {
-                Icon(Icons.Default.Check, null, tint = cs.onPrimary, modifier = Modifier.size(15.dp))
+            if (uncheckedAlpha > 0.01f) {
+                Canvas(
+                    Modifier
+                        .size(22.dp)
+                        .graphicsLayer { alpha = uncheckedAlpha },
+                ) {
+                    when {
+                        // 2. Important task: warm-red rounded diamond emblem
+                        important -> {
+                            val strokeW = 1.8.dp.toPx()
+                            val side = 15.6.dp.toPx()
+                            val corner = 4.5.dp.toPx()
+                            val topLeft = Offset((size.width - side) / 2f, (size.height - side) / 2f)
+                            val rectSize = Size(side, side)
+                            rotate(45f) {
+                                drawRoundRect(
+                                    color = cs.error.copy(alpha = 0.10f),
+                                    topLeft = topLeft,
+                                    size = rectSize,
+                                    cornerRadius = CornerRadius(corner, corner),
+                                )
+                                drawRoundRect(
+                                    color = cs.error,
+                                    topLeft = topLeft,
+                                    size = rectSize,
+                                    cornerRadius = CornerRadius(corner, corner),
+                                    style = Stroke(width = strokeW),
+                                )
+                            }
+                            drawCircle(color = cs.error, radius = 1.5.dp.toPx(), center = center)
+                        }
+
+                        // 3. Repeating task: symmetric twin-arc cycle ring with directional arrowheads
+                        repeat -> {
+                            val cycleColor = cs.tertiary
+                            val strokeW = 1.8.dp.toPx()
+                            val r = 8.2.dp.toPx()
+                            val arcTopLeft = Offset(center.x - r, center.y - r)
+                            val arcSize = Size(r * 2f, r * 2f)
+                            drawArc(
+                                color = cycleColor,
+                                startAngle = -155f,
+                                sweepAngle = 135f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                            drawArc(
+                                color = cycleColor,
+                                startAngle = 25f,
+                                sweepAngle = 135f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                            val arm = 3.0.dp.toPx()
+                            val arrowStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            for (endDeg in floatArrayOf(-20f, 160f)) {
+                                val rad = Math.toRadians(endDeg.toDouble())
+                                val tipX = center.x + (r * cos(rad)).toFloat()
+                                val tipY = center.y + (r * sin(rad)).toFloat()
+                                val a1 = Math.toRadians((endDeg - 54f).toDouble())
+                                val a2 = Math.toRadians((endDeg - 130f).toDouble())
+                                arrowPath.reset()
+                                arrowPath.moveTo(tipX + (arm * cos(a1)).toFloat(), tipY + (arm * sin(a1)).toFloat())
+                                arrowPath.lineTo(tipX, tipY)
+                                arrowPath.lineTo(tipX + (arm * cos(a2)).toFloat(), tipY + (arm * sin(a2)).toFloat())
+                                drawPath(arrowPath, color = cycleColor, style = arrowStroke)
+                            }
+                        }
+
+                        // 4. Timed / strong-reminder task: squircle with twin bell ears
+                        hasReminder -> {
+                            val accent = if (strongRemind) cs.error else cs.tertiary
+                            val strokeW = 1.75.dp.toPx()
+                            val padX = 2.4.dp.toPx()
+                            val top = 3.4.dp.toPx()
+                            val boxW = size.width - padX * 2f
+                            val boxH = size.height - 4.8.dp.toPx()
+                            val corner = 5.4.dp.toPx()
+                            drawRoundRect(
+                                color = accent.copy(alpha = 0.10f),
+                                topLeft = Offset(padX, top),
+                                size = Size(boxW, boxH),
+                                cornerRadius = CornerRadius(corner, corner),
+                            )
+                            drawRoundRect(
+                                color = accent,
+                                topLeft = Offset(padX, top),
+                                size = Size(boxW, boxH),
+                                cornerRadius = CornerRadius(corner, corner),
+                                style = Stroke(width = strokeW),
+                            )
+                            val earSize = Size(6.4.dp.toPx(), 6.4.dp.toPx())
+                            val earStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                            drawArc(
+                                color = accent,
+                                startAngle = 196f,
+                                sweepAngle = 66f,
+                                useCenter = false,
+                                topLeft = Offset(1.0.dp.toPx(), 0.9.dp.toPx()),
+                                size = earSize,
+                                style = earStroke,
+                            )
+                            drawArc(
+                                color = accent,
+                                startAngle = 278f,
+                                sweepAngle = 66f,
+                                useCenter = false,
+                                topLeft = Offset(size.width - 7.4.dp.toPx(), 0.9.dp.toPx()),
+                                size = earSize,
+                                style = earStroke,
+                            )
+                        }
+
+                        // 5. Checklist composite task: progress squircle
+                        checklistProgress != null -> {
+                            val strokeW = 1.8.dp.toPx()
+                            val inset = strokeW / 2f
+                            val left = inset
+                            val top = inset
+                            val right = size.width - inset
+                            val bottom = size.height - inset
+                            val r = 6.2.dp.toPx()
+                            val hasProg = shownProgress > 0.001f
+                            drawRoundRect(
+                                color = if (hasProg) cs.primary.copy(alpha = 0.06f) else cs.surfaceContainerHighest.copy(alpha = 0.35f),
+                                topLeft = Offset(left, top),
+                                size = Size(right - left, bottom - top),
+                                cornerRadius = CornerRadius(r, r),
+                            )
+                            drawRoundRect(
+                                color = if (hasProg) cs.outline.copy(alpha = 0.42f) else cs.outline,
+                                topLeft = Offset(left, top),
+                                size = Size(right - left, bottom - top),
+                                cornerRadius = CornerRadius(r, r),
+                                style = Stroke(width = strokeW),
+                            )
+                            if (!hasProg) {
+                                val lineW = 1.4.dp.toPx()
+                                val dy = 2.2.dp.toPx()
+                                drawLine(
+                                    color = cs.outline.copy(alpha = 0.65f),
+                                    start = Offset(center.x - 4.0.dp.toPx(), center.y - dy),
+                                    end = Offset(center.x + 4.0.dp.toPx(), center.y - dy),
+                                    strokeWidth = lineW,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = cs.outline.copy(alpha = 0.48f),
+                                    start = Offset(center.x - 4.0.dp.toPx(), center.y + dy),
+                                    end = Offset(center.x + 1.8.dp.toPx(), center.y + dy),
+                                    strokeWidth = lineW,
+                                    cap = StrokeCap.Round,
+                                )
+                            } else {
+                                val cx = center.x
+                                perimeterPath.reset()
+                                perimeterPath.moveTo(cx, top)
+                                perimeterPath.lineTo(right - r, top)
+                                perimeterPath.arcTo(Rect(right - 2f * r, top, right, top + 2f * r), -90f, 90f, false)
+                                perimeterPath.lineTo(right, bottom - r)
+                                perimeterPath.arcTo(Rect(right - 2f * r, bottom - 2f * r, right, bottom), 0f, 90f, false)
+                                perimeterPath.lineTo(left + r, bottom)
+                                perimeterPath.arcTo(Rect(left, bottom - 2f * r, left + 2f * r, bottom), 90f, 90f, false)
+                                perimeterPath.lineTo(left, top + r)
+                                perimeterPath.arcTo(Rect(left, top, left + 2f * r, top + 2f * r), 180f, 90f, false)
+                                perimeterPath.lineTo(cx, top)
+                                pathMeasure.setPath(perimeterPath, false)
+                                progressSegment.reset()
+                                pathMeasure.getSegment(0f, pathMeasure.length * shownProgress, progressSegment, true)
+                                drawPath(
+                                    path = progressSegment,
+                                    color = cs.primary,
+                                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                                )
+                            }
+                        }
+
+                        // 1. Ordinary single task: crisp squircle box
+                        else -> {
+                            val strokeW = 1.8.dp.toPx()
+                            val inset = strokeW / 2f
+                            val corner = 6.2.dp.toPx()
+                            drawRoundRect(
+                                color = cs.surfaceContainerHighest.copy(alpha = 0.35f),
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - strokeW, size.height - strokeW),
+                                cornerRadius = CornerRadius(corner, corner),
+                            )
+                            drawRoundRect(
+                                color = cs.outline,
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - strokeW, size.height - strokeW),
+                                cornerRadius = CornerRadius(corner, corner),
+                                style = Stroke(width = strokeW),
+                            )
+                        }
+                    }
+                }
             }
-            if (!checked && repeat) Box(Modifier.size(12.dp).border(1.2.dp, ring.copy(alpha = 0.6f), CircleShape))
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(squircleShape)
+                    .background(fill),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedVisibility(
+                    checked,
+                    enter = scaleIn(spring(dampingRatio = 0.42f)) + fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(15.dp))
+                }
+            }
         }
     }
 }
+
+internal val CheckSquircleShape = RoundedCornerShape(7.dp)
+internal val CheckNodeShape = RoundedCornerShape(4.5.dp)
 
 data class RowExtras(
     val listName: String? = null,
@@ -248,7 +517,7 @@ val checkItemStyle: TextStyle
         fontSize = 14.5.sp, lineHeight = 20.sp, letterSpacing = 0.15.sp,
     )
 
-/** One todo as a card: check box, title, a line of small chips and the date badge. */
+/** One todo as a card: semantic check control, title, right-aligned trailing anchor and overflow meta. */
 @Composable
 fun TodoRow(
     todo: Todo,
@@ -273,6 +542,7 @@ fun TodoRow(
     swipe: SwipeGroup? = null,
     /** Picked up and being dragged. */
     lifted: Boolean = false,
+    shape: Shape = TodoCardShape,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -282,109 +552,420 @@ fun TodoRow(
         else if (done) null else TodoViews.trailing(todo, today, inUpcoming)
     // While a checklist item is dragged, the lists show where it would land.
     val points = if (done) emptyList() else checklistDrag.preview(todo.id, checklist)
-    val tint by animateColorAsState(if (highlighted) cs.primary.copy(alpha = 0.16f) else Color.Transparent, tween(200), label = "tint")
+    val tint by animateColorAsState(
+        when {
+            highlighted -> cs.primary.copy(alpha = 0.16f)
+            todo.important && !done -> cs.error.copy(alpha = 0.035f)
+            else -> Color.Transparent
+        },
+        tween(200),
+        label = "tint",
+    )
     val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(stiffness = Spring.StiffnessMediumLow), label = "lift")
     var headerHeight by remember { mutableIntStateOf(0) }
-    Column(
+    val checklistProgress = if (extras.checklistTotal > 0) extras.checklistDone.toFloat() / extras.checklistTotal else null
+    val hasReminder = !done && todo.remindTime != null
+    val ahead = if (hasReminder) ReminderState.advanceShort(todo.remindBefore) else null
+
+    BoxWithConstraints(
         modifier
             .fillMaxWidth()
             .checklistTarget(todo.id)
             .graphicsLayer { scaleX = 1f + 0.03f * lift; scaleY = scaleX }
-            .glass(TodoCardShape, glass, tint, elevation = 21.dp * lift)
-            .clip(TodoCardShape)
-            .then(if (highlighted) Modifier.border(1.5.dp, cs.primary, TodoCardShape) else Modifier)
+            .glass(shape, glass, tint, elevation = 21.dp * lift)
+            .clip(shape)
+            .then(
+                when {
+                    highlighted -> Modifier.border(1.5.dp, cs.primary, shape)
+                    todo.important && !done -> Modifier.border(0.9.dp, cs.error.copy(alpha = 0.22f), shape)
+                    else -> Modifier
+                },
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .heightIn(min = 50.dp)
-            .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = if (points.isEmpty()) 2.dp else 8.dp),
+            .heightIn(min = 50.dp),
     ) {
-    Row(
-        Modifier.fillMaxWidth().then(headerModifier).heightIn(min = 46.dp).onSizeChanged { headerHeight = it.height },
-        // With check points under the title, the box and badge stay with the title line.
-        verticalAlignment = if (points.isEmpty()) Alignment.CenterVertically else Alignment.Top,
-    ) {
-        CheckCircle(done, todo.important, todo.title, onToggle, repeat = todo.kind == TodoKind.REPEAT_SOURCE)
-        // With check points, the title line is centred on the circle; otherwise the row centres it.
-        Column(Modifier.weight(1f).padding(start = 2.dp, top = if (points.isEmpty()) 6.dp else 13.dp, bottom = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (todo.important && !done) {
-                    Icon(Icons.Default.Flag, null, tint = cs.error, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                }
-                Text(
-                    todo.title,
-                    style = todoTitleStyle,
-                    color = if (done) cs.onSurfaceVariant else cs.onSurface,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+        val density = LocalDensity.current
+        val useTrailingMeta = maxWidth >= 316.dp && density.fontScale < 1.3f && trailing == null
+        val maxTrailingPills = when {
+            !useTrailingMeta -> 0
+            todo.title.length > 14 -> 1
+            maxWidth < 344.dp && todo.title.length > 8 -> 1
+            else -> 2
+        }
+
+        val hasChecklist = extras.checklistTotal > 0
+        val hasList = !extras.listName.isNullOrBlank()
+        val hasShortBadge = badge != null && !badge.deadline
+        val reminderFitsTrailing = hasReminder && ahead == null
+
+        var trailingSlots = 0
+        val showChecklistInTrailing = hasChecklist
+        if (showChecklistInTrailing) trailingSlots++
+
+        val showReminderInTrailing = useTrailingMeta && reminderFitsTrailing && trailingSlots < maxTrailingPills
+        if (showReminderInTrailing) trailingSlots++
+
+        val showListInTrailing = useTrailingMeta && hasList && trailingSlots < maxTrailingPills
+        if (showListInTrailing) trailingSlots++
+
+        val showShortBadgeInTrailing = useTrailingMeta && hasShortBadge && trailingSlots < maxTrailingPills
+        if (showShortBadgeInTrailing) trailingSlots++
+
+        val showImportantInTrailing = useTrailingMeta && todo.important && !done && trailingSlots == 0
+        if (showImportantInTrailing) trailingSlots++
+
+        val showBadgeInBottom = badge != null && !showShortBadgeInTrailing
+        val showReminderInBottom = hasReminder && !showReminderInTrailing
+        val showListInBottom = hasList && !showListInTrailing
+        val showNotesInBottom = todo.notes.isNotBlank()
+        val showRepeatStandalone = todo.kind == TodoKind.REPEAT_SOURCE && (done || todo.important || !useTrailingMeta)
+        val hasBottomMeta = showBadgeInBottom || showReminderInBottom || showListInBottom || showNotesInBottom || showRepeatStandalone
+        val showRepeatInBottom = todo.kind == TodoKind.REPEAT_SOURCE && hasBottomMeta
+        val showFallbackTrailing = useTrailingMeta && trailingSlots == 0 && !hasBottomMeta
+        val hasTrailingAnchor = trailingSlots > 0 || showFallbackTrailing
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = if (points.isEmpty()) 4.dp else 8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().then(headerModifier).heightIn(min = 46.dp).onSizeChanged { headerHeight = it.height },
+                // With check points under the title, the box and badge stay with the title line.
+                verticalAlignment = if (points.isEmpty()) Alignment.CenterVertically else Alignment.Top,
+            ) {
+                CheckCircle(
+                    checked = done,
+                    important = todo.important,
+                    label = todo.title,
+                    onToggle = onToggle,
+                    repeat = todo.kind == TodoKind.REPEAT_SOURCE,
+                    hasReminder = hasReminder,
+                    strongRemind = todo.strongRemind,
+                    checklistProgress = checklistProgress,
                 )
-                // The checklist's progress rides on the title line, where it costs no room.
-                if (extras.checklistTotal > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    ChecklistProgress(extras.checklistDone, extras.checklistTotal)
-                }
-            }
-            val hasMeta = badge != null || extras.listName != null || todo.notes.isNotBlank() ||
-                todo.kind == TodoKind.REPEAT_SOURCE || (todo.remindTime != null && !done)
-            if (hasMeta) {
-                // The date tag first, then the reminder: one line of tags under the title.
-                FlowRow(
-                    Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (badge != null) DateChip(badge)
-                    if (todo.remindTime != null && !done) {
-                        val ahead = ReminderState.advanceShort(todo.remindBefore)
-                        MetaChip(
-                            if (todo.strongRemind) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
-                            if (ahead == null) todo.remindTime else "${todo.remindTime} · $ahead",
-                            if (todo.strongRemind) cs.error else cs.onSurfaceVariant,
+                // With check points, the title line is centred on the check box; otherwise the row centres it.
+                Column(Modifier.weight(1f).padding(top = if (points.isEmpty()) 6.dp else 13.dp, bottom = 6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            todo.title,
+                            style = todoTitleStyle,
+                            color = if (done) cs.onSurfaceVariant else cs.onSurface,
+                            textDecoration = if (done) TextDecoration.LineThrough else null,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (hasTrailingAnchor) {
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (showShortBadgeInTrailing) TrailingDatePill(badge!!)
+                                if (showImportantInTrailing) TrailingImportantPill()
+                                if (showListInTrailing) {
+                                    ListTagPill(
+                                        name = extras.listName!!,
+                                        listColor = extras.listColor,
+                                        maxWidth = if (trailingSlots > 1) 92.dp else 108.dp,
+                                    )
+                                }
+                                if (showReminderInTrailing) TrailingReminderPill(todo.remindTime!!, todo.strongRemind)
+                                if (showChecklistInTrailing) ChecklistProgress(extras.checklistDone, extras.checklistTotal)
+                                if (showFallbackTrailing) {
+                                    if (done) {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(cs.primary.copy(alpha = 0.10f))
+                                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                        ) {
+                                            Text(
+                                                "已完成",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                color = cs.primary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = cs.outline.copy(alpha = 0.34f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (todo.kind == TodoKind.REPEAT_SOURCE) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                    if (todo.notes.isNotBlank()) Icon(Icons.Outlined.StickyNote2, "有备注", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                    extras.listName?.let { name ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(extras.listColor ?: cs.outline))
-                            Spacer(Modifier.width(4.dp))
-                            Text(name, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (hasBottomMeta) {
+                        val showFullWidthDeadline = showBadgeInBottom && badge!!.deadline && useTrailingMeta
+                        if (showFullWidthDeadline) {
+                            DateChip(badge!!, singleLineFullWidth = true, modifier = Modifier.padding(top = 5.dp))
+                        }
+                        val showInlineBadgeInFlow = showBadgeInBottom && !showFullWidthDeadline
+                        val hasSecondaryBottomMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom || showListInBottom
+                        if (hasSecondaryBottomMeta) {
+                            // Remaining metadata not consumed by the trailing anchor: full width below the title.
+                            if (useTrailingMeta && showListInBottom) {
+                                val hasLeftSecondaryMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (hasLeftSecondaryMeta) {
+                                        FlowRow(
+                                            Modifier.weight(1f),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (showInlineBadgeInFlow) DateChip(badge!!)
+                                            if (showReminderInBottom) {
+                                                MetaChip(
+                                                    if (todo.strongRemind) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
+                                                    if (ahead == null) todo.remindTime!! else "${todo.remindTime} · $ahead",
+                                                    if (todo.strongRemind) cs.error else cs.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (showRepeatInBottom) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                            if (showNotesInBottom) MetaChip(Icons.Outlined.StickyNote2, "有备注", cs.onSurfaceVariant)
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                    ListTagPill(
+                                        name = extras.listName!!,
+                                        listColor = extras.listColor,
+                                        maxWidth = 136.dp,
+                                    )
+                                }
+                            } else {
+                                FlowRow(
+                                    Modifier.padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (showInlineBadgeInFlow) DateChip(badge!!)
+                                    if (showReminderInBottom) {
+                                        MetaChip(
+                                            if (todo.strongRemind) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
+                                            if (ahead == null) todo.remindTime!! else "${todo.remindTime} · $ahead",
+                                            if (todo.strongRemind) cs.error else cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (showRepeatInBottom) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                    if (showNotesInBottom) MetaChip(Icons.Outlined.StickyNote2, "有备注", cs.onSurfaceVariant)
+                                    if (showListInBottom) {
+                                        ListTagPill(
+                                            name = extras.listName!!,
+                                            listColor = extras.listColor,
+                                            maxWidth = 136.dp,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+                trailing?.invoke()
+            }
+            if (points.isNotEmpty()) {
+                val lead = with(density) { headerHeight.toDp() } - CircleBottom - LineGap
+                InlineChecklist(points, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp))
             }
         }
-        trailing?.invoke()
-    }
-    if (points.isNotEmpty()) {
-        val lead = with(LocalDensity.current) { headerHeight.toDp() } - CircleBottom - LineGap
-        InlineChecklist(points, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp))
-    }
     }
 }
 
-/** A small ring filling as the checklist gets done, and "done/total" beside it. */
+/** Right-aligned reminder time capsule in the trailing anchor. */
+@Composable
+private fun TrailingReminderPill(time: String, strong: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    val bg = if (strong) cs.error.copy(alpha = 0.11f) else cs.primary.copy(alpha = 0.09f)
+    val fg = if (strong) cs.error else cs.primary
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (strong) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(12.dp),
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            time,
+            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+            color = fg,
+            fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Unified list/logbook ownership capsule shared between the title-line trailing anchor and
+ * the right-aligned slot of the secondary bottom row, pairing a custom micro folder-ear emblem
+ * (visually echoing `ListsFolderBadge`) with the list name.
+ */
+@Composable
+private fun ListTagPill(name: String, listColor: Color?, maxWidth: Dp) {
+    val cs = MaterialTheme.colorScheme
+    val accent = listColor ?: cs.outline
+    Row(
+        Modifier
+            .widthIn(max = maxWidth)
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.11f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(width = 11.dp, height = 10.dp)) {
+            val w = size.width
+            val h = size.height
+            val cr = 1.4.dp.toPx().coerceAtMost(minOf(w, h) * 0.24f)
+            val l = w * 0.04f
+            val r = w * 0.96f
+            val tabT = h * 0.08f
+            val bodyT = h * 0.30f
+            val b = h * 0.92f
+            val tabEnd = w * 0.43f
+            val stepX = w * 0.56f
+
+            val folder = Path().apply {
+                moveTo(l, tabT + cr)
+                quadraticTo(l, tabT, l + cr, tabT)
+                lineTo(tabEnd - cr * 0.35f, tabT)
+                quadraticTo(tabEnd + cr * 0.35f, tabT, stepX, bodyT)
+                lineTo(r - cr, bodyT)
+                quadraticTo(r, bodyT, r, bodyT + cr)
+                lineTo(r, b - cr)
+                quadraticTo(r, b, r - cr, b)
+                lineTo(l + cr, b)
+                quadraticTo(l, b, l, b - cr)
+                close()
+            }
+            drawPath(path = folder, color = accent.copy(alpha = 0.88f))
+            val ridgeY = bodyT + (b - bodyT) * 0.22f
+            drawLine(
+                color = cs.surface.copy(alpha = 0.40f),
+                start = Offset(l + cr * 1.05f, ridgeY),
+                end = Offset(r - cr * 1.05f, ridgeY),
+                strokeWidth = 0.85.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            name,
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Right-aligned short non-deadline date / overdue capsule in the trailing anchor. */
+@Composable
+private fun TrailingDatePill(badge: DateBadge) {
+    val fg = badgeColor(badge.tone)
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(fg.copy(alpha = 0.11f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = fg, modifier = Modifier.size(11.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(
+            badge.text,
+            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+            color = fg,
+            fontWeight = if (badge.tone == DateBadge.Tone.ALERT || badge.tone == DateBadge.Tone.WARN) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Right-aligned warm priority badge for important tasks with no other trailing pill. */
+@Composable
+private fun TrailingImportantPill() {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(cs.error.copy(alpha = 0.11f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(5.5.dp)
+                .graphicsLayer { rotationZ = 45f }
+                .clip(RoundedCornerShape(1.5.dp))
+                .background(cs.error),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "重要",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = cs.error,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Right-aligned progress capsule: a mini ring filling as the checklist gets done, with tabular "done/total". */
 @Composable
 private fun ChecklistProgress(done: Int, total: Int) {
     val cs = MaterialTheme.colorScheme
     val all = done == total
     val shown by animateFloatAsState(done.toFloat() / total, tween(400), label = "checklist")
-    val color = if (all) cs.primary else cs.onSurfaceVariant
-    val track = cs.outlineVariant
+    val bg = if (all) cs.primaryContainer.copy(alpha = 0.75f) else cs.surfaceContainerHighest.copy(alpha = 0.72f)
+    val textColor = if (all) cs.onPrimaryContainer else cs.onSurfaceVariant
+    val track = cs.onSurface.copy(alpha = 0.18f)
     val fill = cs.primary
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(
-            Modifier.size(14.dp).drawBehind {
-                val w = 2.dp.toPx()
+            Modifier.size(13.dp).drawBehind {
+                val w = 1.9.dp.toPx()
                 val arc = Size(size.width - w, size.height - w)
                 drawArc(track, 0f, 360f, false, Offset(w / 2, w / 2), arc, style = Stroke(w))
                 if (shown > 0f) drawArc(fill, -90f, 360f * shown, false, Offset(w / 2, w / 2), arc, style = Stroke(w, cap = StrokeCap.Round))
             },
         )
         Spacer(Modifier.width(4.dp))
-        Text("$done/$total", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (all) FontWeight.SemiBold else null)
+        Text(
+            "$done/$total",
+            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+            color = textColor,
+            fontWeight = if (all) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
@@ -447,7 +1028,7 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
     val dust = LocalDust.current
     val hidden = dust?.isHidden(checklistKey(item.id)) == true
     val scale by animateFloatAsState(if (item.done) 1f else 0.86f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium), label = "node")
-    val fill by animateColorAsState(if (item.done) cs.primary else Color.Transparent, tween(200), label = "nodeFill")
+    val fill by animateColorAsState(if (item.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f), tween(200), label = "nodeFill")
     val into by animateColorAsState(if (item.done) cs.primary.copy(alpha = 0.55f) else cs.outline.copy(alpha = 0.42f), tween(260), label = "thread")
     val rest = cs.outline.copy(alpha = 0.42f)
     val source = remember { MutableInteractionSource() }
@@ -473,13 +1054,13 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
             Modifier
                 .size(NodeSize)
                 .scale(scale)
-                .clip(CircleShape)
+                .clip(CheckNodeShape)
                 .background(fill)
-                .border(if (item.done) 0.dp else 1.4.dp, cs.outline, CircleShape),
+                .border(if (item.done) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
             contentAlignment = Alignment.Center,
         ) {
             androidx.compose.animation.AnimatedVisibility(item.done, enter = scaleIn(spring(dampingRatio = 0.4f)) + fadeIn(), exit = fadeOut()) {
-                Icon(Icons.Default.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+                Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
             }
         }
     }
@@ -526,19 +1107,47 @@ internal fun MetaChip(icon: ImageVector, text: String, color: Color, bold: Boole
 
 /** A date tag on the line of tags: a deadline's with the event icon, a plan date's with the calendar. */
 @Composable
-internal fun DateChip(badge: DateBadge) {
+internal fun DateChip(badge: DateBadge, singleLineFullWidth: Boolean = false, modifier: Modifier = Modifier) {
     if (!badge.deadline) {
         MetaChip(Icons.Outlined.CalendarToday, badge.text, badgeColor(badge.tone), bold = badge.tone == DateBadge.Tone.ALERT)
         return
     }
     val color = badgeColor(badge.tone)
-    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.11f)).padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    if (singleLineFullWidth) {
+        Row(
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(color.copy(alpha = 0.10f))
+                .padding(horizontal = 9.dp, vertical = 4.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Event, null, tint = color, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                badge.text,
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                color = color,
+                fontWeight = if (badge.tone == DateBadge.Tone.ALERT) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+    Row(
+        modifier.clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.11f)).padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Icon(Icons.Outlined.Event, null, tint = color, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(3.dp))
-        Text(badge.text.replace(" · ", "\n"), style = MaterialTheme.typography.labelSmall, color = color,
+        Text(
+            badge.text.replace(" · ", "\n"),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
             fontWeight = if (badge.tone == DateBadge.Tone.ALERT) FontWeight.SemiBold else null,
-            modifier = Modifier.weight(1f, fill = false))
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 

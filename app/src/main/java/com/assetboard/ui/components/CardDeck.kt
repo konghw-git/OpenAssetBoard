@@ -172,6 +172,7 @@ fun CardDeckDialog(
     emptyText: String = "还没有内容",
     rememberedMode: DeckMode? = null,
     onModeChange: ((DeckMode) -> Unit)? = null,
+    listOnly: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -182,7 +183,7 @@ fun CardDeckDialog(
             hint = hint, listHint = listHint, openVerb = openVerb, createLabel = createLabel, onCreate = onCreate,
             renameLabel = renameLabel, onRename = onRename, onDelete = onDelete, onReorder = onReorder,
             undoEvents = undoEvents, onUndo = onUndo, emptyText = emptyText,
-            rememberedMode = rememberedMode, onModeChange = onModeChange,
+            rememberedMode = rememberedMode, onModeChange = onModeChange, listOnly = listOnly,
         )
     }
 }
@@ -209,6 +210,7 @@ fun CardDeckContent(
     emptyText: String = "还没有内容",
     rememberedMode: DeckMode? = null,
     onModeChange: ((DeckMode) -> Unit)? = null,
+    listOnly: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val g = AppTheme.extra.gilded
@@ -218,9 +220,11 @@ fun CardDeckContent(
     // toggle in the header swaps between the two. A remembered choice wins; without one the deck
     // falls back to the threshold, keyed on it so a deck whose data arrives after it opened still
     // starts on the page when it turns out to be long. A remembered seed is steady, so a toggle
-    // on a deck is kept, and [onModeChange] carries the choice out to be remembered.
-    val seed = rememberedMode ?: if (cards.size > 6) DeckMode.LIST else DeckMode.CAROUSEL
+    // on a deck is kept, and [onModeChange] carries the choice out to be remembered. When
+    // [listOnly] is set, the carousel is retired and the deck always stays on the row list.
+    val seed = if (listOnly) DeckMode.LIST else (rememberedMode ?: if (cards.size > 6) DeckMode.LIST else DeckMode.CAROUSEL)
     var listMode by rememberSaveable(seed) { mutableStateOf(seed == DeckMode.LIST) }
+    val effectiveListMode = listOnly || listMode
     val scope = rememberCoroutineScope()
     val createFocus = remember { FocusRequester() }
     val ambient = rememberAmbient()
@@ -297,7 +301,8 @@ fun CardDeckContent(
                             if (cards.isNotEmpty()) {
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    "共 ${cards.size} 张", style = MaterialTheme.typography.labelMedium,
+                                    if (listOnly) "共 ${cards.size} 个" else "共 ${cards.size} 张",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = cs.onSurfaceVariant,
                                 )
                             }
@@ -305,13 +310,13 @@ fun CardDeckContent(
                         Text(
                             when {
                                 cards.isEmpty() -> emptyText
-                                listMode -> listHint
+                                effectiveListMode -> listHint
                                 else -> hint
                             },
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp),
                         )
                     }
-                    if (cards.isNotEmpty()) {
+                    if (cards.isNotEmpty() && !listOnly) {
                         IconButton(onClick = {
                             listMode = !listMode
                             onModeChange?.invoke(if (listMode) DeckMode.LIST else DeckMode.CAROUSEL)
@@ -328,7 +333,7 @@ fun CardDeckContent(
                     Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(emptyText, style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
                     }
-                } else if (listMode) {
+                } else if (effectiveListMode) {
                     DeckListPane(
                         cards = cards,
                         selected = selected,
@@ -800,13 +805,15 @@ private fun DeckListPane(
     }
 }
 
-/** One entry row of the one-tap mode: its colour dot, name and what the card counts. */
+/** One entry row of the one-tap mode: soft colour badge, title, subtitle/progress, and count pill. */
 @Composable
 private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, g: Gilded, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val outer = RoundedCornerShape(18.dp)
-    val subtitle = listOfNotNull(card.countLabel, card.footnote).joinToString(" · ").ifEmpty { null }
+    val badgeShape = RoundedCornerShape(10.dp)
+    val subtitle = card.footnote?.takeIf { it.isNotBlank() } ?: card.countLabel?.takeIf { it.isNotBlank() }
+    val progress = card.progress?.takeIf { it >= 0f }?.coerceIn(0f, 1f)
     Row(
         modifier
             .pressScale(source, 0.98f)
@@ -816,27 +823,110 @@ private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, 
                 elevation = if (selected) 14.dp else 8.dp,
             )
             .clip(outer)
+            .then(
+                if (selected) Modifier.border(1.2.dp, cs.primary.copy(alpha = 0.45f), outer) else Modifier,
+            )
             .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(14.dp).background(card.accent, CircleShape))
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(badgeShape)
+                .background(card.accent.copy(alpha = 0.14f))
+                .border(1.dp, card.accent.copy(alpha = 0.25f), badgeShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .clip(RoundedCornerShape(3.5.dp))
+                    .background(card.accent),
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                card.title, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                card.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Text(
-                    subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (progress != null) {
+                Spacer(Modifier.height(6.dp))
+                val trackShape = RoundedCornerShape(99.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                        .clip(trackShape)
+                        .background(cs.outlineVariant.copy(alpha = 0.55f)),
+                ) {
+                    if (progress > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .clip(trackShape)
+                                .background(card.accent),
+                        )
+                    }
+                }
+            }
         }
-        if (selected) {
+        val count = card.count
+        val hasTrailing = (count != null && (count > 0 || (count == 0 && !selected))) || selected
+        if (hasTrailing) {
             Spacer(Modifier.width(10.dp))
-            Icon(Icons.Filled.Check, "已选", tint = cs.primary, modifier = Modifier.size(18.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (count != null && count > 0) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(card.accent.copy(alpha = 0.12f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            count.toString(),
+                            style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                            color = card.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else if (count == 0 && !selected) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(cs.onSurfaceVariant.copy(alpha = 0.08f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "已清",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (selected) {
+                    Icon(Icons.Filled.Check, "已选", tint = cs.primary, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }

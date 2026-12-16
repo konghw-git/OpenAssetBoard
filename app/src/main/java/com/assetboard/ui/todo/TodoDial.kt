@@ -50,7 +50,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.runtime.key
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Check
@@ -79,6 +78,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -327,9 +327,10 @@ internal fun DialHub(done: Int, total: Int, open: Boolean, modifier: Modifier, o
 /**
  * The daily habits as the cells of an upright battery. Each tap charges a cell; holding one floats
  * its rubric beside the battery until the finger lifts. A rest day taken before rest days were
- * retired ([skipped]) still takes its cell out of the count. A full battery lights its cap. The 每日 pill in the corner opens
- * [onCustomize]. Fewer habits keep their cells at a comfortable height instead of stretching them
- * over the whole body.
+ * retired ([skipped]) still takes its cell out of the count. The battery's positive terminal cap
+ * doubles as the 每日/满格 customize button ([onCustomize]) and lights up solid primary when full.
+ * Fewer habits keep their cells at a comfortable height instead of stretching them over the whole
+ * body.
  */
 @Composable
 internal fun HabitBattery(
@@ -344,24 +345,14 @@ internal fun HabitBattery(
     val level = habits.count { it.key in checked }
     val total = habits.count { it.key !in skipped || it.key in checked }
     val full = total > 0 && level == total
-    val charge = cs.primary
-    val edge = if (full) charge else cs.outlineVariant
+    val edge = if (full) cs.primary else cs.outlineVariant
     val body = RoundedCornerShape(18.dp)
     Column(modifier) {
-        // The count and the name sit above the cap's height, clear of the body and its shadow.
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            AnimatedVisibility(level > 0, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
-                Icon(Icons.Rounded.Bolt, null, tint = charge, modifier = Modifier.size(14.dp))
-            }
-            Text("$level/$total", fontSize = ringSp(12f), fontWeight = FontWeight.SemiBold, color = if (level > 0) charge else cs.onSurfaceVariant)
-            Spacer(Modifier.weight(1f))
-            CustomizePill(if (full) "满格" else "每日", if (full) charge else cs.onSurfaceVariant, onCustomize)
-        }
-        Spacer(Modifier.height(5.dp))
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).width(34.dp).height(7.dp)
-                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                .background(if (full) charge else cs.outlineVariant),
+        BatteryCapButton(
+            full = full,
+            edge = edge,
+            onClick = onCustomize,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Column(
             Modifier
@@ -370,8 +361,8 @@ internal fun HabitBattery(
                 .background(cs.surfaceContainer, body)
                 .clip(body)
                 .border(1.dp, edge, body)
-                .padding(5.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                .padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
             habits.forEach { h ->
                 key(h.key) {
@@ -386,26 +377,75 @@ internal fun HabitBattery(
 }
 
 /** The tallest a battery cell gets, when there are only a few. */
-private val MaxCell = 40.dp
+private val MaxCell = 44.dp
 
-/** 每日 (or 满格) with a tune mark, as a small pill: tapping it opens the habit editor. */
+/**
+ * The battery's positive terminal cap, flush with the top edge of the shell: tapping opens the
+ * habit editor ([onClick]). Lights up solid primary when every active habit is checked ([full]).
+ */
 @Composable
-private fun CustomizePill(text: String, color: Color, onClick: () -> Unit) {
+private fun BatteryCapButton(
+    full: Boolean,
+    edge: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val source = remember { MutableInteractionSource() }
+    val capShape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)
+    val bg = when {
+        full -> cs.primary
+        dark -> cs.surfaceContainerHigh
+        else -> cs.surfaceContainerHighest
+    }
+    val fg = if (full) cs.onPrimary else cs.onSurfaceVariant
     Row(
-        Modifier
-            .pressScale(source, 0.92f)
-            .clip(RoundedCornerShape(50))
-            .background(cs.onSurface.copy(alpha = 0.06f))
-            .border(1.dp, cs.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(50))
-            .clickable(interactionSource = source, indication = null, onClickLabel = "自定义每日打卡", onClick = onClick)
-            .padding(start = 8.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+        modifier
+            .height(22.dp)
+            .widthIn(min = 66.dp)
+            .pressScale(source, 0.93f)
+            .clip(capShape)
+            .background(bg)
+            .drawWithContent {
+                drawContent()
+                if (!full) {
+                    val stroke = 1.dp.toPx()
+                    val half = stroke / 2f
+                    val r = (9.dp.toPx() - half).coerceAtLeast(0f)
+                    val path = Path().apply {
+                        moveTo(half, size.height)
+                        lineTo(half, half + r)
+                        arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
+                        lineTo(size.width - half - r, half)
+                        arcTo(Rect(size.width - half - 2 * r, half, size.width - half, half + 2 * r), 270f, 90f, false)
+                        lineTo(size.width - half, size.height)
+                    }
+                    drawPath(path, edge, style = Stroke(width = stroke))
+                }
+            }
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "自定义每日打卡",
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, fontSize = ringSp(12f), color = color, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.width(2.dp))
-        Icon(Icons.Rounded.Tune, null, tint = color, modifier = Modifier.size(12.dp))
+        Text(
+            if (full) "满格" else "每日",
+            fontSize = ringSp(11.5f),
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            style = TightLines,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Spacer(Modifier.width(3.dp))
+        Icon(Icons.Rounded.Tune, null, tint = fg, modifier = Modifier.size(11.dp))
     }
 }
 
@@ -489,10 +529,11 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, modifier: Modifier, 
             Text("休", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = cs.outline, style = tight, modifier = Modifier.width(17.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             return@Row
         }
+        val checkShape = RoundedCornerShape(6.dp)
         Box(
-            Modifier.size(17.dp).clip(CircleShape)
+            Modifier.size(17.dp).clip(checkShape)
                 .background(if (on) cs.primary else Color.Transparent)
-                .border(1.5.dp, if (on) cs.primary else cs.outline, CircleShape),
+                .border(1.5.dp, if (on) cs.primary else cs.outline, checkShape),
             contentAlignment = Alignment.Center,
         ) {
             androidx.compose.animation.AnimatedVisibility(on, enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(), exit = scaleOut() + fadeOut()) {
@@ -575,7 +616,13 @@ private fun RubricPeek(h: Habit, done: Boolean) {
     }
 }
 
-/** The ring and the battery side by side, the ring sized to leave the battery room for its labels. */
+/**
+ * The ring and the habit column side by side on narrow screens, or stacked vertically and scaled up
+ * when [stacked] is true (wide two-pane sidebar). When [onOpenLists] is supplied, the lists pocket
+ * button sits right below the battery; in the side-by-side layout the right column matches the
+ * ring's height (and gently expands when there are many habits so each cell stays at least 21dp
+ * tall).
+ */
 @Composable
 internal fun ViewsAndHabits(
     d: TodoData?,
@@ -592,12 +639,58 @@ internal fun ViewsAndHabits(
     onCustomize: () -> Unit,
     modifier: Modifier = Modifier,
     skipped: Set<String> = emptySet(),
+    listsCount: Int = 0,
+    listAccents: List<Color> = emptyList(),
+    activeListAccent: Color? = null,
+    onOpenLists: (() -> Unit)? = null,
+    stacked: Boolean = false,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        val ring = (maxWidth * 0.58f).coerceAtMost(236.dp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ViewRing(d, today, selected, doneToday, totalToday, composing, onSelect, onHub, ring)
-            HabitBattery(habits, checked, onHabit, onCustomize, Modifier.weight(1f).height(ring).padding(vertical = 2.dp), skipped)
+        if (stacked) {
+            val ring = (maxWidth * 0.86f).coerceIn(220.dp, 268.dp)
+            val cellH = 42
+            val gapH = 5
+            val batteryH = (24 + 12 + habits.size * cellH + (habits.size - 1).coerceAtLeast(0) * gapH).dp
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                ViewRing(d, today, selected, doneToday, totalToday, composing, onSelect, onHub, ring)
+                Spacer(Modifier.height(20.dp))
+                HabitBattery(habits, checked, onHabit, onCustomize, Modifier.fillMaxWidth().height(batteryH), skipped)
+                if (onOpenLists != null) {
+                    Spacer(Modifier.height(14.dp))
+                    ListsPocketButton(
+                        count = listsCount,
+                        accents = listAccents,
+                        activeAccent = activeListAccent,
+                        onClick = onOpenLists,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 50.dp,
+                    )
+                }
+            }
+        } else {
+            val ring = (maxWidth * 0.58f).coerceAtMost(236.dp)
+            val capAndChrome = 22 + 8 + (if (onOpenLists != null) 49 else 0)
+            val minCells = habits.size * 21 + (habits.size - 1).coerceAtLeast(0) * 3
+            val rightHeight = maxOf(ring, (capAndChrome + minCells).dp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ViewRing(d, today, selected, doneToday, totalToday, composing, onSelect, onHub, ring)
+                Column(Modifier.weight(1f).height(rightHeight)) {
+                    HabitBattery(habits, checked, onHabit, onCustomize, Modifier.weight(1f).fillMaxWidth(), skipped)
+                    if (onOpenLists != null) {
+                        Spacer(Modifier.height(7.dp))
+                        ListsPocketButton(
+                            count = listsCount,
+                            accents = listAccents,
+                            activeAccent = activeListAccent,
+                            onClick = onOpenLists,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
     }
 }
