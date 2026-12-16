@@ -540,6 +540,52 @@ class AssistantAgentTest {
         assertEquals(indented, out)
     }
 
+    @Test fun moreThanTenParallelReadToolsExecuteCleanlyInOneRound() = runBlocking {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val steps = mutableListOf<AssistantToolStep>()
+        val batch = (1..15).joinToString(prefix = "[", postfix = "]") { idx ->
+            val day = "%02d".format(idx)
+            """{"tool":"read_diary","args":{"date":"2026-10-$day"}}"""
+        }
+        val replies = ArrayDeque(listOf(batch, "已读取并整理 15 篇日记。"))
+        val out = AssistantAgent.runWithTrace(
+            history = request,
+            tools = listOf(AiAgent.Tool("read_diary", "日记", "date") { args ->
+                seen += args["date"].orEmpty()
+                """{"date":"${args["date"]}","body":"日记内容"}"""
+            }),
+            chat = { _, _, _ -> replies.removeFirst() },
+            onStep = { steps += it },
+        )
+        assertEquals("已读取并整理 15 篇日记。", out)
+        assertEquals(15, seen.size)
+        assertEquals(15, steps.count { it.status == "done" })
+    }
+
+    @Test fun parallelTruncationOnOneDiaryDateDoesNotBlockProposalOnAnotherCompleteDate() = runBlocking {
+        val batch = """[{"tool":"read_diary","args":{"date":"2026-10-20"}},{"tool":"read_diary","args":{"date":"2026-10-21"}}]"""
+        val proposeOk = call("propose_diary", mapOf("date" to "2026-10-20", "body" to "润色后的 10-20 日记。"))
+        val proposeBlocked = call("propose_diary", mapOf("date" to "2026-10-21", "body" to "尝试覆盖被截断的 10-21 日记。"))
+        val replies = ArrayDeque(listOf(batch, proposeOk, proposeBlocked, "2026-10-20 已生成预览；2026-10-21 原文过长需单独读取。"))
+        val proposedDates = mutableListOf<String>()
+        val out = AssistantAgent.run(
+            request,
+            listOf(
+                AiAgent.Tool("read_diary", "日记", "date") { args ->
+                    if (args["date"] == "2026-10-21") "长".repeat(AssistantAgent.MAX_TOOL_RESULT_CHARS)
+                    else """{"date":"2026-10-20","body":"完整的十月二十日日记"}"""
+                },
+                AiAgent.Tool("propose_diary", "起草", "date,body") { args ->
+                    proposedDates += args["date"].orEmpty()
+                    proposalSuccess()
+                },
+            ),
+            chat = { _, _ -> replies.removeFirst() },
+        )
+        assertEquals(listOf("2026-10-20"), proposedDates)
+        assertTrue(out.contains("2026-10-20"))
+    }
+
     private fun call(name: String, args: Map<String, String> = emptyMap()): String = JsonObject(mapOf(
         "tool" to JsonPrimitive(name),
         "args" to JsonObject(args.mapValues { JsonPrimitive(it.value) }),

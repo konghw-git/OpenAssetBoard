@@ -18,6 +18,22 @@ enum class AssistantAutonomyMode(val key: String, val label: String, val shortLa
     }
 }
 
+/** Controls how AI reasoning/thinking traces are presented in the chat timeline. */
+@Serializable
+enum class ThinkingDisplayMode(val key: String, val label: String, val shortLabel: String) {
+    /** Full thinking trace and tool steps; auto-expands while thinking before answer text begins. */
+    FULL("full", "完整显示", "完整"),
+    /** Compact 1-line thinking summary bar; stays collapsed unless explicitly tapped. */
+    COMPACT("compact", "精简显示", "精简"),
+    /** Hides the thinking/reasoning panel completely from the chat UI. */
+    OFF("off", "关闭显示", "关闭");
+
+    companion object {
+        fun fromKey(key: String?): ThinkingDisplayMode =
+            entries.firstOrNull { it.key == key } ?: FULL
+    }
+}
+
 /** Risk tier governing auto-execution vs confirmation UI for each Agent tool. */
 enum class ToolRiskTier(val key: String) {
     /** Pure read/query/calculation. Always auto-allowed. */

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -74,6 +75,36 @@ class AssistantScreenshotTest {
     @Test fun superAgentCardsAndReceiptLight() = superAgentShowcase(ThemeMode.LIGHT, "assistant-super-light")
 
     @Test fun superAgentCardsAndReceiptDark() = superAgentShowcase(ThemeMode.DARK, "assistant-super-dark")
+
+    @Test fun dialogueTriadUserThinkingAndReplyLight() = dialogueTriad(ThemeMode.LIGHT, "assistant-dialogue-light")
+
+    @Test fun dialogueTriadUserThinkingAndReplyDark() = dialogueTriad(ThemeMode.DARK, "assistant-dialogue-dark")
+
+    private fun dialogueTriad(mode: ThemeMode, name: String) {
+        val userMsg = AssistantMessage(
+            id = "u1",
+            role = "user",
+            text = "我过去一段时间的日记写得太机械化了，能帮我逐篇润色并整理重点吗？",
+        )
+        val steps = listOf(
+            AssistantToolStep("s1", "read_diaries_range", "回顾近期日记", detail = "近 14 天", status = "done", durationMs = 140),
+            AssistantToolStep("s2", "read_diary", "读取日记原文", detail = "2026-10-25", status = "done", durationMs = 45),
+        )
+        val aiMsg = AssistantMessage(
+            id = "a1",
+            role = "assistant",
+            text = "已经为你读完近两周的 12 篇日记。\n\n- **保留真实细节**：去掉流水账连接词，突出你当时的情绪与画面。\n- **分批预览修改**：每篇都会生成独立对比预览，你确认后才会保存。",
+            reasoning = "先按区间读取近 14 天日记概览，再并行读取每篇完整原文，避免遗漏上下文。",
+            steps = steps,
+            status = "complete",
+        )
+        val conv = AssistantConversation("triad", "日记润色", listOf(userMsg, aiMsg), createdAt = 1, updatedAt = 2)
+        show(mode, AssistantState(true, listOf(conv), conv.id))
+        compose.onNodeWithText("已执行 2 步本地操作 · 已深度思考").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("回顾近期日记").assertIsDisplayed()
+        capture(name)
+    }
 
     private fun superAgentShowcase(mode: ThemeMode, name: String) {
         val assetCard = AssistantGenerativeCard(

@@ -24,11 +24,14 @@ import com.assetboard.domain.AssistantAgent
 import com.assetboard.domain.AssistantAttachment
 import com.assetboard.domain.AssistantAutonomyMode
 import com.assetboard.domain.AssistantContextPin
+import com.assetboard.domain.AssistantHtmlExporter
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
+import com.assetboard.domain.ThinkingDisplayMode
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
+import androidx.compose.runtime.Immutable
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
@@ -63,6 +66,16 @@ sealed interface PendingRollbackAction {
     data class RollbackToBefore(val checkpointId: String) : PendingRollbackAction
 }
 
+@Immutable
+data class StreamingOverlay(
+    val conversationId: String,
+    val messageId: String,
+    val text: String = "",
+    val reasoning: String = "",
+    val steps: List<AssistantToolStep> = emptyList(),
+    val progress: String = "正在思考…",
+)
+
 data class AssistantState(
     val loaded: Boolean = false,
     val conversations: List<AssistantConversation> = emptyList(),
@@ -73,6 +86,7 @@ data class AssistantState(
     val applying: Set<String> = emptySet(),
     val storageError: String? = null,
     val autonomyMode: AssistantAutonomyMode = AssistantAutonomyMode.SMART,
+    val thinkingDisplayMode: ThinkingDisplayMode = ThinkingDisplayMode.FULL,
     val webEnabled: Boolean = false,
     val attachments: List<AssistantAttachment> = emptyList(),
     val contextPins: List<AssistantContextPin> = emptyList(),
@@ -91,9 +105,15 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
     val state = MutableStateFlow(
         AssistantState(
             autonomyMode = AssistantAutonomyMode.fromKey(container.settings.assistantAutonomyMode.value),
+            thinkingDisplayMode = ThinkingDisplayMode.fromKey(container.settings.assistantThinkingDisplay.value),
             webEnabled = container.settings.assistantWebEnabled.value,
         ),
     )
+    /**
+     * Dedicated high-frequency streaming overlay isolated from [state] so token & reasoning deltas
+     * only recompose the single active streaming message instead of the entire AI screen.
+     */
+    val streaming = MutableStateFlow<StreamingOverlay?>(null)
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private var request: Job? = null
     private val proposalOwners = mutableMapOf<String, AssistantTools>()
@@ -217,6 +237,75 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         notices.tryEmit(if (enabled) "已开启「联网参考」：AI 可只读抓取你指定的公开网址" else "已关闭「联网参考」")
     }
 
+    fun setThinkingDisplayMode(mode: ThinkingDisplayMode) {
+        container.settings.setAssistantThinkingDisplay(mode.key)
+        state.value = state.value.copy(thinkingDisplayMode = mode)
+        notices.tryEmit(
+            when (mode) {
+                ThinkingDisplayMode.FULL -> "思考显示：完整展开过程与步骤"
+                ThinkingDisplayMode.COMPACT -> "思考显示：精简摘要模式（默认折叠）"
+                ThinkingDisplayMode.OFF -> "思考显示：已关闭思考过程展示"
+            },
+        )
+    }
+
+    fun exportConversationHtml(context: Context, uri: Uri, conversation: AssistantConversation, model: String) {
+        if (container.settings.hideAmounts.value && "assets" in conversation.scopes) {
+            notices.tryEmit("含资产资料的对话已隐藏，请先显示金额后再导出")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val html = withContext(Dispatchers.Default) {
+                    AssistantHtmlExporter.export(conversation, model = model)
+                }
+                withContext(Dispatchers.IO) {
+                    val out = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw java.io.IOException("无法写入所选文件位置")
+                    out.use { it.write(html.toByteArray(Charsets.UTF_8)) }
+                }
+                notices.emit("已导出完整对话（HTML 格式）")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notices.emit("导出失败：${e.message ?: "请检查存储权限后重试"}")
+            }
+        }
+    }
+
+    fun shareConversationHtml(context: Context, conversation: AssistantConversation, model: String) {
+        if (container.settings.hideAmounts.value && "assets" in conversation.scopes) {
+            notices.tryEmit("含资产资料的对话已隐藏，请先显示金额后再分享")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val fileName = AssistantHtmlExporter.suggestedFileName(conversation)
+                val html = withContext(Dispatchers.Default) {
+                    AssistantHtmlExporter.export(conversation, model = model)
+                }
+                val file = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                    dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+                    java.io.File(dir, fileName).apply { writeText(html, Charsets.UTF_8) }
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                    .setType("text/html")
+                    .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    .putExtra(android.content.Intent.EXTRA_SUBJECT, conversation.title.ifBlank { "日盈 AI 对话导出" })
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val chooser = android.content.Intent.createChooser(send, "分享完整对话（HTML）")
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notices.emit("分享失败：${e.message ?: "请重试"}")
+            }
+        }
+    }
+
     fun addContextPin(pin: AssistantContextPin) {
         if (state.value.contextPins.any { it.kind == pin.kind && it.id == pin.id }) return
         state.value = state.value.copy(contextPins = (state.value.contextPins + pin).take(6))
@@ -318,6 +407,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         val conversation = state.value.current ?: return
         val answerId = newId()
         val turnId = newId()
+        val sentAt = AppClock.millis()
         val displayQuestion = if (pins.isEmpty()) question else {
             pins.joinToString(" ") { "@${it.title}" } + "\n" + question
         }
@@ -325,8 +415,8 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             it.copy(
                 title = if (it.messages.isEmpty()) question.take(32) else it.title,
                 messages = (it.messages +
-                    AssistantMessage(newId(), "user", displayQuestion, attachmentLabels = attached.map { a -> a.label }) +
-                    AssistantMessage(answerId, "assistant", "", status = "streaming", turnId = turnId)).takeLast(60),
+                    AssistantMessage(newId(), "user", displayQuestion, attachmentLabels = attached.map { a -> a.label }, createdAt = sentAt) +
+                    AssistantMessage(answerId, "assistant", "", status = "streaming", turnId = turnId, createdAt = sentAt)).takeLast(60),
             )
         }
         state.value = state.value.copy(
@@ -334,6 +424,11 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             attachments = emptyList(),
             contextPins = emptyList(),
             busy = true,
+            progress = "正在思考…",
+        )
+        streaming.value = StreamingOverlay(
+            conversationId = conversation.id,
+            messageId = answerId,
             progress = "正在思考…",
         )
         persist()
@@ -352,7 +447,11 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         )
         val gateway = container.ai.assistantSession { tools.tools() }
         request = launchBound {
+            var latestText = ""
             var latestReasoning = ""
+            var lastReceiptCount = 0
+            var lastCardCount = 0
+            val liveSteps = linkedMapOf<String, AssistantToolStep>()
             try {
                 val history = (conversation.messages.filter { it.status == "complete" }.map(::modelTurn) +
                     AiAgent.Turn("user", displayQuestion, attachments = attached)).takeLast(20)
@@ -361,7 +460,6 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                 var previewAt = 0L
                 var reasoningAt = 0L
                 var savedPreviewAt = 0L
-                val liveSteps = linkedMapOf<String, AssistantToolStep>()
                 val reply = AssistantAgent.runWithTrace(
                     history = history,
                     tools = tools.tools(),
@@ -386,42 +484,61 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     },
                     onText = { partial ->
                         withContext(Dispatchers.Main.immediate) {
+                            if (partial == latestText) return@withContext
+                            latestText = partial
                             val now = System.nanoTime()
-                            if (partial.isEmpty() || previewAt == 0L || now - previewAt >= 32_000_000L) {
-                                updateMessage(conversation.id, answerId) { it.copy(text = partial) }
+                            if (partial.isEmpty() || previewAt == 0L || now - previewAt >= 80_000_000L) {
+                                val cur = streaming.value
+                                if (cur != null && cur.messageId == answerId && cur.text != partial) {
+                                    streaming.value = cur.copy(text = partial)
+                                }
                                 previewAt = if (partial.isEmpty()) 0L else now
                             }
-                            if (partial.isNotEmpty() && (savedPreviewAt == 0L || now - savedPreviewAt >= 1_500_000_000L)) {
-                                persist()
+                            if (partial.isNotEmpty() && (savedPreviewAt == 0L || now - savedPreviewAt >= 3_000_000_000L)) {
+                                persistStreamingSnapshot(conversation.id, answerId, latestText, latestReasoning, liveSteps.values.toList())
                                 savedPreviewAt = now
                             }
                         }
                     },
                     onReasoning = { thought ->
                         withContext(Dispatchers.Main.immediate) {
+                            if (thought == latestReasoning) return@withContext
                             latestReasoning = thought
                             val now = System.nanoTime()
-                            if (reasoningAt == 0L || now - reasoningAt >= 64_000_000L) {
-                                updateMessage(conversation.id, answerId) { it.copy(reasoning = thought) }
-                                state.value = state.value.copy(progress = "深度思考中…")
+                            if (reasoningAt == 0L || now - reasoningAt >= 120_000_000L) {
+                                val cur = streaming.value
+                                if (cur != null && cur.messageId == answerId) {
+                                    streaming.value = cur.copy(reasoning = thought, progress = "深度思考中…")
+                                }
                                 reasoningAt = now
                             }
                         }
                     },
                     onTool = { name ->
                         withContext(Dispatchers.Main.immediate) {
-                            state.value = state.value.copy(progress = toolLabel(name))
+                            val label = toolLabel(name)
+                            val cur = streaming.value
+                            if (cur != null && cur.messageId == answerId && cur.progress != label) {
+                                streaming.value = cur.copy(progress = label)
+                            }
                         }
                     },
                     onStep = { step ->
                         withContext(Dispatchers.Main.immediate) {
                             liveSteps[step.id] = step
-                            updateMessage(conversation.id, answerId) {
-                                it.copy(
-                                    steps = liveSteps.values.toList(),
-                                    receipts = tools.receipts,
-                                    cards = tools.cards,
-                                )
+                            val stepsList = liveSteps.values.toList()
+                            val cur = streaming.value
+                            if (cur != null && cur.messageId == answerId) {
+                                streaming.value = cur.copy(steps = stepsList)
+                            }
+                            val nextReceipts = tools.receipts
+                            val nextCards = tools.cards
+                            if (nextReceipts.size != lastReceiptCount || nextCards.size != lastCardCount) {
+                                lastReceiptCount = nextReceipts.size
+                                lastCardCount = nextCards.size
+                                updateMessage(conversation.id, answerId) {
+                                    it.copy(receipts = nextReceipts, cards = nextCards)
+                                }
                             }
                         }
                     },
@@ -447,26 +564,33 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     )
                 }
             } catch (e: CancellationException) {
+                val finalSteps = liveSteps.values.map { s -> if (s.status == "running") s.copy(status = "error") else s }
                 updateMessage(conversation.id, answerId) { msg ->
                     msg.copy(
+                        text = latestText.ifBlank { msg.text },
                         reasoning = latestReasoning.ifBlank { msg.reasoning },
                         receipts = tools.receipts,
+                        cards = tools.cards,
                         status = "interrupted",
-                        steps = msg.steps.map { s -> if (s.status == "running") s.copy(status = "error") else s },
+                        steps = finalSteps,
                     )
                 }
                 throw e
             } catch (e: Exception) {
+                val finalSteps = liveSteps.values.map { s -> if (s.status == "running") s.copy(status = "error") else s }
                 updateMessage(conversation.id, answerId) { msg ->
+                    val baseText = latestText.ifBlank { msg.text }
                     msg.copy(
-                        text = if (msg.text.isBlank()) e.message ?: "请求失败，请重试" else msg.text + "\n\n" + (e.message ?: "生成中断"),
+                        text = if (baseText.isBlank()) e.message ?: "请求失败，请重试" else baseText + "\n\n" + (e.message ?: "生成中断"),
                         reasoning = latestReasoning.ifBlank { msg.reasoning },
                         receipts = tools.receipts,
+                        cards = tools.cards,
                         status = "error",
-                        steps = msg.steps.map { s -> if (s.status == "running") s.copy(status = "error") else s },
+                        steps = finalSteps,
                     )
                 }
             } finally {
+                streaming.value = null
                 state.value = state.value.copy(busy = false, progress = "")
                 persist()
                 refreshAuxiliaryData()
@@ -818,6 +942,31 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         })
     }
 
+    private fun persistStreamingSnapshot(
+        conversationId: String,
+        messageId: String,
+        text: String,
+        reasoning: String,
+        steps: List<AssistantToolStep>,
+    ) {
+        if (!state.value.loaded || loadFailed) return
+        val snapshot = state.value.conversations.map { c ->
+            if (c.id != conversationId) c else c.copy(
+                updatedAt = AppClock.millis(),
+                messages = c.messages.map { m ->
+                    if (m.id != messageId) m else m.copy(text = text, reasoning = reasoning, steps = steps)
+                },
+            )
+        }.sortedByDescending { it.updatedAt }
+        viewModelScope.launch {
+            try {
+                persistence.withLock { container.assistantHistory.save(snapshot) }
+                if (state.value.storageError != null) state.value = state.value.copy(storageError = null)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { state.value = state.value.copy(storageError = e.message ?: "对话未能保存到手机") }
+        }
+    }
+
     private fun persist() {
         if (!state.value.loaded || loadFailed) return
         val visibleProposals = state.value.conversations.flatMap { it.messages }.flatMap { it.proposals }.mapTo(HashSet()) { it.id }
@@ -828,7 +977,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         viewModelScope.launch {
             try {
                 persistence.withLock { container.assistantHistory.save(snapshot) }
-                state.value = state.value.copy(storageError = null)
+                if (state.value.storageError != null) state.value = state.value.copy(storageError = null)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { state.value = state.value.copy(storageError = e.message ?: "对话未能保存到手机") }
         }

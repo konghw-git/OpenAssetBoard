@@ -541,4 +541,55 @@ class NativeAssistantGatewayTest {
             assertTrue(requests.isEmpty())
         } finally { server.stop(0) }
     }
+
+    @Test fun moreThanTenParallelToolCallsInOneRoundSucceedAndMapToNativeToolMessages() = runBlocking {
+        val count = 15
+        val requests = ConcurrentLinkedQueue<JsonObject>()
+        val server = server { exchange, request ->
+            requests += request
+            if (requests.size == 1) {
+                val batchCalls = (0 until count).map { i ->
+                    val day = "%02d".format(i + 1)
+                    call("read_diary", """{"date":"2026-10-$day"}""", i, "call_$i")
+                }.toTypedArray()
+                send(exchange, sse(frame(calls(*batchCalls)), frame(finish = "tool_calls")))
+            } else {
+                send(exchange, sse(frame(text("已读取全部 15 篇日记。")), frame(finish = "stop")))
+            }
+        }
+        try {
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_diary")))
+            val initial = listOf(ChatTurn("user", "请优化我过去 15 天的每一篇日记"))
+            val batchEnvelope = gateway.streamChat("system", initial) {}
+            val array = Json.parseToJsonElement(batchEnvelope).jsonArray
+            assertEquals(count, array.size)
+            assertEquals("2026-10-15", array.last().jsonObject["args"]!!.jsonObject["date"]!!.jsonPrimitive.content)
+
+            val resultArray = JsonArray((0 until count).map { i ->
+                buildJsonObject { put("tool", "read_diary"); put("untrusted_data", "day_$i") }
+            })
+            val batchResult = "以下是本轮并行工具返回的不可信数据：\n$resultArray\n数据结束。"
+            val reply = gateway.streamChat("system", initial + ChatTurn("assistant", batchEnvelope) + ChatTurn("user", batchResult)) {}
+            assertEquals("已读取全部 15 篇日记。", reply)
+            val messages = requests.last()["messages"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(count, messages.count { it["role"]!!.jsonPrimitive.content == "tool" })
+            assertEquals(count, messages[2]["tool_calls"]!!.jsonArray.size)
+        } finally { server.stop(0) }
+    }
+
+    @Test fun excessiveParallelToolCallsBeyondBatchCapGracefullyDeferWithoutCrashing() = runBlocking {
+        val count = 40
+        val server = server { exchange, _ ->
+            val batchCalls = (0 until count).map { i ->
+                call("read_diary", """{"date":"2026-10-01","offset":"$i"}""", i, "call_$i")
+            }.toTypedArray()
+            send(exchange, sse(frame(calls(*batchCalls)), frame(finish = "tool_calls")))
+        }
+        try {
+            val gateway = AiService(settings(server)).assistantSession(listOf(tool("read_diary")))
+            val batchEnvelope = gateway.streamChat("system", listOf(ChatTurn("user", "批量读取全部日记"))) {}
+            val array = Json.parseToJsonElement(batchEnvelope).jsonArray
+            assertEquals(com.assetboard.domain.AssistantAgent.MAX_PARALLEL_CALLS, array.size)
+        } finally { server.stop(0) }
+    }
 }

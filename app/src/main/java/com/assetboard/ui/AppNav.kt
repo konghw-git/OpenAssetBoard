@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,9 +86,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -104,6 +107,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.assetboard.AppContainer
+import com.assetboard.R
 import com.assetboard.data.Epoch
 import com.assetboard.domain.LedgerException
 import com.assetboard.ui.account.AccountDetailScreen
@@ -703,8 +707,26 @@ private fun TabBar(pager: PagerState, backdrop: Backdrop, onSelect: (Int) -> Uni
                         scaleX = s; scaleY = s
                         translationY = -1.5.dp.toPx() * near
                     }) {
-                        Icon(tab.icon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - proximity() })
-                        Icon(tab.selectedIcon, null, tint = cs.primary, modifier = Modifier.size(22.dp).graphicsLayer { alpha = proximity() })
+                        if (tab == Tab.AI) {
+                            Icon(
+                                painterResource(R.drawable.ic_gain_mark),
+                                null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - proximity() },
+                            )
+                            Image(
+                                painterResource(R.drawable.ic_gain_brand_icon),
+                                null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .graphicsLayer { alpha = proximity() },
+                            )
+                        } else {
+                            Icon(tab.icon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp).graphicsLayer { alpha = 1f - proximity() })
+                            Icon(tab.selectedIcon, null, tint = cs.primary, modifier = Modifier.size(22.dp).graphicsLayer { alpha = proximity() })
+                        }
                     }
                     Spacer(Modifier.height(1.dp))
                     Text(tab.label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)

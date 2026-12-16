@@ -43,6 +43,7 @@ import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantExecutionReceipt
 import com.assetboard.domain.AssistantGenerativeCard
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.ThinkingDisplayMode
 import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
@@ -168,62 +169,72 @@ internal fun GenerativeCardView(
 
         "todo_list" -> {
             // Interactive Todo Checklist Card: direct checkbox manipulation right inside chat!
-            SectionCard(contentPadding = PaddingValues(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.TaskAlt, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(card.title, style = MaterialTheme.typography.titleSmall)
-                        if (card.subtitle.isNotBlank()) {
-                            Text(card.subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            val pal = assistantPalette
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = pal.replyCard,
+                border = BorderStroke(0.75.dp, pal.replyBorder),
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.TaskAlt, null, tint = pal.brandEmerald, modifier = Modifier.size(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(card.title, style = MaterialTheme.typography.titleSmall, color = pal.replyText)
+                            if (card.subtitle.isNotBlank()) {
+                                Text(card.subtitle, style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                card.items.forEachIndexed { idx, item ->
-                    if (idx > 0) RowDivider(startIndent = 38.dp)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = item.checked,
-                            onCheckedChange = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleTodo(item.id)
-                            },
-                            enabled = enabled,
-                            modifier = Modifier.size(36.dp).semantics { contentDescription = "勾选待办：${item.title}" },
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Column(
+                    Spacer(Modifier.height(6.dp))
+                    card.items.forEachIndexed { idx, item ->
+                        if (idx > 0) RowDivider(startIndent = 38.dp)
+                        Row(
                             Modifier
-                                .weight(1f)
-                                .clickable { onSource(AssistantSource("todo", item.id, item.title)) },
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    item.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
-                                    ),
-                                    color = if (item.checked) cs.onSurfaceVariant else cs.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (item.important) {
-                                    Icon(Icons.Outlined.Star, null, tint = cs.secondary, modifier = Modifier.size(14.dp))
+                            Checkbox(
+                                checked = item.checked,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleTodo(item.id)
+                                },
+                                enabled = enabled,
+                                colors = CheckboxDefaults.colors(checkedColor = pal.brandEmerald),
+                                modifier = Modifier.size(36.dp).semantics { contentDescription = "勾选待办：${item.title}" },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clickable { onSource(AssistantSource("todo", item.id, item.title)) },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        item.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
+                                        ),
+                                        color = if (item.checked) pal.actionMuted else pal.replyText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (item.important) {
+                                        Icon(Icons.Outlined.Star, null, tint = cs.secondary, modifier = Modifier.size(14.dp))
+                                    }
                                 }
-                            }
-                            if (item.subtitle.isNotBlank()) {
-                                Text(
-                                    item.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (item.tone == "loss") cs.error else cs.onSurfaceVariant,
-                                )
+                                if (item.subtitle.isNotBlank()) {
+                                    Text(
+                                        item.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.tone == "loss") cs.error else pal.actionMuted,
+                                    )
+                                }
                             }
                         }
                     }
@@ -233,70 +244,79 @@ internal fun GenerativeCardView(
 
         else -> {
             // Bill Summary or Life Pulse compact native card
-            SectionCard(contentPadding = PaddingValues(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        if (card.kind == "bill_summary") Icons.AutoMirrored.Outlined.ReceiptLong else Icons.Outlined.FavoriteBorder,
-                        null,
-                        tint = cs.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(card.title, style = MaterialTheme.typography.titleSmall)
-                        if (card.subtitle.isNotBlank()) {
-                            Text(card.subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            val pal = assistantPalette
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = pal.replyCard,
+                border = BorderStroke(0.75.dp, pal.replyBorder),
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            if (card.kind == "bill_summary") Icons.AutoMirrored.Outlined.ReceiptLong else Icons.Outlined.FavoriteBorder,
+                            null,
+                            tint = pal.brandEmerald,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(card.title, style = MaterialTheme.typography.titleSmall, color = pal.replyText)
+                            if (card.subtitle.isNotBlank()) {
+                                Text(card.subtitle, style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                            }
+                        }
+                        card.source?.let { src ->
+                            IconButton(onClick = { onSource(src) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "打开详情", tint = pal.actionMuted, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
-                    card.source?.let { src ->
-                        IconButton(onClick = { onSource(src) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "打开详情", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    if (card.metrics.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            card.metrics.forEach { m ->
+                                Column {
+                                    Text(m.label, style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                                    Text(
+                                        if (hidden && card.kind == "bill_summary") "****" else m.value,
+                                        style = MaterialTheme.typography.titleSmall.merge(NumberStyle).copy(fontWeight = FontWeight.SemiBold),
+                                        color = when (m.tone) {
+                                            "gain" -> extra.gain
+                                            "loss" -> extra.loss
+                                            "accent" -> pal.brandEmerald
+                                            else -> pal.replyText
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-                if (card.metrics.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        card.metrics.forEach { m ->
-                            Column {
-                                Text(m.label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    if (card.items.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        RowDivider(startIndent = 0.dp)
+                        card.items.forEachIndexed { idx, item ->
+                            if (idx > 0) RowDivider(startIndent = 0.dp)
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.title, style = MaterialTheme.typography.bodySmall, color = pal.replyText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (item.subtitle.isNotBlank()) {
+                                        Text(item.subtitle, style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                                    }
+                                }
                                 Text(
-                                    if (hidden && card.kind == "bill_summary") "****" else m.value,
-                                    style = MaterialTheme.typography.titleSmall.merge(NumberStyle).copy(fontWeight = FontWeight.SemiBold),
-                                    color = when (m.tone) {
+                                    if (hidden && card.kind == "bill_summary") "****" else item.trailing,
+                                    style = MaterialTheme.typography.bodySmall.merge(NumberStyle).copy(fontWeight = FontWeight.Medium),
+                                    color = when (item.tone) {
                                         "gain" -> extra.gain
                                         "loss" -> extra.loss
-                                        "accent" -> cs.primary
-                                        else -> cs.onSurface
+                                        else -> pal.replyText
                                     },
                                 )
                             }
-                        }
-                    }
-                }
-                if (card.items.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    RowDivider(startIndent = 0.dp)
-                    card.items.forEachIndexed { idx, item ->
-                        if (idx > 0) RowDivider(startIndent = 0.dp)
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(item.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (item.subtitle.isNotBlank()) {
-                                    Text(item.subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                                }
-                            }
-                            Text(
-                                if (hidden && card.kind == "bill_summary") "****" else item.trailing,
-                                style = MaterialTheme.typography.bodySmall.merge(NumberStyle).copy(fontWeight = FontWeight.Medium),
-                                color = when (item.tone) {
-                                    "gain" -> extra.gain
-                                    "loss" -> extra.loss
-                                    else -> cs.onSurface
-                                },
-                            )
                         }
                     }
                 }
@@ -315,14 +335,14 @@ internal fun ExecutionReceiptCard(
     onRedo: () -> Unit,
     onSource: (AssistantSource) -> Unit,
 ) {
-    val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (receipt.reverted) cs.surfaceContainerLow.copy(alpha = 0.7f) else cs.primaryContainer.copy(alpha = 0.34f),
+        color = if (receipt.reverted) pal.replyCard.copy(alpha = 0.72f) else pal.pillActiveFill,
         border = BorderStroke(
-            0.5.dp,
-            if (receipt.reverted) cs.outlineVariant.copy(alpha = 0.55f) else cs.primary.copy(alpha = 0.25f),
+            0.75.dp,
+            if (receipt.reverted) pal.replyBorder else pal.pillActiveBorder,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -334,19 +354,19 @@ internal fun ExecutionReceiptCard(
             Icon(
                 if (receipt.reverted) Icons.Outlined.History else Icons.Outlined.CheckCircleOutline,
                 null,
-                tint = if (receipt.reverted) cs.onSurfaceVariant else cs.primary,
+                tint = if (receipt.reverted) pal.actionMuted else pal.brandEmerald,
                 modifier = Modifier.size(18.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     if (receipt.reverted) "${receipt.title} · 已撤回" else receipt.title,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (receipt.reverted) cs.onSurfaceVariant else cs.onSurface,
+                    color = if (receipt.reverted) pal.actionMuted else pal.replyText,
                 )
                 Text(
                     receipt.summary,
                     style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
+                    color = pal.actionMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -356,7 +376,7 @@ internal fun ExecutionReceiptCard(
                     onClick = { onSource(receipt.sources.first()) },
                     modifier = Modifier.size(34.dp),
                 ) {
-                    Icon(Icons.Outlined.OpenInNew, "打开记录", tint = cs.primary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.OpenInNew, "打开记录", tint = pal.brandEmerald, modifier = Modifier.size(16.dp))
                 }
             }
             FilledTonalButton(
@@ -366,6 +386,10 @@ internal fun ExecutionReceiptCard(
                 },
                 enabled = !busy,
                 shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = pal.starterAssetBg,
+                    contentColor = pal.starterAssetFg,
+                ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = Modifier.heightIn(min = 32.dp),
             ) {
@@ -406,79 +430,90 @@ internal fun ActionProposalGroup(
         val selectedActions = pending.filter { it.id in checkedIds }
         val anyBusy = !canApply || pending.any { it.id in applying }
 
-        SectionCard(contentPadding = PaddingValues(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(
-                    if (hasHighRisk) Icons.Outlined.WarningAmber else Icons.Outlined.FactCheck,
-                    null,
-                    tint = if (hasHighRisk) cs.error else cs.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    "待确认批量操作（${pending.size} 项）",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                if (hasHighRisk) {
-                    Surface(shape = RoundedCornerShape(50), color = cs.errorContainer) {
+        val pal = assistantPalette
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = pal.replyCard,
+            border = BorderStroke(0.75.dp, if (hasHighRisk) cs.error.copy(alpha = 0.4f) else pal.replyBorder),
+            shadowElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (hasHighRisk) Icons.Outlined.WarningAmber else Icons.Outlined.FactCheck,
+                        null,
+                        tint = if (hasHighRisk) cs.error else pal.brandEmerald,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        "待确认批量操作（${pending.size} 项）",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = pal.replyText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasHighRisk) {
+                        Surface(shape = RoundedCornerShape(50), color = cs.errorContainer) {
+                            Text(
+                                "含删除/高危",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                pending.forEachIndexed { idx, action ->
+                    if (idx > 0) RowDivider(startIndent = 38.dp)
+                    val checked = action.id in checkedIds
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                checkedIds = if (isChecked) checkedIds + action.id else checkedIds - action.id
+                            },
+                            enabled = !anyBusy,
+                            colors = CheckboxDefaults.colors(checkedColor = pal.brandEmerald),
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(action.title, style = MaterialTheme.typography.labelLarge, color = pal.replyText)
+                                if (action.riskTier == "high") {
+                                    Text("高危", style = MaterialTheme.typography.labelSmall, color = cs.error)
+                                }
+                            }
+                            Text(action.summary, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { onRejectSingle(action) }, enabled = !anyBusy, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.Close, "放弃此项", tint = pal.actionMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onConfirmBatch(selectedActions) },
+                        enabled = !anyBusy && selectedActions.isNotEmpty(),
+                        colors = if (selectedActions.any { it.riskTier == "high" }) {
+                            ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
+                        } else ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
+                        shape = RoundedCornerShape(50),
+                    ) {
                         Text(
-                            "含删除/高危",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            if (selectedActions.size == pending.size) "全部确认执行 (${pending.size})"
+                            else "仅执行已选 (${selectedActions.size}/${pending.size})",
                         )
                     }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            pending.forEachIndexed { idx, action ->
-                if (idx > 0) RowDivider(startIndent = 38.dp)
-                val checked = action.id in checkedIds
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = checked,
-                        onCheckedChange = { isChecked ->
-                            checkedIds = if (isChecked) checkedIds + action.id else checkedIds - action.id
-                        },
+                    TextButton(
+                        onClick = { pending.forEach(onRejectSingle) },
                         enabled = !anyBusy,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(action.title, style = MaterialTheme.typography.labelLarge)
-                            if (action.riskTier == "high") {
-                                Text("高危", style = MaterialTheme.typography.labelSmall, color = cs.error)
-                            }
-                        }
-                        Text(action.summary, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = { onRejectSingle(action) }, enabled = !anyBusy, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, "放弃此项", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                    }
+                    ) { Text("全部放弃") }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { onConfirmBatch(selectedActions) },
-                    enabled = !anyBusy && selectedActions.isNotEmpty(),
-                    colors = if (selectedActions.any { it.riskTier == "high" }) {
-                        ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
-                    } else ButtonDefaults.buttonColors(),
-                    shape = RoundedCornerShape(50),
-                ) {
-                    Text(
-                        if (selectedActions.size == pending.size) "全部确认执行 (${pending.size})"
-                        else "仅执行已选 (${selectedActions.size}/${pending.size})",
-                    )
-                }
-                TextButton(
-                    onClick = { pending.forEach(onRejectSingle) },
-                    enabled = !anyBusy,
-                ) { Text("全部放弃") }
             }
         }
         nonPending.forEach { action ->
@@ -513,6 +548,7 @@ internal fun RiskTieredProposalCard(
     onReject: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
     val isHighRisk = action.riskTier == "high"
     val icon = when {
         isHighRisk -> Icons.Outlined.DeleteOutline
@@ -521,85 +557,94 @@ internal fun RiskTieredProposalCard(
         action.kind.contains("note") -> Icons.Outlined.AutoStories
         else -> Icons.Outlined.AutoAwesome
     }
-    SectionCard(contentPadding = PaddingValues(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, null, tint = if (isHighRisk) cs.error else cs.primary, modifier = Modifier.size(18.dp))
-            Text(action.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (isHighRisk && status == "pending") {
-                Surface(shape = RoundedCornerShape(50), color = cs.errorContainer) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = pal.replyCard,
+        border = BorderStroke(0.75.dp, if (isHighRisk) cs.error.copy(alpha = 0.4f) else pal.replyBorder),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(icon, null, tint = if (isHighRisk) cs.error else pal.brandEmerald, modifier = Modifier.size(18.dp))
+                Text(action.title, style = MaterialTheme.typography.titleSmall, color = pal.replyText, modifier = Modifier.weight(1f))
+                if (isHighRisk && status == "pending") {
+                    Surface(shape = RoundedCornerShape(50), color = cs.errorContainer) {
+                        Text(
+                            "需确认 · 可撤回",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                } else {
                     Text(
-                        "需确认 · 可撤回",
+                        when (status) {
+                            "applied" -> "已执行"
+                            "rejected" -> "已放弃"
+                            "pending" -> "待确认"
+                            else -> "已过期"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = cs.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        color = if (status == "applied") pal.brandEmerald else pal.actionMuted,
                     )
                 }
-            } else {
-                Text(
-                    when (status) {
-                        "applied" -> "已执行"
-                        "rejected" -> "已放弃"
-                        "pending" -> "待确认"
-                        else -> "已过期"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (status == "applied") cs.primary else cs.onSurfaceVariant,
-                )
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        action.fields.forEach { (k, v) ->
-            if (v.isNotBlank()) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(k, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.widthIn(min = 56.dp))
-                    Text(v, style = MaterialTheme.typography.bodySmall, color = cs.onSurface, modifier = Modifier.weight(1f))
-                }
-            }
-        }
-        // Inline Diff block for content edits (note patch/replace, bill update, valuation update)
-        if (!action.diffBefore.isNullOrBlank() || !action.diffAfter.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = cs.surfaceContainerLow,
-                border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!action.diffBefore.isNullOrBlank()) {
-                        Text(
-                            "- ${action.diffBefore}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.error,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.error.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                    if (!action.diffAfter.isNullOrBlank()) {
-                        Text(
-                            "+ ${action.diffAfter}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.primary,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.primary.copy(alpha = 0.10f)).padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+            action.fields.forEach { (k, v) ->
+                if (v.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(k, style = MaterialTheme.typography.labelMedium, color = pal.actionMuted, modifier = Modifier.widthIn(min = 56.dp))
+                        Text(v, style = MaterialTheme.typography.bodySmall, color = pal.replyText, modifier = Modifier.weight(1f))
                     }
                 }
             }
-        }
-        if (status == "pending") {
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onConfirm,
-                    enabled = !busy,
-                    colors = if (isHighRisk) ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError) else ButtonDefaults.buttonColors(),
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                ) { Text("确认执行") }
-                TextButton(onClick = onReject, enabled = !busy) { Text("放弃") }
+            // Inline Diff block for content edits (note patch/replace, bill update, valuation update)
+            if (!action.diffBefore.isNullOrBlank() || !action.diffAfter.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = pal.codeBg,
+                    border = BorderStroke(0.5.dp, pal.replyBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!action.diffBefore.isNullOrBlank()) {
+                            Text(
+                                "- ${action.diffBefore}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.error,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.error.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (!action.diffAfter.isNullOrBlank()) {
+                            Text(
+                                "+ ${action.diffAfter}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = pal.brandEmerald,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(pal.brandEmerald.copy(alpha = 0.10f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (status == "pending") {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onConfirm,
+                        enabled = !busy,
+                        colors = if (isHighRisk) ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
+                        else ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    ) { Text("确认执行") }
+                    TextButton(onClick = onReject, enabled = !busy) { Text("放弃") }
+                }
             }
         }
     }
@@ -617,11 +662,12 @@ internal fun ComposerSuggestionTray(
     onPickPin: (AssistantContextPin) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = cs.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.65f)),
+        color = pal.replyCard,
+        border = BorderStroke(0.75.dp, pal.replyBorder),
+        shadowElevation = 2.dp,
         modifier = Modifier.fillMaxWidth().heightIn(max = 148.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -629,11 +675,11 @@ internal fun ComposerSuggestionTray(
                 Text(
                     if (mode == "slash") "快捷指令" else "引用本地记录（直注上下文）",
                     style = MaterialTheme.typography.labelMedium,
-                    color = cs.primary,
+                    color = pal.brandEmerald,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Outlined.Close, "关闭提示", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Close, "关闭提示", tint = pal.actionMuted, modifier = Modifier.size(16.dp))
                 }
             }
             if (mode == "slash") {
@@ -648,7 +694,7 @@ internal fun ComposerSuggestionTray(
                     filtered.forEach { wf ->
                         SuggestionChip(
                             onClick = { onPickSlash(wf) },
-                            icon = { Icon(wf.icon, null, modifier = Modifier.size(15.dp), tint = cs.primary) },
+                            icon = { Icon(wf.icon, null, modifier = Modifier.size(15.dp), tint = pal.brandEmerald) },
                             label = { Text("${wf.command} ${wf.label}", style = MaterialTheme.typography.labelMedium) },
                         )
                     }
@@ -658,7 +704,7 @@ internal fun ComposerSuggestionTray(
                     query.isBlank() || it.title.contains(query, ignoreCase = true)
                 }
                 if (filtered.isEmpty()) {
-                    Text("没有匹配的本地记录", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text("没有匹配的本地记录", style = MaterialTheme.typography.bodySmall, color = pal.actionMuted)
                 } else {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -798,15 +844,20 @@ internal fun TimeMachineSheet(
 @Composable
 internal fun AgentControlSheet(
     autonomyMode: AssistantAutonomyMode,
+    thinkingDisplayMode: ThinkingDisplayMode,
     webEnabled: Boolean,
     networkEnabled: Boolean,
     memories: List<AssistantMemoryItem>,
+    canExportCurrent: Boolean = false,
     onMode: (AssistantAutonomyMode) -> Unit,
+    onThinkingDisplayMode: (ThinkingDisplayMode) -> Unit,
     onWebToggle: (Boolean) -> Unit,
     onOpenMemorySheet: () -> Unit,
+    onShareCurrentHtml: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val pal = assistantPalette
     GlassSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp),
@@ -823,13 +874,59 @@ internal fun AgentControlSheet(
                     val selected = autonomyMode == mode
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (selected) cs.primaryContainer.copy(alpha = 0.48f) else cs.surfaceContainerLow,
-                        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.55f)),
+                        color = if (selected) pal.pillActiveFill else cs.surfaceContainerLow,
+                        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) pal.brandEmerald else cs.outlineVariant.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onMode(mode) },
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected) cs.primary else cs.onSurface)
+                            Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected) pal.brandEmerald else cs.onSurface)
                             Text(desc, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            RowDivider(startIndent = 0.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("思考过程显示", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "控制深度思考与本地操作轨迹的展示程度（导出的完整 HTML 始终保留可折叠记录）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThinkingDisplayMode.entries.forEach { tm ->
+                        val active = thinkingDisplayMode == tm
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) pal.thinkingCard else cs.surfaceContainerLow,
+                            border = BorderStroke(if (active) 1.dp else 0.5.dp, if (active) pal.thinkingAccent else cs.outlineVariant.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onThinkingDisplayMode(tm) },
+                        ) {
+                            Column(
+                                Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    tm.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) pal.thinkingAccent else cs.onSurface,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    when (tm) {
+                                        ThinkingDisplayMode.FULL -> "思考时展开"
+                                        ThinkingDisplayMode.COMPACT -> "单行折叠"
+                                        ThinkingDisplayMode.OFF -> "完全隐藏"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -866,6 +963,25 @@ internal fun AgentControlSheet(
                     Text("透明查看、新增或删除 AI 记住的偏好与个人规则", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+            }
+            if (canExportCurrent) {
+                RowDivider(startIndent = 0.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onDismiss(); onShareCurrentHtml() }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Share, null, tint = pal.brandEmerald, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("分享当前完整对话（HTML）", style = MaterialTheme.typography.titleSmall)
+                        Text("生成离线网页并通过系统分享发送到浏览器、微信或电脑", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+                }
             }
         }
     }

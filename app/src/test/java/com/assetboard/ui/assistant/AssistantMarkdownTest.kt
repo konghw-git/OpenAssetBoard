@@ -62,4 +62,29 @@ class AssistantMarkdownTest {
         assertEquals(1, links.size)
         assertEquals("https://gain.magnusk.top/", (links.single().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
     }
+
+    @Test fun incrementalMarkdownCacheMatchesFullParseAcrossStreamingChunksAndFencedCode() {
+        val full = """
+            ### 第一段标题
+
+            这是第一段正文内容。
+
+            ```kotlin
+            val a = 1
+
+            val b = 2
+            ```
+
+            - 要点一
+            - 要点二
+
+            收尾总结段落。
+        """.trimIndent()
+        val cache = IncrementalMarkdownCache()
+        for (len in 1..full.length step 7) {
+            val chunk = full.take(len)
+            assertEquals("Mismatch at length $len", ChatMarkdownParser.parse(chunk), cache.parse(chunk))
+        }
+        assertEquals(ChatMarkdownParser.parse(full), cache.parse(full))
+    }
 }
