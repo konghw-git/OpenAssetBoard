@@ -14,7 +14,7 @@
 
 1. **数据安全与写入闸门**：所有业务写入必须经 `data/` 仓储方法与 `WriteGate.write`（严禁界面层或 Worker 直调 DAO）；恢复、导入、同步落库前全量校验，失败整体回滚。任何数据模型或备份结构变更，必须同步推进 `AppDatabase.SCHEMA_VERSION`、`Migrations`、`MigrationTest`、`BackupManager.FORMAT_VERSION` 与 `BackupFixtureTest`（编译自动导出 `app/schemas/`）。
 2. **纯计算单源口径**：余额、净投入、累计盈亏、净值趋势、健康与热量换算一律写在 `domain/` 纯函数中并配纯 JVM 单测；严禁在 UI 层自行计算或引入第二套口径。
-3. **固定时间与界面验收纪律**：应用代码一律经 `domain/AppClock` 读取时间（门禁自动拦截直接调用 `System.currentTimeMillis()` / `LocalDate.now()` 等）。视觉、动效与交互体验由维护者在本地 WSL Android Studio + `Gain_Pixel_API36` 模拟器（Live Edit）亲自验收；Roborazzi `--shots` 严格按需运行，只比对、严禁擅自运行 `-Proborazzi.test.record=true` 盲录基准，确认是有意视觉改动后仅通过 `scripts/dev-test.sh --accept` 收纳。
+3. **固定时间与界面验收纪律**：应用代码一律经 `domain/AppClock` 读取时间（门禁自动拦截直接调用 `System.currentTimeMillis()` / `LocalDate.now()` 等）。视觉、动效与交互体验由维护者通过真机安装（`./gradlew installDebug` 或 Android Studio 真机调试）亲自验收；Roborazzi `--shots` 严格按需运行，只比对、严禁擅自运行 `-Proborazzi.test.record=true` 盲录基准，确认是有意视觉改动后仅通过 `scripts/dev-test.sh --accept` 收纳。
 4. **测试护栏只增不弱 & 先复现再修复**：修 Bug 必须先写失败复现测试、确认改动前失败后再修复；完整保留既有行为/布局断言，严禁未经用户明确批准删除或放宽测试断言与 `lintRelease` 门禁。
 5. **Web 严格只读、零内联样式与线上部署保护**：`web/` 严禁暴露任何写入路由（如 `PUT /api/sync`），并强制 `style-src 'self'`（前端禁止内联 `style=""` 属性，由 `web/test/server.test.mjs` 守卫）。更新线上 `us-vps:/opt/assetboard-web/` 时只替换 `package.json`、`server.mjs` 与 `public/`，严禁删改预置 `node` 二进制。
 6. **隐私、凭据与仓库安全**：严禁提交真实备份文件、`.env`、签名密钥（`*.jks` / `keystore.properties`）或线上运维文档（`SERVER-OPS.md`）。**未经用户明确指令绝不 `git push` 或发布 Release**；对照旧实现用 `git show HEAD:<path>`，不用 `git stash` / `checkout` 动工作区；提交信息用英文简明祈使句。
@@ -31,9 +31,9 @@
 | 仅改 Web 看板 / 仅改 Go 同步服务 | `(cd web && npm run check && npm test)` · `(cd server && go test ./...)` |
 | **唯一自动化交付门禁（提交 / 发版前必跑）** | `scripts/dev-test.sh --all`（Android 全量逻辑/仓储/UI 行为与布局测试 + `AppClock` 守卫 + `lintRelease` + `web` + `server`，已解耦慢速 Roborazzi 像素比对） |
 | 按需核心页像素截图 / 品牌横幅 | `scripts/dev-test.sh --shots`（按需渲染/比对 5 张核心页截图，或点名用例）· `scripts/dev-test.sh --brand`（重绘 README 横幅与图标） |
-| **本地模拟器实时验收（界面改动 / 发版前）** | `./gradlew installDebug` 或 WSL Android Studio `Run` + Live Edit，在 `Gain_Pixel_API36` 模拟器亲自验收视觉与交互后再发版 |
+| **真机安装验收（界面改动 / 发版前）** | `./gradlew installDebug`（或 `assembleRelease`）安装到真机，亲自验收视觉、动效与核心交互后再发版 |
 
-> 门禁带内容指纹缓存（`*.md` 与 `docs/` 改动不使缓存失效）；如需强制重跑加 `--rerun`。详细避雷清单与本地模拟器配置见 [docs/PITFALLS.md](docs/PITFALLS.md)。
+> 门禁带内容指纹缓存（`*.md` 与 `docs/` 改动不使缓存失效）；如需强制重跑加 `--rerun`。详细避雷清单与环境约束见 [docs/PITFALLS.md](docs/PITFALLS.md)。
 
 ---
 

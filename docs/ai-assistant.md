@@ -27,7 +27,7 @@ AI 入口围绕「提问 / `/` 快捷指令 / `@` 引用 / 识图 → 零轮次�
 ## 测试与验收
 
 - 单元与行为测试：`AssistantHistoryTest`、`AssistantToolsTest`、`AssistantSuperToolsTest`、`RollbackEngineTest`、`NativeAssistantGatewayTest`、`AssistantAgentTest`、`AssistantScreenTest`、`AssistantSuperAgentUiTest`、`AssistantMarkdownTest`、`AppShellTest`。
-- 视觉与交互验收：在本地 `Gain_Pixel_API36` 模拟器（Live Edit）实测流式渲染、生成式卡片与确认卡交互；需要核对核心页像素基线时按需运行 `scripts/dev-test.sh --shots`。
+- 视觉与交互验收：在真机实测流式渲染、生成式卡片与确认卡交互；需要核对核心页像素基线时按需运行 `scripts/dev-test.sh --shots`。
 - 真实模型验收：`AssistantLiveTest`（默认跳过，设置 `ASSETBOARD_LIVE_AI=1` 后读取根目录 `.env` 跑真实接口验收）：
 
 ```sh

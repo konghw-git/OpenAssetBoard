@@ -1,6 +1,6 @@
 # OpenAssetBoard 项目级共享记忆（多 Agent 共用）
 
-**最后更新**：2026-12-16
+**最后更新**：2026-12-17
 **收录原则**：只记**跨会话稳定且难以从代码一眼看出**的事实——权威事实源索引、三端代码地图、持久化边界与构建/部署环境真相。易变的测试总数、截图总数、行号与具体版本号以源码及测试输出为准，不在此抄录。
 
 ---
@@ -69,7 +69,7 @@
 ## 4. 构建、签名与部署环境真相
 
 - **WSL2 工具链**：`scripts/dev-test.sh` 自动加载 `~/.local/share/dev-dl/android-env.sh`（JDK 21 + Android SDK `platforms;android-36` & `android-37.0` + `build-tools;36.1.0`）；首次建机运行 `bash scripts/setup-toolchain.sh`。
-- **本地 IDE 与模拟器验收**：WSL 原生 Linux 版 Android Studio Rabbit 3（`AndroidStudio2026.2.3`，安装于 `~/.local/share/android-studio`，统一入口 `~/.local/bin/android-studio`，自动加载 `~/.config/env/wsl-toolchain.sh` 与 WSLg 环境；4K HiDPI 配置在 `~/.config/Google/AndroidStudio2026.2.3/studio64.vmoptions`：`-Xmx6144m`、`-Dsun.java2d.uiScale=1.75`）搭配官方 KVM 加速 AVD `Gain_Pixel_API36`（`~/.android/avd/Gain_Pixel_API36.avd`，`target=android-36`，`emulator-5554`），在 `Running Devices` 内嵌面板运行并开启 Compose Live Edit 实时热更新；Gradle JDK 必须保持使用 `JAVA_HOME`（JDK 21，`~/.local/jdk/jdk-21.0.13.1+2`），切勿生成 `gradle/gradle-daemon-jvm.properties`（会触发在线下载 JDK 25 并与离线工具链冲突）。
+- **本地 IDE 与界面验收**：WSL 原生 Linux 版 Android Studio Rabbit 3（`AndroidStudio2026.2.3`，安装于 `~/.local/share/android-studio`，统一入口 `~/.local/bin/android-studio`，自动加载 `~/.config/env/wsl-toolchain.sh` 与 WSLg 环境；4K HiDPI 配置在 `~/.config/Google/AndroidStudio2026.2.3/studio64.vmoptions`：`-Xmx6144m`、`-Dsun.java2d.uiScale=1.75`）；**WSL 内不安装本地 Android 模拟器**，界面视觉与交互通过真机安装（`./gradlew installDebug` / `assembleRelease` 或真机 `adb`）与按需 Roborazzi 核心页截图验收。Gradle JDK 必须保持使用 `JAVA_HOME`（JDK 21，`~/.local/jdk/jdk-21.0.13.1+2`），切勿生成 `gradle/gradle-daemon-jvm.properties`（会触发在线下载 JDK 25 并与离线工具链冲突）。
 - **正式签名密钥**：仓库外保存在 `~/.config/asset-board/{release.jks,keystore.properties}`；`scripts/publish-release.sh` 用固定 SHA-256 指纹校验成品 APK 证书，防止签名漂移导致覆盖升级失败。
 - **Mira Git 网关兼容**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` 或 `relay.mirasim.ai`，网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，常规终端下走 `gh auth git-credential`。
 - **线上部署边界（`gain.magnusk.top`）**：US VPS 由 Docker Caddy 在 443 统一接入并分流（`/v1`、`/v1/*`、`/healthz` → Go 同步服务 `127.0.0.1:18090`；其余路径 → Web 看板 `127.0.0.1:18091` 且覆盖 `X-Gain-Client-IP`）。`us-vps:/opt/assetboard-web/node` 为预置 Node 二进制，更新 Web 时严禁删改。

@@ -51,7 +51,7 @@
 ## 界面改动如何验收
 
 1. 先运行 `scripts/dev-test.sh --compile`，再跑相关 Compose 行为、布局与对比度测试。例如 `scripts/dev-test.sh OverviewPresentationTest` 覆盖 320 dp 宽、1.3 倍字号下的大额数字排版、对比度与隐藏金额；输入、焦点、撤销、双击保存与横屏建账（`WelcomeLandscapeTest`）均通过语义、坐标或数据断言验证。
-2. 通过 `./gradlew installDebug` 或 WSL Android Studio `Run` + Live Edit 在本地 `Gain_Pixel_API36` 模拟器实时验收，重点检查首屏信息顺序、长中文/极值/空数据、浅深主题、动效手感、浮层是否遮住内容，以及打开键盘后主操作是否可达。
+2. 通过 `./gradlew installDebug`（或 Android Studio 真机调试）在真机亲自验收，重点检查首屏信息顺序、长中文/极值/空数据、浅深主题、动效手感、浮层是否遮住内容，以及打开键盘后主操作是否可达。
 3. 需要核对核心页像素基线时，按需运行 `scripts/dev-test.sh --shots` 检查 `app/build/outputs/roborazzi/*_actual.png` / `*_compare.png`，确认有意改动后再用 `scripts/dev-test.sh --accept` 接纳。最后运行 `scripts/dev-test.sh --all` 通过自动化交付门禁。[窄屏与呈现测试](../app/src/test/java/com/assetboard/ui/OverviewPresentationTest.kt) · [项目验证流程](../.github/CONTRIBUTING.md)
 
 ## 设计方法参考
