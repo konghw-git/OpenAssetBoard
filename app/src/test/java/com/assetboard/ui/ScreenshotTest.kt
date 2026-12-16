@@ -372,6 +372,11 @@ class ScreenshotTest {
         shot("04-stocktake", c) { StocktakeScreen(snapshotId = null, onBack = noop) }
     }
 
+    @Test fun stocktakeDark() {
+        val c = demoContainer()
+        shot("04b-stocktake-dark", c, dark = true) { StocktakeScreen(snapshotId = null, onBack = noop) }
+    }
+
     @Test fun trend() {
         val c = demoContainer()
         shot("05-trend", c) { TrendScreen(noop, {}, noop) }

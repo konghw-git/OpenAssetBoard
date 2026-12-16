@@ -532,6 +532,7 @@ class AssistantTools internal constructor(
                     summary = "已更新 ${proposal.date} 日记",
                     riskTier = ToolRiskTier.MEDIUM_WRITE.key,
                     sources = listOf(AssistantSource("diary", proposal.date, "${proposal.date} 日记", finalAfter.take(EXCERPT))),
+                    proposalId = proposal.id,
                 )
             }
             DiaryApplyOutcome(result, receipt)
@@ -581,6 +582,7 @@ class AssistantTools internal constructor(
                         riskTier = proposal.riskTier,
                         itemCount = proposal.itemCount,
                         sources = listOfNotNull(raw.source),
+                        proposalId = proposal.id,
                     )
                 }
                 raw.copy(receipt = receipt)

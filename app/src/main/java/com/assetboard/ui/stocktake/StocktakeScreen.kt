@@ -1,16 +1,12 @@
 package com.assetboard.ui.stocktake
 
-import com.assetboard.domain.AppClock
-import com.assetboard.ui.components.RowDivider
-import com.assetboard.ui.components.pressScale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,38 +18,40 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,12 +59,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -74,19 +75,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import com.assetboard.ui.components.LocalHideAmounts
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.assetboard.ui.components.GlassScaffold
-import com.assetboard.ui.components.glassBarColors
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.StocktakeEntry
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerData
 import com.assetboard.domain.Money
@@ -98,20 +98,26 @@ import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
-import com.assetboard.ui.components.MoneyText
-import com.assetboard.ui.components.Pill
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GroupAvatar
+import com.assetboard.ui.components.LocalCurrency
+import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
+import com.assetboard.ui.theme.OnAurora
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.time.LocalDate
-import com.assetboard.ui.components.verticalScrollWithIndicator
 
 data class StockRow(
     val account: Account,
@@ -285,6 +291,7 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     val container = LocalContainer.current
     val vm: StocktakeViewModel = viewModel(key = "stocktake-$snapshotId") { StocktakeViewModel(container, snapshotId) }
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val groupIcons by container.settings.groupIcons.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val invalid = ui.rows.firstOrNull { it.parsed == null }
     val invalidField = remember { FocusRequester() }
@@ -299,7 +306,22 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (ui.editing) "编辑盘点" else "盘点") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (ui.editing) "编辑盘点" else "盘点",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (ui.loaded && ui.rows.isNotEmpty()) {
+                            Text(
+                                "${ui.rows.size} 个账户",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 actions = {
                     if (ui.editing) IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Outlined.Delete, "删除这次盘点") }
@@ -310,14 +332,15 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
         bottomBar = {
             if (ui.loaded && ui.rows.isNotEmpty()) {
                 val saveSource = remember { MutableInteractionSource() }
+                val cs = MaterialTheme.colorScheme
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.35f to MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
-                                1f to MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                                0.35f to cs.background.copy(alpha = 0.80f),
+                                1f to cs.background.copy(alpha = 0.95f),
                             ),
                         ),
                 ) {
@@ -332,6 +355,11 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                         enabled = !ui.saving,
                         interactionSource = saveSource,
                         shape = RoundedCornerShape(50),
+                        colors = if (invalid != null) {
+                            ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
+                        } else {
+                            ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
@@ -340,6 +368,12 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                             .heightIn(min = 48.dp)
                             .pressScale(saveSource, 0.98f),
                     ) {
+                        Icon(
+                            if (invalid != null) Icons.Outlined.WarningAmber else Icons.Outlined.Check,
+                            null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             when {
                                 ui.saving -> "正在保存…"
@@ -347,6 +381,9 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                                 ui.changedCount == 0 -> "确认无变化，保存"
                                 else -> "保存盘点 · 改了 ${ui.changedCount} 项"
                             },
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -362,8 +399,12 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("没有可盘点的账户", style = MaterialTheme.typography.titleMedium)
                     if (!ui.editing) {
-                        Text("${Dates.date(ui.at)} 没有符合条件的账户。请选择账户期初之后的日期。",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Text(
+                            "${Dates.date(ui.at)} 没有符合条件的账户。请选择账户期初之后的日期。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
                         TextButton(onClick = { pickDate = true }) { Text("更改盘点日期") }
                         if (ui.hasDraft) TextButton(onClick = { confirmDiscard = true }) { Text("舍弃草稿") }
                     }
@@ -371,27 +412,37 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             }
             return@GlassScaffold
         }
+        val grouped = remember(ui.rows) { ui.rows.groupBy { it.group?.id }.values.toList() }
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScrollWithIndicator(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
+                .padding(horizontal = 14.dp)
+                .padding(top = 4.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SummaryCard(ui, onPickDate = { pickDate = true })
-            if (ui.hasDraft) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (ui.resumed) "已接续上次盘点草稿" else "草稿已留在本机",
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f))
-                TextButton(onClick = { confirmDiscard = true }, enabled = !ui.saving) { Text("舍弃草稿") }
+            StocktakeHeroStrip(ui, onPickDate = { pickDate = true })
+            if (ui.hasDraft) {
+                DraftStrip(resumed = ui.resumed, saving = ui.saving, onDiscard = { confirmDiscard = true })
             }
-            ui.rows.groupBy { it.group?.id }.forEach { (_, rows) ->
-                GroupBlock(rows, onInput = vm::onInput, fieldModifier = { row ->
-                    if (row.account.id == invalid?.account?.id) Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
-                    else Modifier
-                })
+            // Unified single-card grouped list matching the redesigned Assets tab rhythm.
+            SectionCard(contentPadding = PaddingValues(vertical = 2.dp)) {
+                grouped.forEachIndexed { gIdx, rows ->
+                    if (gIdx > 0) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
+                    GroupSection(
+                        rows = rows,
+                        groupIcons = groupIcons,
+                        onInput = vm::onInput,
+                        fieldModifier = { row ->
+                            if (row.account.id == invalid?.account?.id) {
+                                Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
+                            } else Modifier
+                        },
+                    )
+                }
             }
         }
     }
@@ -408,8 +459,13 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
         )
     }
     if (confirmDiscard) {
-        ConfirmDialog(title = "舍弃这份草稿？", text = "这次尚未保存的输入会清除。", confirmLabel = "舍弃",
-            onConfirm = { confirmDiscard = false; vm.discardDraft() }, onDismiss = { confirmDiscard = false })
+        ConfirmDialog(
+            title = "舍弃这份草稿？",
+            text = "这次尚未保存的输入会清除。",
+            confirmLabel = "舍弃",
+            onConfirm = { confirmDiscard = false; vm.discardDraft() },
+            onDismiss = { confirmDiscard = false },
+        )
     }
     if (confirmDelete) {
         val impact = vm.deleteImpact()
@@ -432,64 +488,261 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     }
 }
 
+/**
+ * Compact macOS frosted-glass hero card for Stocktake: net worth, live delta, before-baseline,
+ * currency badge, and interactive date pill packed tightly so 10+ account rows fit right below.
+ */
 @Composable
-private fun SummaryCard(ui: StocktakeUi, onPickDate: () -> Unit) {
+private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
     val extra = AppTheme.extra
+    val aurora = extra.aurora
+    val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     val diff = ui.netAfter - ui.netBefore
-    SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("盘点时间", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            AssistChip(
-                onClick = onPickDate,
-                label = { Text(if (Dates.daysBetween(ui.at, AppClock.millis()) == 0L) "今天 ${Dates.time(ui.at)}" else Dates.date(ui.at)) },
-                leadingIcon = { Icon(Icons.Default.CalendarMonth, null, Modifier.padding(start = 2.dp)) },
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("净资产", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (ui.valid) {
-            MoneyText(ui.netAfter, style = MaterialTheme.typography.headlineMedium)
-        } else {
-            Text("待核对", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs), modifier = Modifier.padding(top = AppTheme.spacing.xs)) {
-            Text(
-                if (ui.editing) "原 " + amount(Money.format(ui.netBefore)) else "盘点前 " + amount(Money.format(ui.netBefore)),
-                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (ui.valid && diff != 0L) {
-                Pill(amount(Money.format(diff, signed = true)), extra.signed(diff))
+    val dateLabel = if (Dates.daysBetween(ui.at, AppClock.millis()) == 0L) "今天 ${Dates.time(ui.at)}" else Dates.date(ui.at)
+    val shape = RoundedCornerShape(20.dp)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .auroraSurface(shape, aurora, elevation = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        OnAurora {
+            val auroraExtra = AppTheme.extra
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "净资产",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = auroraExtra.onHeroMuted,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        currency.code,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = auroraExtra.onHeroMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(aurora.pane)
+                            .border(0.5.dp, aurora.paneRim, RoundedCornerShape(50))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                    if (ui.valid && diff != 0L) {
+                        val tone = if (diff > 0) auroraExtra.onAuroraGain else auroraExtra.onAuroraLoss
+                        Text(
+                            amount(Money.format(diff, signed = true)),
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = tone,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(tone.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(aurora.pane)
+                            .border(0.6.dp, aurora.paneRim, RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClick = onPickDate)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, null, tint = auroraExtra.onHeroAccent, modifier = Modifier.size(14.dp))
+                        Text(
+                            dateLabel,
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            fontWeight = FontWeight.Medium,
+                            color = auroraExtra.onHero,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (ui.valid) {
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            if (!hidden) {
+                                Text(
+                                    currency.symbol,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = auroraExtra.onHeroMuted,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(end = 3.dp, bottom = 3.dp),
+                                )
+                            }
+                            Text(
+                                amount(Money.format(ui.netAfter)),
+                                style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
+                                fontWeight = FontWeight.Bold,
+                                color = auroraExtra.onHero,
+                                maxLines = 1,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 28.sp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            "待核对",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        (if (ui.editing) "原 " else "盘点前 ") + amount(Money.format(ui.netBefore)),
+                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                        color = auroraExtra.onHeroMuted,
+                        maxLines = 1,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                if (!ui.editing && Dates.daysBetween(ui.at, AppClock.millis()) > 0) {
+                    Text(
+                        "正在补录历史盘点：预填的是当天的余额。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = auroraExtra.onHeroAccent,
+                    )
+                }
             }
-        }
-        if (!ui.editing && Dates.daysBetween(ui.at, AppClock.millis()) > 0) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "正在补录历史盘点：预填的是当天的余额。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
         }
     }
 }
 
 @Composable
-private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit, fieldModifier: (StockRow) -> Modifier) {
+private fun DraftStrip(resumed: Boolean, saving: Boolean, onDiscard: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cs.primary.copy(alpha = if (cs.background.luminance() < 0.5f) 0.14f else 0.08f))
+            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Outlined.EditNote, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+        Text(
+            if (resumed) "已接续上次盘点草稿" else "草稿已留在本机",
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = onDiscard,
+            enabled = !saving,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.heightIn(min = 32.dp),
+        ) {
+            Text("舍弃草稿", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun GroupSection(
+    rows: List<StockRow>,
+    groupIcons: Map<String, String>,
+    onInput: (String, String) -> Unit,
+    fieldModifier: (StockRow) -> Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
+    val dark = cs.background.luminance() < 0.5f
+    val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     val group = rows.first().group
-    SectionCard {
-        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Dot(extra.group(group?.colorIndex ?: 0), 8.dp)
-            Spacer(Modifier.width(8.dp))
-            Text(group?.name ?: "", style = MaterialTheme.typography.titleSmall)
+    val color = extra.group(group?.colorIndex ?: 0)
+    val subtotal = rows.sumOf { it.parsed ?: it.original }
+    val groupChangedCount = rows.count { it.changed }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(color.copy(alpha = if (dark) 0.11f else 0.055f))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (group != null) {
+                GroupAvatar(group, groupIcons[group.id], color, size = 22.dp)
+            } else {
+                Dot(color, 8.dp)
+            }
+            Text(
+                group?.name ?: "",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${rows.size}",
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                color = cs.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.onSurface.copy(alpha = 0.06f))
+                    .padding(horizontal = 5.dp, vertical = 0.5.dp),
+            )
             if (group?.isLiability == true) {
-                Spacer(Modifier.width(6.dp))
-                Text("填欠款金额", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "填欠款",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = color,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(color.copy(alpha = if (dark) 0.22f else 0.12f))
+                        .padding(horizontal = 5.dp, vertical = 0.5.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (groupChangedCount > 0) {
+                Text(
+                    "已改 $groupChangedCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.primary,
+                    maxLines = 1,
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                if (!hidden) {
+                    Text(
+                        currency.symbol,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(end = 1.dp, bottom = 0.5.dp),
+                    )
+                }
+                Text(
+                    amount(Money.format(subtotal)),
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
         }
         rows.forEachIndexed { i, r ->
-            if (i > 0) RowDivider(startIndent = 62.dp)
+            if (i > 0) RowDivider(startIndent = 48.dp)
             StockRowItem(r, onInput, fieldModifier(r))
         }
     }
@@ -499,88 +752,210 @@ private fun GroupBlock(rows: List<StockRow>, onInput: (String, String) -> Unit, 
 private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldModifier: Modifier) {
     val extra = AppTheme.extra
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val invalid = r.parsed == null
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val rowFocus = remember(r.account.id) { FocusRequester() }
     // The + − × ÷ keys show under the field being typed in.
     var focused by remember { mutableStateOf(false) }
+
+    val rowBg = when {
+        invalid -> cs.error.copy(alpha = if (dark) 0.11f else 0.05f)
+        r.changed -> cs.primary.copy(alpha = if (dark) 0.10f else 0.045f)
+        else -> Color.Transparent
+    }
+    val accentBarColor = when {
+        invalid -> cs.error
+        r.changed -> cs.primary
+        focused -> cs.primary.copy(alpha = 0.55f)
+        else -> Color.Transparent
+    }
+    val tag = "不计入".takeIf { !r.included } ?: r.account.purpose?.takeIf { it.isNotBlank() }
+
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .background(if (r.changed) cs.primary.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .background(rowBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                runCatching { rowFocus.requestFocus() }
+                keyboard?.show()
+            }
+            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
     ) {
-        val stacked = maxWidth / LocalDensity.current.fontScale < 310.dp
+        val fontScale = LocalDensity.current.fontScale
+        val stacked = maxWidth / fontScale < 285.dp
+        val narrow = maxWidth / fontScale < 330.dp
+        val fieldWidth = if (narrow) 120.dp else 132.dp
+
         val identity: @Composable (Modifier) -> Unit = { modifier ->
-            Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
-                AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 34.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val sub = if (r.changed) "原 " + amount(Money.format(r.original)) else r.account.purpose.orEmpty()
-                    if (sub.isNotEmpty() || !r.included) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(2.5.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(accentBarColor),
+                )
+                Spacer(Modifier.width(5.dp))
+                AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 28.dp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
                         Text(
-                            sub,
-                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                            color = cs.onSurfaceVariant,
+                            r.account.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (r.included) cs.onSurface else cs.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (!r.included) Pill("不计入", cs.onSurfaceVariant)
+                        if (!tag.isNullOrBlank() && !r.changed && !narrow) {
+                            Text(
+                                tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 68.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(cs.onSurface.copy(alpha = 0.055f))
+                                    .padding(horizontal = 5.dp, vertical = 0.5.dp),
+                            )
+                        }
+                    }
+                    if (r.changed) {
+                        val d = r.stored(r.parsed!!) - r.stored(r.original)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "原 " + amount(Money.format(r.original)),
+                                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                amount(Money.format(d, signed = true)),
+                                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                fontWeight = FontWeight.SemiBold,
+                                color = extra.signed(d),
+                                maxLines = 1,
+                            )
+                        }
+                    } else if (!r.included && narrow) {
+                        Text(
+                            "不计入",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         }
-        val editor: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier, horizontalAlignment = Alignment.End) {
-                BasicTextField(
-                    value = r.input,
-                    onValueChange = { onInput(r.account.id, it) },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.titleMedium.merge(NumberStyle).copy(color = cs.onSurface, textAlign = TextAlign.End),
-                    cursorBrush = SolidColor(cs.primary),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
-                    modifier = fieldModifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = "${r.account.name}金额" }
-                        .onFocusChanged { focused = it.isFocused }
-                        .clip(MaterialTheme.shapes.small)
-                        .background(if (focused || r.changed) cs.primary.copy(alpha = 0.08f) else cs.onSurface.copy(alpha = 0.06f))
-                        .border(1.dp, if (invalid) cs.error else if (r.changed || focused) cs.primary else cs.outlineVariant.copy(alpha = 0.6f), MaterialTheme.shapes.small)
-                        .padding(horizontal = AppTheme.spacing.md),
-                    decorationBox = { inner ->
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { inner() }
-                    },
-                )
-                if (r.changed) {
-                    val d = r.stored(r.parsed!!) - r.stored(r.original)
-                    Text(
-                        amount(Money.format(d, signed = true)),
-                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                        color = extra.signed(d),
-                        modifier = Modifier.padding(top = 3.dp, end = 4.dp),
-                    )
-                }
-            }
+
+        val fieldFill = when {
+            invalid -> cs.error.copy(alpha = if (dark) 0.16f else 0.08f)
+            focused -> cs.primary.copy(alpha = if (dark) 0.16f else 0.085f)
+            r.changed -> cs.primary.copy(alpha = if (dark) 0.13f else 0.065f)
+            else -> cs.onSurface.copy(alpha = if (dark) 0.08f else 0.04f)
         }
+        val fieldBorder = when {
+            invalid -> cs.error
+            focused -> cs.primary
+            r.changed -> cs.primary.copy(alpha = 0.55f)
+            else -> cs.outlineVariant.copy(alpha = 0.45f)
+        }
+        val borderWidth = if (invalid || focused) 1.25.dp else if (r.changed) 0.9.dp else 0.6.dp
+        val fieldShape = RoundedCornerShape(10.dp)
+
+        val editor: @Composable (Modifier) -> Unit = { modifier ->
+            BasicTextField(
+                value = r.input,
+                onValueChange = { onInput(r.account.id, it) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle).copy(
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (invalid) cs.error else cs.onSurface,
+                    textAlign = TextAlign.End,
+                ),
+                cursorBrush = SolidColor(cs.primary),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
+                modifier = modifier
+                    .focusRequester(rowFocus)
+                    .then(fieldModifier)
+                    .heightIn(min = 38.dp)
+                    .semantics { contentDescription = "${r.account.name}金额" }
+                    .onFocusChanged { focused = it.isFocused }
+                    .clip(fieldShape)
+                    .background(fieldFill)
+                    .border(borderWidth, fieldBorder, fieldShape)
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                decorationBox = { inner ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!hidden) {
+                            Text(
+                                currency.symbol,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant.copy(alpha = 0.60f),
+                                maxLines = 1,
+                                modifier = Modifier.padding(end = 3.dp),
+                            )
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { inner() }
+                    }
+                },
+            )
+        }
+
         Column(Modifier.fillMaxWidth()) {
             if (stacked) {
                 identity(Modifier.fillMaxWidth())
-                Spacer(Modifier.height(AppTheme.spacing.sm))
-                editor(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                editor(Modifier.fillMaxWidth().padding(start = 8.dp))
             } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     identity(Modifier.weight(1f))
-                    editor(Modifier.width(144.dp))
+                    editor(Modifier.width(fieldWidth))
                 }
             }
-            if (focused) CalcKeys(r.input, { onInput(r.account.id, it) }, Modifier.align(Alignment.End).padding(top = 6.dp))
+            if (focused) {
+                CalcKeys(
+                    r.input,
+                    { onInput(r.account.id, it) },
+                    Modifier.align(Alignment.End).padding(top = 6.dp),
+                )
+            }
             if (invalid && !(focused && Money.isExpression(r.input))) {
-                Text("请输入有效金额或算式", style = MaterialTheme.typography.labelMedium, color = cs.error,
-                    modifier = Modifier.align(Alignment.End).padding(top = 4.dp))
+                Text(
+                    "请输入有效金额或算式",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.error,
+                    modifier = Modifier.align(Alignment.End).padding(top = 3.dp),
+                )
             }
         }
     }

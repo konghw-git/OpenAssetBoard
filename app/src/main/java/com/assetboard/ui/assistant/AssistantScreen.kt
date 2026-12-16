@@ -161,7 +161,10 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
         onReject = vm::reject,
         onApplyAction = vm::applyAction,
         onRejectAction = vm::rejectAction,
-        onApplySelectedActions = vm::applySelectedActions,
+        onApplyBatch = vm::applyBatch,
+        onRejectBatch = vm::rejectBatch,
+        onApplyAllPending = vm::applyAllPending,
+        onRejectAllPending = vm::rejectAllPending,
         onToggleTodoFromCard = vm::toggleTodoFromCard,
         onUndoCheckpoint = vm::undoCheckpoint,
         onRedoCheckpoint = vm::redoCheckpoint,
@@ -231,7 +234,10 @@ fun AssistantContent(
     onReject: (String, DiaryProposal) -> Unit = { _, _ -> },
     onApplyAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
     onRejectAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
-    onApplySelectedActions: (String, List<AssistantActionProposal>) -> Unit = { _, _ -> },
+    onApplyBatch: (String, List<DiaryProposal>, List<AssistantActionProposal>) -> Unit = { _, _, _ -> },
+    onRejectBatch: (String, List<DiaryProposal>, List<AssistantActionProposal>) -> Unit = { _, _, _ -> },
+    onApplyAllPending: () -> Unit = {},
+    onRejectAllPending: () -> Unit = {},
     onToggleTodoFromCard: (String, String) -> Unit = { _, _ -> },
     onUndoCheckpoint: (String) -> Unit = {},
     onRedoCheckpoint: (String) -> Unit = {},
@@ -274,6 +280,25 @@ fun AssistantContent(
     val canSendNow = state.loaded && (state.input.isNotBlank() || state.attachments.isNotEmpty()) &&
         state.applying.isEmpty() && network && !emptyAssetHidden
     val canExportCurrent = state.loaded && !state.busy && c != null && messages.isNotEmpty() && !concealed
+    val pendingByMessage = remember(messages) {
+        messages.mapIndexedNotNull { idx, msg ->
+            val count = msg.proposals.count { msg.actionStates[it.id] == "pending" } +
+                msg.actions.count { msg.actionStates[it.id] == "pending" }
+            if (count > 0) idx to count else null
+        }
+    }
+    val totalPendingInConversation = remember(pendingByMessage) { pendingByMessage.sumOf { it.second } }
+    // Show the sticky conversation-wide batch banner only when pending items span multiple messages
+    // or when the user has scrolled away from the pending message (avoiding duplication right below
+    // an already-visible UnifiedProposalApprovalGroup card).
+    val showStickyPendingBanner by remember(pendingByMessage) {
+        derivedStateOf {
+            if (totalPendingInConversation < 2) return@derivedStateOf false
+            if (pendingByMessage.size >= 2) return@derivedStateOf true
+            val pendingIdx = pendingByMessage.single().first
+            list.layoutInfo.visibleItemsInfo.none { it.index == pendingIdx }
+        }
+    }
 
     // Detect inline `/` slash command or `@` context mention trigger in the composer.
     val autoTray: Pair<String, String>? = remember(state.input, manualTrayMode) {
@@ -334,7 +359,10 @@ fun AssistantContent(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0),
             topBar = {
-                TabHeader("日盈 AI", model.ifBlank { "全能生活 Agent" }, actions = {
+                TabHeader(
+                    titleContent = { AssistantArtTitle() },
+                    subtitle = model.ifBlank { "全能生活 Agent" },
+                    actions = {
                     HeaderAction(
                         Icons.Outlined.Undo,
                         "操作时光机",
@@ -444,6 +472,16 @@ fun AssistantContent(
                                 }
                             }
                         }
+                    }
+
+                    // Conversation-wide one-click batch confirmation bar when pending edits span turns or scroll off-screen.
+                    AnimatedVisibility(visible = showStickyPendingBanner && !state.busy && !concealed) {
+                        PendingBatchBanner(
+                            pendingCount = totalPendingInConversation,
+                            busy = state.applying.isNotEmpty(),
+                            onConfirmAll = onApplyAllPending,
+                            onRejectAll = onRejectAllPending,
+                        )
                     }
 
                     // Clean 3-pill context strip above composer: Scope + Autonomy Mode + Thinking Display
@@ -946,7 +984,8 @@ fun AssistantContent(
                                         onReject = onReject,
                                         onApplyAction = onApplyAction,
                                         onRejectAction = onRejectAction,
-                                        onApplySelectedActions = { selected -> onApplySelectedActions(message.id, selected) },
+                                        onApplyBatch = { diaries, actions -> onApplyBatch(message.id, diaries, actions) },
+                                        onRejectBatch = { diaries, actions -> onRejectBatch(message.id, diaries, actions) },
                                         onToggleTodo = { todoId -> onToggleTodoFromCard(message.id, todoId) },
                                         onUndoCheckpoint = onUndoCheckpoint,
                                         onRedoCheckpoint = onRedoCheckpoint,
@@ -969,7 +1008,8 @@ fun AssistantContent(
                                         onReject = onReject,
                                         onApplyAction = onApplyAction,
                                         onRejectAction = onRejectAction,
-                                        onApplySelectedActions = { selected -> onApplySelectedActions(message.id, selected) },
+                                        onApplyBatch = { diaries, actions -> onApplyBatch(message.id, diaries, actions) },
+                                        onRejectBatch = { diaries, actions -> onRejectBatch(message.id, diaries, actions) },
                                         onToggleTodo = { todoId -> onToggleTodoFromCard(message.id, todoId) },
                                         onUndoCheckpoint = onUndoCheckpoint,
                                         onRedoCheckpoint = onRedoCheckpoint,
@@ -1285,7 +1325,8 @@ private fun StreamingAssistantMessageItem(
     onReject: (String, DiaryProposal) -> Unit,
     onApplyAction: (String, AssistantActionProposal) -> Unit,
     onRejectAction: (String, AssistantActionProposal) -> Unit,
-    onApplySelectedActions: (List<AssistantActionProposal>) -> Unit,
+    onApplyBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
+    onRejectBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
     onToggleTodo: (String) -> Unit,
     onUndoCheckpoint: (String) -> Unit,
     onRedoCheckpoint: (String) -> Unit,
@@ -1318,7 +1359,8 @@ private fun StreamingAssistantMessageItem(
         onReject = onReject,
         onApplyAction = onApplyAction,
         onRejectAction = onRejectAction,
-        onApplySelectedActions = onApplySelectedActions,
+        onApplyBatch = onApplyBatch,
+        onRejectBatch = onRejectBatch,
         onToggleTodo = onToggleTodo,
         onUndoCheckpoint = onUndoCheckpoint,
         onRedoCheckpoint = onRedoCheckpoint,
@@ -1407,7 +1449,8 @@ private fun AssistantMessageCard(
     onReject: (String, DiaryProposal) -> Unit,
     onApplyAction: (String, AssistantActionProposal) -> Unit,
     onRejectAction: (String, AssistantActionProposal) -> Unit,
-    onApplySelectedActions: (List<AssistantActionProposal>) -> Unit,
+    onApplyBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
+    onRejectBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
     onToggleTodo: (String) -> Unit,
     onUndoCheckpoint: (String) -> Unit,
     onRedoCheckpoint: (String) -> Unit,
@@ -1617,14 +1660,20 @@ private fun AssistantMessageCard(
                 }
             }
 
-            // Executed write receipts with instant Undo / Redo!
-            message.receipts.forEach { receipt ->
-                ExecutionReceiptCard(
-                    receipt = receipt,
+            // Executed write receipts with instant single & batch Undo / Redo!
+            val proposalsById = remember(message.proposals) { message.proposals.associateBy { it.id } }
+            val receiptProposalIds = remember(message.receipts) { message.receipts.mapNotNull { it.proposalId }.toSet() }
+            if (message.receipts.isNotEmpty()) {
+                ExecutionReceiptGroup(
+                    receipts = message.receipts,
+                    proposalsById = proposalsById,
+                    turnId = message.turnId,
                     busy = !canApply || applying.isNotEmpty(),
-                    onUndo = { onUndoCheckpoint(receipt.checkpointId) },
-                    onRedo = { onRedoCheckpoint(receipt.checkpointId) },
+                    onUndo = onUndoCheckpoint,
+                    onRedo = onRedoCheckpoint,
+                    onUndoTurn = onUndoTurn,
                     onSource = onSource,
+                    onPreviewDiary = { preview = it },
                 )
             }
 
@@ -1653,7 +1702,8 @@ private fun AssistantMessageCard(
                         Text("查阅来源 · ${message.sources.size}", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                if (activeTurnReceipts >= 2 && !message.turnId.isNullOrBlank()) {
+                // ExecutionReceiptGroup already surfaces a prominent「全部撤回」chip when 2+ receipts exist.
+                if (activeTurnReceipts >= 2 && message.receipts.size < 2 && !message.turnId.isNullOrBlank()) {
                     TextButton(
                         onClick = { onUndoTurn(message.turnId) },
                         enabled = canApply && applying.isEmpty(),
@@ -1700,73 +1750,24 @@ private fun AssistantMessageCard(
                 }
             }
 
-            // Risk-tiered single / batch approval cards
-            if (message.actions.isNotEmpty()) {
-                ActionProposalGroup(
-                    messageId = message.id,
+            // Unified single / batch approval cards covering both diary edits and structured actions.
+            if (message.actions.isNotEmpty() || message.proposals.isNotEmpty()) {
+                UnifiedProposalApprovalGroup(
+                    diaries = message.proposals,
                     actions = message.actions,
                     states = message.actionStates,
+                    receiptProposalIds = receiptProposalIds,
                     applying = applying,
                     canApply = canApply,
-                    onConfirmSingle = { onApplyAction(message.id, it) },
-                    onRejectSingle = { onRejectAction(message.id, it) },
-                    onConfirmBatch = onApplySelectedActions,
+                    onConfirmDiary = { onApply(message.id, it, null) },
+                    onRejectDiary = { onReject(message.id, it) },
+                    onPreviewDiary = { preview = it },
+                    onConfirmAction = { onApplyAction(message.id, it) },
+                    onRejectAction = { onRejectAction(message.id, it) },
+                    onConfirmBatch = onApplyBatch,
+                    onRejectBatch = onRejectBatch,
+                    onSource = onSource,
                 )
-            }
-
-            // Diary replacement proposals with diff summary & editable preview sheet
-            message.proposals.forEach { proposal ->
-                val status = message.actionStates[proposal.id] ?: "expired"
-                val diff = remember(proposal.before, proposal.after) { computeLineDiff(proposal.before, proposal.after) }
-                val added = diff.count { it.kind == '+' }
-                val removed = diff.count { it.kind == '-' }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = pal.replyCard,
-                    border = BorderStroke(0.75.dp, pal.replyBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.EditNote, null, tint = pal.brandEmerald, modifier = Modifier.size(18.dp))
-                            Text("${proposal.date} · 日记修改", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                            if (added > 0 || removed > 0) {
-                                Text(
-                                    buildString {
-                                        if (added > 0) append("+$added 行")
-                                        if (added > 0 && removed > 0) append(" ")
-                                        if (removed > 0) append("-$removed 行")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = pal.brandEmerald,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            when (status) {
-                                "applied" -> "已保存"
-                                "rejected" -> "已放弃"
-                                "pending" -> "等待你确认 · 尚未修改原文"
-                                else -> "预览已过期，重新生成后可应用"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = pal.actionMuted,
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = { preview = proposal }) { Text("查看全文") }
-                            if (status == "pending") {
-                                TextButton(
-                                    onClick = { onReject(message.id, proposal) },
-                                    enabled = proposal.id !in applying,
-                                ) { Text("放弃修改") }
-                            }
-                            if (status == "applied") {
-                                TextButton(onClick = { onSource(AssistantSource("diary", proposal.date, proposal.date)) }) { Text("打开日记") }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -772,6 +773,24 @@ class AssistantScreenTest {
         compose.onNodeWithText("这里是不应显示的推理内容").assertDoesNotExist()
         compose.onNodeWithText("部分本地操作未成功：读取日记原文").assertExists()
         compose.onNodeWithContentDescription("复制提问").assertExists()
+    }
+
+    @Test fun artHeaderKeepsHeadingSemanticsAndSharesOneRowWithActions() {
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    state = AssistantState(loaded = true),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                )
+            }
+        }
+        val titleBounds = compose.onNode(hasText("日盈 AI") and isHeading()).fetchSemanticsNode().boundsInRoot
+        val undoBounds = compose.onNodeWithContentDescription("操作时光机").fetchSemanticsNode().boundsInRoot
+        assertTrue("AI art header should stay left of the first action chip without wrapping", titleBounds.right <= undoBounds.left)
+        assertTrue("AI art header and actions should sit on the same horizontal band", undoBounds.top < titleBounds.bottom)
     }
 
     private fun openDiarySource(c: AppContainer, date: java.time.LocalDate) {

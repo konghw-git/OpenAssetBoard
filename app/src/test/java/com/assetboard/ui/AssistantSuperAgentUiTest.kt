@@ -24,6 +24,7 @@ import com.assetboard.data.ThemeMode
 import com.assetboard.data.TodoDraft
 import com.assetboard.data.ai.AiGateway
 import com.assetboard.data.ai.ChatTurn
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.AssistantAutonomyMode
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.assistant.AssistantScreen
@@ -180,5 +181,121 @@ class AssistantSuperAgentUiTest {
         compose.onNodeWithText("@引用").performClick()
         awaitText("引用本地记录", substring = true)
         awaitText("周会纪要", substring = true)
+    }
+
+    @Test fun singleDiaryProposalSupportsDirectOneClickConfirmAndUndo() {
+        val today = AppClock.today()
+        val original = "今天早起跑了步，效率挺不错。"
+        val revised = "　　清晨六点半出门慢跑五公里，状态舒展，整天效率都很高。"
+        val readCall = buildJsonObject {
+            put("tool", "read_diary")
+            put("args", buildJsonObject { put("date", today.toString()) })
+        }.toString()
+        val proposeCall = buildJsonObject {
+            put("tool", "propose_diary")
+            put("args", buildJsonObject {
+                put("date", today.toString())
+                put("body", revised)
+            })
+        }.toString()
+        val c = container(QueueGateway(listOf(readCall, proposeCall, "已润色今日日记，可直接一键确认或先查看全文。")))
+        runBlocking(c.gate.bound()) { c.diary.saveBody(today, null, null, original) }
+        show(c)
+
+        send("帮我润色今天的日记")
+        awaitText("一键确认")
+        assertEquals(original, runBlocking { c.diary.entryOn(today)?.body })
+
+        // Confirm directly from card without opening full preview sheet.
+        compose.onNodeWithText("一键确认").performScrollTo().performClick()
+        awaitText("已保存")
+        assertEquals(revised, runBlocking { c.diary.entryOn(today)?.body })
+
+        // Rollback cleanly restores original diary text.
+        compose.onNodeWithText("撤回").performScrollTo().performClick()
+        awaitText("重做")
+        assertEquals(original, runBlocking { c.diary.entryOn(today)?.body })
+    }
+
+    @Test fun oneClickBatchConfirmDiariesAndNoteSupportsIndividualAndBatchRollback() {
+        val today = AppClock.today()
+        val yesterday = today.minusDays(1)
+        val origYest = "昨天开会到很晚，有点累。"
+        val newYest = "　　昨天连开两场评审会到深夜，虽然疲惫，但把关键分歧聊透了。"
+        val origToday = "今天写代码很顺，把盘点页面改好了。"
+        val newToday = "　　今天编码节奏极顺，一口气完成了盘点页面的精简重构。"
+        val origNote = "阅读清单\n十月计划：读完三本书。"
+
+        val mutableQueue = mutableListOf<String>()
+        val gw = object : AiGateway {
+            override suspend fun complete(system: String, user: String): String = mutableQueue.removeAt(0)
+            override suspend fun streamChat(
+                system: String,
+                history: List<ChatTurn>,
+                onText: suspend (String) -> Unit,
+                onReasoning: suspend (String) -> Unit,
+            ): String = mutableQueue.removeAt(0).also { onText(it) }
+        }
+        val testC = container(gw)
+        val noteIdReal = runBlocking(testC.gate.bound()) {
+            testC.diary.saveBody(yesterday, null, null, origYest)
+            testC.diary.saveBody(today, null, null, origToday)
+            testC.notes.create(origNote, null)
+        }
+        mutableQueue += listOf(
+            JsonArray(listOf(
+                buildJsonObject { put("tool", "read_diary"); put("args", buildJsonObject { put("date", yesterday.toString()) }) },
+                buildJsonObject { put("tool", "read_diary"); put("args", buildJsonObject { put("date", today.toString()) }) },
+                buildJsonObject { put("tool", "read_note"); put("args", buildJsonObject { put("id", noteIdReal) }) },
+            )).toString(),
+            buildJsonObject {
+                put("tool", "propose_diary")
+                put("args", buildJsonObject { put("date", yesterday.toString()); put("body", newYest) })
+            }.toString(),
+            buildJsonObject {
+                put("tool", "propose_diary")
+                put("args", buildJsonObject { put("date", today.toString()); put("body", newToday) })
+            }.toString(),
+            buildJsonObject {
+                put("tool", "write_note")
+                put("args", buildJsonObject {
+                    put("mode", "patch")
+                    put("noteId", noteIdReal)
+                    put("oldText", "读完三本书。")
+                    put("newText", "读完五本书并写读书笔记。")
+                })
+            }.toString(),
+            "已为你准备好两篇日记与一篇笔记的修改建议。",
+        )
+        show(testC)
+
+        send("帮我一起润色昨天今天的日记，并更新阅读清单笔记")
+        awaitText("待确认修改（3 项）")
+        awaitText("一键确认全部 (3)")
+        // Nothing written yet before confirmation
+        assertEquals(origYest, runBlocking { testC.diary.entryOn(yesterday)?.body })
+        assertEquals(origToday, runBlocking { testC.diary.entryOn(today)?.body })
+        assertEquals(origNote, runBlocking { testC.notes.note(noteIdReal)?.body })
+
+        // One-click confirm all 3 mixed items!
+        compose.onNodeWithText("一键确认全部 (3)").performScrollTo().performClick()
+        awaitText("已执行 3 项修改")
+        assertEquals(newYest, runBlocking { testC.diary.entryOn(yesterday)?.body })
+        assertEquals(newToday, runBlocking { testC.diary.entryOn(today)?.body })
+        assertTrue(runBlocking { testC.notes.note(noteIdReal)?.body.orEmpty() }.contains("读完五本书并写读书笔记。"))
+
+        // Surgical rollback: undo ONLY yesterday's diary, leaving today's diary & note intact!
+        compose.onNodeWithContentDescription("撤回：已更新 $yesterday 日记").performScrollTo().performClick()
+        awaitText("已执行 3 项 · 已撤回 1 项")
+        assertEquals(origYest, runBlocking { testC.diary.entryOn(yesterday)?.body })
+        assertEquals(newToday, runBlocking { testC.diary.entryOn(today)?.body })
+        assertTrue(runBlocking { testC.notes.note(noteIdReal)?.body.orEmpty() }.contains("读完五本书并写读书笔记。"))
+
+        // Batch rollback: undo the remaining 2 items in one click!
+        compose.onNodeWithText("全部撤回").performScrollTo().performClick()
+        awaitText("已全部撤回（3 项）")
+        assertEquals(origYest, runBlocking { testC.diary.entryOn(yesterday)?.body })
+        assertEquals(origToday, runBlocking { testC.diary.entryOn(today)?.body })
+        assertEquals(origNote, runBlocking { testC.notes.note(noteIdReal)?.body })
     }
 }

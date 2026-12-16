@@ -128,4 +128,10 @@ class StocktakeEntryTest {
             assertEquals("123+", vm.ui.value.rows.first().input)
         }
     }
+
+    @Test fun tappingAccountNameFocusesItsAmountField() {
+        open(3)
+        compose.onNodeWithText("账户2").performClick()
+        compose.onNodeWithContentDescription("账户2金额").assertIsFocused()
+    }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -293,5 +294,18 @@ class NotesFeaturesTest {
         assertEquals(listOf("核对预算表", "预约下周会议室"), exported.map { it.title })
         assertTrue("exported todos carry origin note reference", exported.all { it.notes == "来自笔记《复盘会议》" })
         assertTrue("checked task is not exported", exported.none { it.title == "发送会议纪要" })
+    }
+
+    @Test fun artHeaderKeepsHeadingSemanticsAndSharesOneRowWithActions() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            c.notes.create("读书卡片\n把重点写清楚", null)
+        }
+        openShell(c)
+        waitFor("读书卡片")
+        val titleBounds = compose.onNode(hasText("笔记") and isHeading()).fetchSemanticsNode().boundsInRoot
+        val searchBounds = compose.onNodeWithContentDescription("搜索笔记").fetchSemanticsNode().boundsInRoot
+        assertTrue("Notes art header should stay left of the first action chip", titleBounds.right <= searchBounds.left)
+        assertTrue("Notes art header and actions should share the top row", searchBounds.top < titleBounds.bottom)
     }
 }

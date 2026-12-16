@@ -80,6 +80,108 @@ class AssistantScreenshotTest {
 
     @Test fun dialogueTriadUserThinkingAndReplyDark() = dialogueTriad(ThemeMode.DARK, "assistant-dialogue-dark")
 
+    @Test fun batchConfirmLight() {
+        val msg = AssistantMessage(
+            id = "batch-confirm",
+            role = "assistant",
+            text = "已整理好近两天日记并顺手修订读书笔记，可勾选微调后一键全部确认，改得不对可单独撤回。",
+            turnId = "turn-batch",
+            proposals = listOf(
+                DiaryProposal("dp1", "2026-10-24", "昨天忙到很晚，整理完资料才睡。", "　　昨天连轴转处理完实验数据，虽然睡得晚，但关键结论已经落地。"),
+                DiaryProposal("dp2", "2026-10-25", "今天慢跑五公里，状态不错。", "　　清晨慢跑五公里，呼吸和配速都很稳，一整天精力充沛。"),
+            ),
+            actions = listOf(
+                AssistantActionProposal(
+                    id = "ap1",
+                    kind = "write_note",
+                    title = "修改笔记片段",
+                    summary = "更新《阅读清单》十月读书目标",
+                    riskTier = "medium",
+                    diffBefore = "十月计划：读完三本书。",
+                    diffAfter = "十月计划：读完五本书并整理读书卡片。",
+                ),
+            ),
+            actionStates = mapOf("dp1" to "pending", "dp2" to "pending", "ap1" to "pending"),
+            status = "complete",
+        )
+        val conversation = AssistantConversation(
+            id = "batch-conv",
+            title = "批量润色日记与笔记",
+            messages = listOf(
+                AssistantMessage("u-batch", "user", "帮我一起润色这两天日记，并顺手更新阅读清单笔记"),
+                msg,
+            ),
+            scopes = setOf("diary", "notes"),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        show(ThemeMode.LIGHT, AssistantState(loaded = true, conversations = listOf(conversation), currentId = conversation.id))
+        compose.onNodeWithText("待确认修改（3 项）").assertIsDisplayed()
+        compose.onNodeWithText("一键确认全部 (3)").assertIsDisplayed()
+        capture("assistant-batch-confirm-light")
+    }
+
+    @Test fun batchReceiptRollbackLight() {
+        val dp1 = DiaryProposal("dp1", "2026-10-24", "原文一", "修改后一")
+        val dp2 = DiaryProposal("dp2", "2026-10-25", "原文二", "修改后二")
+        val msg = AssistantMessage(
+            id = "batch-receipt",
+            role = "assistant",
+            text = "已完成全部 3 项修改，若其中某一条改得不够理想，点对应「撤回」即可只回退这一项。",
+            turnId = "turn-batch",
+            proposals = listOf(dp1, dp2),
+            receipts = listOf(
+                AssistantExecutionReceipt(
+                    id = "rc1",
+                    checkpointId = "cp1",
+                    kind = "write_diary",
+                    title = "保存日记",
+                    summary = "已更新 2026-10-24 日记",
+                    proposalId = "dp1",
+                    sources = listOf(AssistantSource("diary", "2026-10-24", "2026-10-24 日记")),
+                    reverted = true,
+                ),
+                AssistantExecutionReceipt(
+                    id = "rc2",
+                    checkpointId = "cp2",
+                    kind = "write_diary",
+                    title = "保存日记",
+                    summary = "已更新 2026-10-25 日记",
+                    proposalId = "dp2",
+                    sources = listOf(AssistantSource("diary", "2026-10-25", "2026-10-25 日记")),
+                    reverted = false,
+                ),
+                AssistantExecutionReceipt(
+                    id = "rc3",
+                    checkpointId = "cp3",
+                    kind = "write_note",
+                    title = "修改笔记片段",
+                    summary = "已更新《阅读清单》",
+                    proposalId = "ap1",
+                    sources = listOf(AssistantSource("note", "n1", "阅读清单")),
+                    reverted = false,
+                ),
+            ),
+            actionStates = mapOf("dp1" to "applied", "dp2" to "applied", "ap1" to "applied"),
+            status = "complete",
+        )
+        val conversation = AssistantConversation(
+            id = "batch-receipt-conv",
+            title = "批量确认与局部撤回",
+            messages = listOf(
+                AssistantMessage("u-batch", "user", "帮我一起润色这两天日记，并更新阅读清单"),
+                msg,
+            ),
+            scopes = setOf("diary", "notes"),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        show(ThemeMode.LIGHT, AssistantState(loaded = true, conversations = listOf(conversation), currentId = conversation.id))
+        compose.onNodeWithText("已执行 3 项 · 已撤回 1 项").assertIsDisplayed()
+        compose.onNodeWithText("全部撤回").assertIsDisplayed()
+        capture("assistant-batch-receipt-light")
+    }
+
     private fun dialogueTriad(mode: ThemeMode, name: String) {
         val userMsg = AssistantMessage(
             id = "u1",

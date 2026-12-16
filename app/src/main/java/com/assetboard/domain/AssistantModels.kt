@@ -116,6 +116,8 @@ data class AssistantExecutionReceipt(
     val itemCount: Int = 1,
     val sources: List<AssistantSource> = emptyList(),
     val reverted: Boolean = false,
+    /** Source proposal ID when created by confirming a [DiaryProposal] or [AssistantActionProposal]. */
+    val proposalId: String? = null,
 )
 
 /** Allowlisted native Generative UI card metric (e.g., Net Worth, Delta, Habit Completion). */

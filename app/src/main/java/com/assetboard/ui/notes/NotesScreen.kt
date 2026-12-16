@@ -441,7 +441,10 @@ fun NotesScreen(
                                 HeaderAction(Icons.Default.Close, "取消选择", { selection = emptySet() })
                             }
                         } else {
-                            TabHeader("笔记", subtitle(notes.size, topics.size)) {
+                            TabHeader(
+                                titleContent = { NotesArtTitle() },
+                                subtitle = subtitle(notes.size, topics.size),
+                            ) {
                                 HeaderAction(Icons.Outlined.Search, "搜索笔记", onSearch)
                                 HeaderAction(
                                     icon = if (layout == NoteLayout.LIST) Icons.Outlined.GridView else Icons.Outlined.ViewAgenda,

@@ -43,6 +43,7 @@ import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantExecutionReceipt
 import com.assetboard.domain.AssistantGenerativeCard
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.ThinkingDisplayMode
 import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.RowDivider
@@ -325,15 +326,185 @@ internal fun GenerativeCardView(
     }
 }
 
-// ============================================================ Execution Receipt Card (Instant Undo / Redo)
+// ============================================================ Execution Receipt Group & Cards (Instant Undo / Redo)
+
+@Composable
+internal fun ExecutionReceiptGroup(
+    receipts: List<AssistantExecutionReceipt>,
+    proposalsById: Map<String, DiaryProposal>,
+    turnId: String?,
+    busy: Boolean,
+    onUndo: (String) -> Unit,
+    onRedo: (String) -> Unit,
+    onUndoTurn: (String) -> Unit,
+    onSource: (AssistantSource) -> Unit,
+    onPreviewDiary: (DiaryProposal) -> Unit,
+) {
+    if (receipts.isEmpty()) return
+    if (receipts.size == 1) {
+        val r = receipts.single()
+        ExecutionReceiptCard(
+            receipt = r,
+            linkedDiary = r.proposalId?.let(proposalsById::get),
+            busy = busy,
+            onUndo = { onUndo(r.checkpointId) },
+            onRedo = { onRedo(r.checkpointId) },
+            onSource = onSource,
+            onPreviewDiary = onPreviewDiary,
+        )
+        return
+    }
+    val pal = assistantPalette
+    val haptics = LocalHapticFeedback.current
+    val activeCount = receipts.count { !it.reverted }
+    val revertedCount = receipts.size - activeCount
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (activeCount == 0) pal.replyCard.copy(alpha = 0.78f) else pal.pillActiveFill,
+        border = BorderStroke(
+            0.75.dp,
+            if (activeCount == 0) pal.replyBorder else pal.pillActiveBorder,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    if (activeCount == 0) Icons.Outlined.History else Icons.Outlined.CheckCircleOutline,
+                    null,
+                    tint = if (activeCount == 0) pal.actionMuted else pal.brandEmerald,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when {
+                            activeCount == 0 -> "已全部撤回（${receipts.size} 项）"
+                            revertedCount > 0 -> "已执行 ${receipts.size} 项 · 已撤回 $revertedCount 项"
+                            else -> "已执行 ${receipts.size} 项修改"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (activeCount == 0) pal.actionMuted else pal.replyText,
+                    )
+                    Text(
+                        "每项均可单独撤回，或一键撤回整批修改",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pal.actionMuted,
+                    )
+                }
+                if (activeCount >= 2 && !turnId.isNullOrBlank()) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onUndoTurn(turnId)
+                        },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = pal.starterAssetBg,
+                            contentColor = pal.starterAssetFg,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 30.dp),
+                    ) {
+                        Icon(Icons.Outlined.Undo, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("全部撤回", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            receipts.forEachIndexed { idx, receipt ->
+                if (idx > 0) RowDivider(startIndent = 26.dp)
+                val linkedDiary = receipt.proposalId?.let(proposalsById::get)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (receipt.reverted) pal.actionMuted.copy(alpha = 0.45f) else pal.brandEmerald),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                receipt.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (receipt.reverted) pal.actionMuted else pal.replyText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            when {
+                                receipt.reverted -> Text("已撤回", style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                                receipt.kind == "write_diary" -> Text("已保存", style = MaterialTheme.typography.labelSmall, color = pal.brandEmerald)
+                                else -> Text("已执行", style = MaterialTheme.typography.labelSmall, color = pal.brandEmerald)
+                            }
+                        }
+                        Text(
+                            receipt.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = pal.actionMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (linkedDiary != null) {
+                        IconButton(
+                            onClick = { onPreviewDiary(linkedDiary) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(Icons.Outlined.Article, "查看全文", tint = pal.actionMuted, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    if (!receipt.reverted && receipt.sources.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSource(receipt.sources.first()) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, "打开记录", tint = pal.brandEmerald, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (receipt.reverted) onRedo(receipt.checkpointId) else onUndo(receipt.checkpointId)
+                        },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = pal.replyCard,
+                            contentColor = pal.starterAssetFg,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .semantics {
+                                contentDescription = if (receipt.reverted) "重做：${receipt.summary}" else "撤回：${receipt.summary}"
+                            },
+                    ) {
+                        Text(if (receipt.reverted) "重做" else "撤回", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun ExecutionReceiptCard(
     receipt: AssistantExecutionReceipt,
+    linkedDiary: DiaryProposal? = null,
     busy: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSource: (AssistantSource) -> Unit,
+    onPreviewDiary: ((DiaryProposal) -> Unit)? = null,
 ) {
     val pal = assistantPalette
     val haptics = LocalHapticFeedback.current
@@ -349,7 +520,7 @@ internal fun ExecutionReceiptCard(
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 if (receipt.reverted) Icons.Outlined.History else Icons.Outlined.CheckCircleOutline,
@@ -358,11 +529,21 @@ internal fun ExecutionReceiptCard(
                 modifier = Modifier.size(18.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (receipt.reverted) "${receipt.title} · 已撤回" else receipt.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (receipt.reverted) pal.actionMuted else pal.replyText,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        receipt.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (receipt.reverted) pal.actionMuted else pal.replyText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    when {
+                        receipt.reverted -> Text("已撤回", style = MaterialTheme.typography.labelSmall, color = pal.actionMuted)
+                        receipt.kind == "write_diary" -> Text("已保存", style = MaterialTheme.typography.labelSmall, color = pal.brandEmerald)
+                        else -> Text("已执行", style = MaterialTheme.typography.labelSmall, color = pal.brandEmerald)
+                    }
+                }
                 Text(
                     receipt.summary,
                     style = MaterialTheme.typography.bodySmall,
@@ -371,10 +552,18 @@ internal fun ExecutionReceiptCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (linkedDiary != null && onPreviewDiary != null) {
+                IconButton(
+                    onClick = { onPreviewDiary(linkedDiary) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Outlined.Article, "查看全文", tint = pal.actionMuted, modifier = Modifier.size(16.dp))
+                }
+            }
             if (!receipt.reverted && receipt.sources.isNotEmpty()) {
                 IconButton(
                     onClick = { onSource(receipt.sources.first()) },
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(Icons.Outlined.OpenInNew, "打开记录", tint = pal.brandEmerald, modifier = Modifier.size(16.dp))
                 }
@@ -405,32 +594,111 @@ internal fun ExecutionReceiptCard(
     }
 }
 
-// ============================================================ Risk-Tiered Single / Batch Approval Cards
+// ============================================================ Conversation-Wide Pending Batch Confirm Banner
+
+@Composable
+internal fun PendingBatchBanner(
+    pendingCount: Int,
+    busy: Boolean,
+    onConfirmAll: () -> Unit,
+    onRejectAll: () -> Unit,
+) {
+    val pal = assistantPalette
+    val haptics = LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = pal.pillActiveFill,
+        border = BorderStroke(0.85.dp, pal.pillActiveBorder),
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.DoneAll, null, tint = pal.brandEmerald, modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "有 $pendingCount 项待确认修改",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pal.replyText,
+                    maxLines = 1,
+                )
+                Text(
+                    "支持一键确认，改得不对可随时单条撤回",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = pal.actionMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onConfirmAll()
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 32.dp),
+            ) {
+                Text("一键确认", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(
+                onClick = onRejectAll,
+                enabled = !busy,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(Icons.Outlined.Close, "全部放弃待确认修改", tint = pal.actionMuted, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+// ============================================================ Unified Risk-Tiered Single / Batch Approval Cards
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ActionProposalGroup(
-    messageId: String,
+internal fun UnifiedProposalApprovalGroup(
+    diaries: List<DiaryProposal>,
     actions: List<AssistantActionProposal>,
     states: Map<String, String>,
+    receiptProposalIds: Set<String>,
     applying: Set<String>,
     canApply: Boolean,
-    onConfirmSingle: (AssistantActionProposal) -> Unit,
-    onRejectSingle: (AssistantActionProposal) -> Unit,
-    onConfirmBatch: (List<AssistantActionProposal>) -> Unit,
+    onConfirmDiary: (DiaryProposal) -> Unit,
+    onRejectDiary: (DiaryProposal) -> Unit,
+    onPreviewDiary: (DiaryProposal) -> Unit,
+    onConfirmAction: (AssistantActionProposal) -> Unit,
+    onRejectAction: (AssistantActionProposal) -> Unit,
+    onConfirmBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
+    onRejectBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
+    onSource: (AssistantSource) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val pending = actions.filter { (states[it.id] ?: "expired") == "pending" }
-    val nonPending = actions.filterNot { (states[it.id] ?: "expired") == "pending" }
+    val pal = assistantPalette
+    val haptics = LocalHapticFeedback.current
+    val pendingDiaries = diaries.filter { (states[it.id] ?: "expired") == "pending" }
+    val pendingActions = actions.filter { (states[it.id] ?: "expired") == "pending" }
+    val pendingTotal = pendingDiaries.size + pendingActions.size
 
-    // If 2+ pending proposals exist in one turn, render a unified BatchApprovalCard with per-item checkboxes!
-    if (pending.size >= 2) {
-        var checkedIds by remember(pending.map { it.id }) { mutableStateOf(pending.map { it.id }.toSet()) }
-        val hasHighRisk = pending.any { it.riskTier == "high" }
-        val selectedActions = pending.filter { it.id in checkedIds }
-        val anyBusy = !canApply || pending.any { it.id in applying }
+    // 1. Unified one-click batch card whenever 2+ pending diaries and/or actions exist in this turn.
+    if (pendingTotal >= 2) {
+        val allIds = remember(pendingDiaries, pendingActions) {
+            (pendingDiaries.map { it.id } + pendingActions.map { it.id }).toSet()
+        }
+        var checkedIds by remember(allIds) { mutableStateOf(allIds) }
+        var expandedDiffIds by remember(allIds) { mutableStateOf(emptySet<String>()) }
+        val selectedDiaries = pendingDiaries.filter { it.id in checkedIds }
+        val selectedActions = pendingActions.filter { it.id in checkedIds }
+        val selectedCount = selectedDiaries.size + selectedActions.size
+        val hasHighRisk = pendingActions.any { it.riskTier == "high" }
+        val selectedHasHighRisk = selectedActions.any { it.riskTier == "high" }
+        val anyBusy = !canApply || allIds.any { it in applying }
 
-        val pal = assistantPalette
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = pal.replyCard,
@@ -447,7 +715,7 @@ internal fun ActionProposalGroup(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        "待确认批量操作（${pending.size} 项）",
+                        "待确认修改（$pendingTotal 项）",
                         style = MaterialTheme.typography.titleSmall,
                         color = pal.replyText,
                         modifier = Modifier.weight(1f),
@@ -462,78 +730,331 @@ internal fun ActionProposalGroup(
                             )
                         }
                     }
+                    TextButton(
+                        onClick = { checkedIds = if (selectedCount == pendingTotal) emptySet() else allIds },
+                        enabled = !anyBusy,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 28.dp),
+                    ) {
+                        Text(
+                            if (selectedCount == pendingTotal) "取消全选" else "全选",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                pending.forEachIndexed { idx, action ->
-                    if (idx > 0) RowDivider(startIndent = 38.dp)
-                    val checked = action.id in checkedIds
+                Spacer(Modifier.height(6.dp))
+                var rowIdx = 0
+                pendingDiaries.forEach { proposal ->
+                    if (rowIdx++ > 0) RowDivider(startIndent = 38.dp)
+                    val checked = proposal.id in checkedIds
+                    val diff = remember(proposal.before, proposal.after) { computeLineDiff(proposal.before, proposal.after) }
+                    val added = diff.count { it.kind == '+' }
+                    val removed = diff.count { it.kind == '-' }
+                    val snippet = remember(proposal.after) {
+                        proposal.after.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(48)
+                    }
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
                             checked = checked,
                             onCheckedChange = { isChecked ->
-                                checkedIds = if (isChecked) checkedIds + action.id else checkedIds - action.id
+                                checkedIds = if (isChecked) checkedIds + proposal.id else checkedIds - proposal.id
                             },
                             enabled = !anyBusy,
                             colors = CheckboxDefaults.colors(checkedColor = pal.brandEmerald),
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(34.dp),
                         )
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .padding(start = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onPreviewDiary(proposal) }
+                                .padding(vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(action.title, style = MaterialTheme.typography.labelLarge, color = pal.replyText)
-                                if (action.riskTier == "high") {
-                                    Text("高危", style = MaterialTheme.typography.labelSmall, color = cs.error)
+                                Icon(Icons.Outlined.EditNote, null, tint = pal.brandEmerald, modifier = Modifier.size(15.dp))
+                                Text("${proposal.date} · 日记修改", style = MaterialTheme.typography.labelLarge, color = pal.replyText)
+                                if (added > 0 || removed > 0) {
+                                    Text(
+                                        buildString {
+                                            if (added > 0) append("+$added")
+                                            if (added > 0 && removed > 0) append(" ")
+                                            if (removed > 0) append("-$removed")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                        color = pal.brandEmerald,
+                                    )
                                 }
                             }
-                            Text(action.summary, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (snippet.isNotBlank()) {
+                                Text(snippet, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        IconButton(onClick = { onRejectSingle(action) }, enabled = !anyBusy, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Outlined.Close, "放弃此项", tint = pal.actionMuted, modifier = Modifier.size(16.dp))
+                        TextButton(
+                            onClick = { onPreviewDiary(proposal) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 30.dp),
+                        ) { Text("预览", style = MaterialTheme.typography.labelSmall) }
+                        IconButton(onClick = { onRejectDiary(proposal) }, enabled = !anyBusy, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Outlined.Close, "放弃 ${proposal.date} 日记修改", tint = pal.actionMuted, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+                pendingActions.forEach { action ->
+                    if (rowIdx++ > 0) RowDivider(startIndent = 38.dp)
+                    val checked = action.id in checkedIds
+                    val hasDiff = !action.diffBefore.isNullOrBlank() || !action.diffAfter.isNullOrBlank()
+                    val diffExpanded = action.id in expandedDiffIds
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    checkedIds = if (isChecked) checkedIds + action.id else checkedIds - action.id
+                                },
+                                enabled = !anyBusy,
+                                colors = CheckboxDefaults.colors(checkedColor = pal.brandEmerald),
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Column(Modifier.weight(1f).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(action.title, style = MaterialTheme.typography.labelLarge, color = pal.replyText)
+                                    if (action.riskTier == "high") {
+                                        Text("高危", style = MaterialTheme.typography.labelSmall, color = cs.error)
+                                    }
+                                }
+                                Text(action.summary, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (hasDiff) {
+                                TextButton(
+                                    onClick = {
+                                        expandedDiffIds = if (diffExpanded) expandedDiffIds - action.id else expandedDiffIds + action.id
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp),
+                                ) { Text(if (diffExpanded) "收起" else "对比", style = MaterialTheme.typography.labelSmall) }
+                            }
+                            IconButton(onClick = { onRejectAction(action) }, enabled = !anyBusy, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Outlined.Close, "放弃此项", tint = pal.actionMuted, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        if (hasDiff && diffExpanded) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = pal.codeBg,
+                                border = BorderStroke(0.5.dp, pal.replyBorder),
+                                modifier = Modifier.fillMaxWidth().padding(start = 38.dp, bottom = 6.dp),
+                            ) {
+                                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!action.diffBefore.isNullOrBlank()) {
+                                        Text(
+                                            "- ${action.diffBefore}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.error,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.error.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    if (!action.diffAfter.isNullOrBlank()) {
+                                        Text(
+                                            "+ ${action.diffAfter}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = pal.brandEmerald,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(pal.brandEmerald.copy(alpha = 0.10f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Button(
-                        onClick = { onConfirmBatch(selectedActions) },
-                        enabled = !anyBusy && selectedActions.isNotEmpty(),
-                        colors = if (selectedActions.any { it.riskTier == "high" }) {
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onConfirmBatch(selectedDiaries, selectedActions)
+                        },
+                        enabled = !anyBusy && selectedCount > 0,
+                        colors = if (selectedHasHighRisk) {
                             ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
                         } else ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
                         shape = RoundedCornerShape(50),
                     ) {
+                        Icon(Icons.Outlined.DoneAll, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            if (selectedActions.size == pending.size) "全部确认执行 (${pending.size})"
-                            else "仅执行已选 (${selectedActions.size}/${pending.size})",
+                            if (selectedCount == pendingTotal) "一键确认全部 ($pendingTotal)"
+                            else "一键确认已选 ($selectedCount/$pendingTotal)",
                         )
                     }
                     TextButton(
-                        onClick = { pending.forEach(onRejectSingle) },
+                        onClick = { onRejectBatch(pendingDiaries, pendingActions) },
                         enabled = !anyBusy,
                     ) { Text("全部放弃") }
                 }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Outlined.History, null, tint = pal.actionMuted, modifier = Modifier.size(13.dp))
+                    Text(
+                        "每项均有独立撤回点，改得不对可单独或整批回退",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pal.actionMuted,
+                    )
+                }
             }
         }
-        nonPending.forEach { action ->
+    } else {
+        // 2. Single pending proposal (diary or structured action).
+        pendingActions.forEach { action ->
             RiskTieredProposalCard(
                 action = action,
-                status = states[action.id] ?: "expired",
+                status = "pending",
                 busy = !canApply || action.id in applying,
-                onConfirm = { onConfirmSingle(action) },
-                onReject = { onRejectSingle(action) },
+                onConfirm = { onConfirmAction(action) },
+                onReject = { onRejectAction(action) },
             )
         }
-    } else {
-        actions.forEach { action ->
-            RiskTieredProposalCard(
-                action = action,
-                status = states[action.id] ?: "expired",
-                busy = !canApply || action.id in applying,
-                onConfirm = { onConfirmSingle(action) },
-                onReject = { onRejectSingle(action) },
+        pendingDiaries.forEach { proposal ->
+            DiaryProposalCard(
+                proposal = proposal,
+                status = "pending",
+                busy = !canApply || proposal.id in applying,
+                onConfirm = { onConfirmDiary(proposal) },
+                onReject = { onRejectDiary(proposal) },
+                onPreview = { onPreviewDiary(proposal) },
+                onOpenDiary = { onSource(AssistantSource("diary", proposal.date, proposal.date)) },
             )
+        }
+    }
+
+    // 3. Non-pending items that are not already represented by a live ExecutionReceiptCard.
+    actions.filter { (states[it.id] ?: "expired") != "pending" }.forEach { action ->
+        val status = states[action.id] ?: "expired"
+        if (status == "applied" && action.id in receiptProposalIds) return@forEach
+        RiskTieredProposalCard(
+            action = action,
+            status = status,
+            busy = !canApply || action.id in applying,
+            onConfirm = { onConfirmAction(action) },
+            onReject = { onRejectAction(action) },
+        )
+    }
+    diaries.filter { (states[it.id] ?: "expired") != "pending" }.forEach { proposal ->
+        val status = states[proposal.id] ?: "expired"
+        if (status == "applied" && proposal.id in receiptProposalIds) return@forEach
+        DiaryProposalCard(
+            proposal = proposal,
+            status = status,
+            busy = !canApply || proposal.id in applying,
+            onConfirm = { onConfirmDiary(proposal) },
+            onReject = { onRejectDiary(proposal) },
+            onPreview = { onPreviewDiary(proposal) },
+            onOpenDiary = { onSource(AssistantSource("diary", proposal.date, proposal.date)) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DiaryProposalCard(
+    proposal: DiaryProposal,
+    status: String,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit,
+    onPreview: () -> Unit,
+    onOpenDiary: () -> Unit,
+) {
+    val pal = assistantPalette
+    val haptics = LocalHapticFeedback.current
+    val diff = remember(proposal.before, proposal.after) { computeLineDiff(proposal.before, proposal.after) }
+    val added = diff.count { it.kind == '+' }
+    val removed = diff.count { it.kind == '-' }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = pal.replyCard,
+        border = BorderStroke(0.75.dp, pal.replyBorder),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.EditNote, null, tint = pal.brandEmerald, modifier = Modifier.size(18.dp))
+                Text("${proposal.date} · 日记修改", style = MaterialTheme.typography.titleSmall, color = pal.replyText, modifier = Modifier.weight(1f))
+                if (added > 0 || removed > 0) {
+                    Text(
+                        buildString {
+                            if (added > 0) append("+$added 行")
+                            if (added > 0 && removed > 0) append(" ")
+                            if (removed > 0) append("-$removed 行")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pal.brandEmerald,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when (status) {
+                    "applied" -> "已保存"
+                    "rejected" -> "已放弃"
+                    "pending" -> "等待你确认 · 尚未修改原文"
+                    else -> "预览已过期，重新生成后可应用"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.actionMuted,
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (status == "pending") {
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onConfirm()
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 34.dp),
+                    ) {
+                        Icon(Icons.Outlined.DoneAll, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("一键确认", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                TextButton(
+                    onClick = onPreview,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("查看全文") }
+                if (status == "pending") {
+                    TextButton(
+                        onClick = onReject,
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("放弃修改") }
+                }
+                if (status == "applied") {
+                    TextButton(
+                        onClick = onOpenDiary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("打开日记") }
+                }
+            }
         }
     }
 }

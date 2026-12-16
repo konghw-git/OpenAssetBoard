@@ -636,11 +636,10 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                                 proposals = msg.proposals.map { p -> if (p.id == proposal.id) p.copy(after = finalBody) else p },
                                 actionStates = msg.actionStates + (proposal.id to "applied"),
                                 receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
-                                text = msg.text + "\n\n已确认保存 ${proposal.date} 的日记。",
                             )
                         }
                         proposalOwners.remove(proposal.id)
-                        notices.emit(if (proposal.before.isEmpty()) "日记已保存" else "日记已更新，原文已保留在日记草稿中")
+                        notices.emit(if (proposal.before.isEmpty()) "日记已保存（可随时撤回）" else "日记已更新，原文已保留且可随时撤回")
                     }
                     is BodySave.Conflict -> {
                         updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
@@ -703,18 +702,53 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         }
     }
 
-    /** Batch-confirm multiple pending proposals in one click (e.g., from BatchApprovalCard). */
-    fun applySelectedActions(messageId: String, selected: List<AssistantActionProposal>) {
-        if (selected.isEmpty() || state.value.busy) return
+    /** Batch-confirm multiple pending proposals (diaries and/or actions) in one click. */
+    fun applySelectedActions(messageId: String, selected: List<AssistantActionProposal>) =
+        applyBatch(messageId, emptyList(), selected)
+
+    /** Batch-confirm selected diary proposals and/or structured write actions in a single message. */
+    fun applyBatch(
+        messageId: String,
+        diaries: List<DiaryProposal>,
+        actions: List<AssistantActionProposal>,
+    ) {
+        if ((diaries.isEmpty() && actions.isEmpty()) || state.value.busy) return
         val id = state.value.currentId ?: return
         val message = state.value.current?.messages?.find { it.id == messageId } ?: return
-        val runnable = selected.filter { it.id !in state.value.applying && message.actionStates[it.id] == "pending" && it.id in actionOwners }
-        if (runnable.isEmpty()) return
-        state.value = state.value.copy(applying = state.value.applying + runnable.map { it.id })
+        val runnableDiaries = diaries.filter {
+            it.id !in state.value.applying && message.actionStates[it.id] == "pending" && it.id in proposalOwners
+        }
+        val runnableActions = actions.filter {
+            it.id !in state.value.applying && message.actionStates[it.id] == "pending" && it.id in actionOwners
+        }
+        val runningIds = (runnableDiaries.map { it.id } + runnableActions.map { it.id }).toSet()
+        if (runningIds.isEmpty()) return
+        state.value = state.value.copy(applying = state.value.applying + runningIds)
         launchBound {
             var appliedCount = 0
+            var conflictCount = 0
             try {
-                for (action in runnable) {
+                for (proposal in runnableDiaries) {
+                    val owner = proposalOwners[proposal.id] ?: continue
+                    val outcome = owner.applyWithReceipt(proposal, null)
+                    when (outcome.save) {
+                        is BodySave.Saved -> {
+                            appliedCount++
+                            updateMessage(id, messageId) { msg ->
+                                msg.copy(
+                                    actionStates = msg.actionStates + (proposal.id to "applied"),
+                                    receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
+                                )
+                            }
+                            proposalOwners.remove(proposal.id)
+                        }
+                        is BodySave.Conflict -> {
+                            conflictCount++
+                            updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
+                        }
+                    }
+                }
+                for (action in runnableActions) {
                     val owner = actionOwners[action.id] ?: continue
                     when (val outcome = owner.applyAction(action)) {
                         is ActionApplyResult.Applied -> {
@@ -732,19 +766,151 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                             actionOwners.remove(action.id)
                         }
                         is ActionApplyResult.Conflict -> {
+                            conflictCount++
                             updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (action.id to "expired")) }
                         }
                     }
                 }
-                if (appliedCount > 0) notices.emit("已批量执行 $appliedCount 项操作（可随时一键撤回）")
+                when {
+                    appliedCount > 0 && conflictCount > 0 ->
+                        notices.emit("已一键确认 $appliedCount 项修改（$conflictCount 项因原文变化已跳过，均支持单条或整批撤回）")
+                    appliedCount > 0 ->
+                        notices.emit("已一键确认 $appliedCount 项修改（改得不对可随时单条或整批撤回）")
+                    conflictCount > 0 ->
+                        notices.emit("所选修改因记录已变化未能应用，请重新生成建议")
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { notices.emit(e.message ?: "批量执行出错") }
             finally {
-                state.value = state.value.copy(applying = state.value.applying - runnable.map { it.id }.toSet())
+                state.value = state.value.copy(applying = state.value.applying - runningIds)
                 persist()
                 refreshAuxiliaryData()
             }
         }
+    }
+
+    /** Dismiss multiple pending diaries and/or actions in a single message at once. */
+    fun rejectBatch(
+        messageId: String,
+        diaries: List<DiaryProposal>,
+        actions: List<AssistantActionProposal>,
+    ) {
+        val id = state.value.currentId ?: return
+        val ids = (diaries.map { it.id } + actions.map { it.id }).filter { it !in state.value.applying }
+        if (ids.isEmpty()) return
+        ids.forEach {
+            proposalOwners.remove(it)
+            actionOwners.remove(it)
+        }
+        updateMessage(id, messageId) { msg ->
+            msg.copy(actionStates = msg.actionStates + ids.associateWith { "rejected" })
+        }
+        persist()
+    }
+
+    /** One-click confirm every pending diary and write action across the current conversation. */
+    fun applyAllPending() {
+        if (state.value.busy) return
+        val conv = state.value.current ?: return
+        val diaryJobs = mutableListOf<Pair<String, DiaryProposal>>()
+        val actionJobs = mutableListOf<Pair<String, AssistantActionProposal>>()
+        for (msg in conv.messages) {
+            msg.proposals.filter {
+                it.id !in state.value.applying && msg.actionStates[it.id] == "pending" && it.id in proposalOwners
+            }.forEach { diaryJobs += msg.id to it }
+            msg.actions.filter {
+                it.id !in state.value.applying && msg.actionStates[it.id] == "pending" && it.id in actionOwners
+            }.forEach { actionJobs += msg.id to it }
+        }
+        val runningIds = (diaryJobs.map { it.second.id } + actionJobs.map { it.second.id }).toSet()
+        if (runningIds.isEmpty()) return
+        val convId = conv.id
+        state.value = state.value.copy(applying = state.value.applying + runningIds)
+        launchBound {
+            var appliedCount = 0
+            var conflictCount = 0
+            try {
+                for ((msgId, proposal) in diaryJobs) {
+                    val owner = proposalOwners[proposal.id] ?: continue
+                    val outcome = owner.applyWithReceipt(proposal, null)
+                    when (outcome.save) {
+                        is BodySave.Saved -> {
+                            appliedCount++
+                            updateMessage(convId, msgId) { msg ->
+                                msg.copy(
+                                    actionStates = msg.actionStates + (proposal.id to "applied"),
+                                    receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
+                                )
+                            }
+                            proposalOwners.remove(proposal.id)
+                        }
+                        is BodySave.Conflict -> {
+                            conflictCount++
+                            updateMessage(convId, msgId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
+                        }
+                    }
+                }
+                for ((msgId, action) in actionJobs) {
+                    val owner = actionOwners[action.id] ?: continue
+                    when (val outcome = owner.applyAction(action)) {
+                        is ActionApplyResult.Applied -> {
+                            appliedCount++
+                            updateMessage(convId, msgId) { msg ->
+                                val nextSources = if (outcome.source != null && msg.sources.none { it.kind == outcome.source.kind && it.id == outcome.source.id }) {
+                                    msg.sources + outcome.source
+                                } else msg.sources
+                                msg.copy(
+                                    sources = nextSources,
+                                    receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
+                                    actionStates = msg.actionStates + (action.id to "applied"),
+                                )
+                            }
+                            actionOwners.remove(action.id)
+                        }
+                        is ActionApplyResult.Conflict -> {
+                            conflictCount++
+                            updateMessage(convId, msgId) { it.copy(actionStates = it.actionStates + (action.id to "expired")) }
+                        }
+                    }
+                }
+                when {
+                    appliedCount > 0 && conflictCount > 0 ->
+                        notices.emit("已一键确认全部 $appliedCount 项修改（$conflictCount 项已跳过，改错可随时单条或整批撤回）")
+                    appliedCount > 0 ->
+                        notices.emit("已一键确认全部 $appliedCount 项修改，改得不对可随时单条或整批撤回")
+                    conflictCount > 0 ->
+                        notices.emit("待确认修改均因记录变化已过期，请重新生成建议")
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notices.emit(e.message ?: "一键确认出错") }
+            finally {
+                state.value = state.value.copy(applying = state.value.applying - runningIds)
+                persist()
+                refreshAuxiliaryData()
+            }
+        }
+    }
+
+    /** Dismiss every pending diary and write action across the current conversation. */
+    fun rejectAllPending() {
+        val conv = state.value.current ?: return
+        val convId = conv.id
+        var changed = false
+        for (msg in conv.messages) {
+            val ids = (msg.proposals.map { it.id } + msg.actions.map { it.id })
+                .filter { msg.actionStates[it] == "pending" && it !in state.value.applying }
+            if (ids.isNotEmpty()) {
+                changed = true
+                ids.forEach {
+                    proposalOwners.remove(it)
+                    actionOwners.remove(it)
+                }
+                updateMessage(convId, msg.id) { m ->
+                    m.copy(actionStates = m.actionStates + ids.associateWith { "rejected" })
+                }
+            }
+        }
+        if (changed) persist()
     }
 
     /** Direct manipulation on an InteractiveTodoCard right inside the chat! */
