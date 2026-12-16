@@ -67,6 +67,7 @@ import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.ChartRange
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.MoneyText
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
@@ -175,7 +176,7 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
     Column(Modifier.fillMaxWidth().padding(22.dp)) {
         Text("净资产 · ${Dates.date(p.end.snapshot.at)} 盘点", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
-            Text("¥", style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp, end = 4.dp))
+            Text(LocalCurrency.current.symbol, style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp, end = 4.dp))
             Text(
                 amount(Money.format(p.end.netWorth)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
                 color = extra.onHero, maxLines = 1, modifier = Modifier.weight(1f),

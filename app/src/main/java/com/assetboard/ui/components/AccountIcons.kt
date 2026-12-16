@@ -4,7 +4,11 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -12,22 +16,34 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.CurrencyBitcoin
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Redeem
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,19 +52,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.assetboard.R
 import com.assetboard.data.Account
+import com.assetboard.data.AccountGroup
 import com.assetboard.data.AccountKind
 
 /**
@@ -78,8 +100,17 @@ object AccountIcons {
         Option("bank", "银行", Icons.Rounded.AccountBalance),
         Option("savings", "储蓄", Icons.Rounded.Savings),
         Option("invest", "投资", Icons.AutoMirrored.Rounded.ShowChart),
+        Option("trend", "趋势", Icons.AutoMirrored.Rounded.TrendingUp),
+        Option("stock", "证券", Icons.Rounded.CandlestickChart),
+        Option("pie", "理财", Icons.Rounded.PieChart),
         Option("cash", "现金", Icons.Rounded.Payments),
+        Option("coin", "金币", Icons.Rounded.MonetizationOn),
+        Option("vault", "定期", Icons.Rounded.Lock),
         Option("pay", "支付", Icons.Rounded.QrCodeScanner),
+        Option("bag", "消费", Icons.Rounded.ShoppingBag),
+        Option("food", "餐饮", Icons.Rounded.Restaurant),
+        Option("coffee", "日常", Icons.Rounded.LocalCafe),
+        Option("work", "薪资", Icons.Rounded.Work),
         Option("home", "房子", Icons.Rounded.Home),
         Option("car", "车", Icons.Rounded.DirectionsCar),
         Option("travel", "旅行", Icons.Rounded.Flight),
@@ -89,6 +120,8 @@ object AccountIcons {
         Option("gold", "黄金", Icons.Rounded.Diamond),
         Option("digital", "数字资产", Icons.Rounded.CurrencyBitcoin),
         Option("gift", "红包", Icons.Rounded.Redeem),
+        Option("family", "家庭", Icons.Rounded.Favorite),
+        Option("rocket", "梦想", Icons.Rounded.RocketLaunch),
         Option("other", "其他", Icons.Rounded.Star),
     )
 
@@ -127,13 +160,36 @@ object AccountIcons {
         return match(a.name) ?: match(a.institution)
     }
 
-    /** The user's icon first; otherwise a drawn symbol, or null for the name's first character. */
-    fun glyphOf(a: Account): ImageVector? = vectorOf(a.icon) ?: when {
+    /** The user's icon first; otherwise a drawn symbol matched by name/kind, with a clean fallback. */
+    fun glyphOf(a: Account): ImageVector = vectorOf(a.icon) ?: when {
         "现金" in a.name -> Icons.Rounded.Payments
         listOf("贷款", "助学", "学贷").any { it in a.name } -> Icons.Rounded.School
-        listOf("信用卡", "月付").any { it in a.name } -> Icons.Rounded.CreditCard
-        a.kind == AccountKind.INVESTMENT -> Icons.AutoMirrored.Rounded.ShowChart
-        else -> null
+        listOf("信用卡", "月付", "分期", "白条", "花呗").any { it in a.name } -> Icons.Rounded.CreditCard
+        listOf("储蓄", "存折", "定期", "存款").any { it in a.name } -> Icons.Rounded.Savings
+        listOf("基金", "股票", "债券", "理财", "证券").any { it in a.name } || a.kind == AccountKind.INVESTMENT -> Icons.AutoMirrored.Rounded.TrendingUp
+        listOf("钱包", "零钱", "支付").any { it in a.name } -> Icons.Rounded.AccountBalanceWallet
+        listOf("银行", "卡").any { it in a.name } -> Icons.Rounded.AccountBalance
+        listOf("黄金", "金条", "贵金属").any { it in a.name } -> Icons.Rounded.Diamond
+        else -> Icons.Rounded.AccountBalanceWallet
+    }
+
+    /** Smart default vector for an [AccountGroup], overridden whenever the user picks a custom icon. */
+    fun groupGlyphOf(g: AccountGroup, customKey: String? = null): ImageVector = vectorOf(customKey) ?: when {
+        g.id == "default-cash" || "现金" in g.name -> Icons.Rounded.Payments
+        g.id == "default-savings" || "储蓄" in g.name || "银行" in g.name -> Icons.Rounded.Savings
+        g.id == "default-virtual" || "虚拟" in g.name || "钱包" in g.name || "支付" in g.name -> Icons.Rounded.AccountBalanceWallet
+        g.id == "default-investment" || "投资" in g.name || "理财" in g.name || "基金" in g.name || "股" in g.name -> Icons.AutoMirrored.Rounded.TrendingUp
+        g.isLiability || "负债" in g.name || "信用" in g.name || "借" in g.name || "贷" in g.name -> Icons.Rounded.CreditCard
+        "房" in g.name -> Icons.Rounded.Home
+        "车" in g.name -> Icons.Rounded.DirectionsCar
+        "旅" in g.name || "出行" in g.name -> Icons.Rounded.Flight
+        "金" in g.name -> Icons.Rounded.Diamond
+        "学" in g.name || "教" in g.name -> Icons.Rounded.School
+        "医" in g.name || "健" in g.name -> Icons.Rounded.LocalHospital
+        "保" in g.name -> Icons.Rounded.Shield
+        "礼" in g.name || "红" in g.name -> Icons.Rounded.Redeem
+        "饮" in g.name || "食" in g.name -> Icons.Rounded.Restaurant
+        else -> Icons.Rounded.AccountBalance
     }
 
     /** "农行①" → "1": accounts at the same institution keep apart by their number. */
@@ -177,14 +233,12 @@ fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier,
                     modifier = Modifier.padding(size * 0.06f).graphicsLayer { scaleX = 1.12f; scaleY = 1.12f },
                 )
             }
-            else -> Box(tile.background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                val glyph = AccountIcons.glyphOf(account)
-                if (glyph != null) {
-                    Icon(glyph, null, tint = tint, modifier = Modifier.size(size * 0.55f))
-                } else {
-                    Text(account.name.trim().take(1).ifEmpty { "?" }, color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.42f).sp)
-                }
-            }
+            else -> StyledIconTile(
+                icon = AccountIcons.glyphOf(account),
+                color = tint,
+                size = size,
+                muted = muted,
+            )
         }
         AccountIcons.badgeOf(account)?.let { n ->
             val d = size * 0.4f
@@ -202,6 +256,116 @@ fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier,
             ) {
                 Text(n, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (d.value * 0.56f).sp, lineHeight = (d.value * 0.56f).sp)
             }
+        }
+    }
+}
+
+/**
+ * Glossy gradient squircle icon tile used for account groups and non-brand accounts: rich diagonal
+ * color fill, subtle specular upper bevel rim and crisp centered white glyph.
+ */
+@Composable
+fun StyledIconTile(
+    icon: ImageVector,
+    color: Color,
+    size: Dp = 32.dp,
+    muted: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(size * 0.30f)
+    if (muted) {
+        Box(
+            modifier.size(size).clip(shape).background(cs.onSurfaceVariant.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(size * 0.54f))
+        }
+        return
+    }
+    val top = lerp(color, Color.White, 0.20f)
+    val bottom = lerp(color, Color.Black, 0.16f)
+    Box(
+        modifier
+            .size(size)
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(top, color, bottom)))
+            .border(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.48f), Color.White.copy(alpha = 0.06f))),
+                shape = shape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.54f))
+    }
+}
+
+/** Account group glossy icon tile: custom icon override when set, otherwise a smart default glyph. */
+@Composable
+fun GroupAvatar(
+    group: AccountGroup,
+    customIconKey: String?,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    StyledIconTile(
+        icon = AccountIcons.groupGlyphOf(group, customIconKey),
+        color = color,
+        size = size,
+        modifier = modifier,
+    )
+}
+
+/** Shared curated icon picker grid (Auto + 28 glossy candidate icons) for both accounts and groups. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CuratedIconPicker(
+    selected: String?,
+    tint: Color,
+    onPick: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        @Composable
+        fun choice(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+            val top = lerp(tint, Color.White, 0.18f)
+            val bottom = lerp(tint, Color.Black, 0.14f)
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(shape)
+                    .then(
+                        if (on) {
+                            Modifier
+                                .background(Brush.linearGradient(listOf(top, tint, bottom)))
+                                .border(1.dp, Color.White.copy(alpha = 0.45f), shape)
+                        } else {
+                            Modifier
+                                .background(cs.onSurface.copy(alpha = 0.055f))
+                                .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f), shape)
+                        },
+                    )
+                    .clickable(onClick = onClick)
+                    .semantics {
+                        contentDescription = label
+                        this.selected = on
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = if (on) Color.White else cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            }
+        }
+        choice(Icons.Rounded.AutoAwesome, "自动", selected == null) { onPick(null) }
+        AccountIcons.options.forEach { option ->
+            choice(option.vector, option.label, selected == option.key) { onPick(option.key) }
         }
     }
 }

@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -56,8 +58,10 @@ import com.assetboard.AppContainer
 import com.assetboard.data.AccountGroup
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.CuratedIconPicker
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.GroupAvatar
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
@@ -67,8 +71,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 
 class GroupsViewModel(private val container: AppContainer) : ActionViewModel(container) {
     private val repo = container.repository
-    fun save(id: String?, name: String, liability: Boolean, color: Int, onDone: () -> Unit) = action(onDone) {
-        if (id == null) repo.createGroup(name, liability, color) else repo.updateGroup(id, name, liability, color)
+    fun save(id: String?, name: String, liability: Boolean, color: Int, iconKey: String?, onDone: () -> Unit) = action(onDone) {
+        val savedId = if (id == null) repo.createGroup(name, liability, color) else {
+            repo.updateGroup(id, name, liability, color)
+            id
+        }
+        container.settings.setGroupIcon(savedId, iconKey)
     }
     fun delete(id: String, onDone: () -> Unit) = action(onDone) { repo.deleteGroup(id) }
     fun deleteWithAccounts(id: String, moveToGroupId: String?, onDone: () -> Unit) = action(onDone) {
@@ -82,6 +90,7 @@ fun GroupsScreen(onBack: () -> Unit) {
     val container = LocalContainer.current
     val vm: GroupsViewModel = viewModel { GroupsViewModel(container) }
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val groupIcons by container.settings.groupIcons.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
     val groups = ledger?.groups.orEmpty()
@@ -112,7 +121,7 @@ fun GroupsScreen(onBack: () -> Unit) {
                         ListRow(
                             title = g.name,
                             subtitle = (if (g.isLiability) "负债" else "资产") + " · ${counts[g.id] ?: 0} 个账户",
-                            leading = { Dot(extra.group(g.colorIndex), 14.dp) },
+                            leading = { GroupAvatar(g, groupIcons[g.id], extra.group(g.colorIndex), size = 32.dp) },
                             onClick = { editing = g.id },
                             chevron = false,
                             trailing = {
@@ -133,9 +142,10 @@ fun GroupsScreen(onBack: () -> Unit) {
     if (creating || target != null) {
         GroupDialog(
             group = target,
+            initialIcon = target?.let { groupIcons[it.id] },
             accountCount = target?.let { counts[it.id] } ?: 0,
             nextColor = groups.size,
-            onSave = { name, liab, color -> vm.save(target?.id, name, liab, color) { creating = false; editing = null } },
+            onSave = { name, liab, color, iconKey -> vm.save(target?.id, name, liab, color, iconKey) { creating = false; editing = null } },
             onDelete = target?.let { g ->
                 {
                     if ((counts[g.id] ?: 0) == 0) vm.delete(g.id) { editing = null }
@@ -187,9 +197,10 @@ fun GroupsScreen(onBack: () -> Unit) {
 @Composable
 private fun GroupDialog(
     group: AccountGroup?,
+    initialIcon: String?,
     accountCount: Int,
     nextColor: Int,
-    onSave: (String, Boolean, Int) -> Unit,
+    onSave: (String, Boolean, Int, String?) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -197,11 +208,12 @@ private fun GroupDialog(
     var name by rememberSaveable { mutableStateOf(group?.name.orEmpty()) }
     var liability by rememberSaveable { mutableStateOf(group?.isLiability ?: false) }
     var color by rememberSaveable { mutableIntStateOf(group?.colorIndex ?: (nextColor % extra.groupPalette.size)) }
+    var iconKey by rememberSaveable { mutableStateOf(initialIcon) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (group == null) "新建分组" else "编辑分组") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
                 Spacer(Modifier.height(14.dp))
                 Text("颜色", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -221,6 +233,10 @@ private fun GroupDialog(
                         }
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                Text("图标", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                CuratedIconPicker(selected = iconKey, tint = extra.group(color), onPick = { iconKey = it })
                 Spacer(Modifier.height(8.dp))
                 ListRow(
                     title = "负债分组",
@@ -230,7 +246,7 @@ private fun GroupDialog(
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(name, liability, color) }) { Text("保存") } },
+        confirmButton = { TextButton(onClick = { onSave(name, liability, color, iconKey) }) { Text("保存") } },
         dismissButton = {
             Row {
                 if (onDelete != null) {

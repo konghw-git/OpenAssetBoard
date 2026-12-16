@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.assetboard.domain.CurrencyUnit
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Money
 import com.assetboard.ui.theme.NumberStyle
@@ -113,6 +114,9 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: @Compo
 /** Whether amounts show as [MASKED]: the 隐藏金额 eye on the overview, set app-wide. */
 val LocalHideAmounts = staticCompositionLocalOf { false }
 
+/** The user's display currency symbol, defaulting to CNY (¥). */
+val LocalCurrency = staticCompositionLocalOf { CurrencyUnit.CNY }
+
 /** What a hidden amount reads as. */
 const val MASKED = "****"
 
@@ -128,15 +132,41 @@ fun MoneyText(
     color: Color = Color.Unspecified,
     signed: Boolean = false,
     fontWeight: FontWeight? = null,
+    showCurrency: Boolean = false,
+    symbolColor: Color = Color.Unspecified,
 ) {
-    Text(
-        text = amount(Money.format(cents, signed)),
-        modifier = modifier,
-        style = style.merge(NumberStyle),
-        color = color,
-        fontWeight = fontWeight,
-        maxLines = 1,
-    )
+    val hidden = LocalHideAmounts.current
+    val formatted = amount(Money.format(cents, signed))
+    if (!showCurrency || hidden) {
+        Text(
+            text = formatted,
+            modifier = modifier,
+            style = style.merge(NumberStyle),
+            color = color,
+            fontWeight = fontWeight,
+            maxLines = 1,
+        )
+        return
+    }
+    val currency = LocalCurrency.current
+    val effectiveSymbolColor = if (symbolColor != Color.Unspecified) symbolColor else color.takeIf { it != Color.Unspecified }?.copy(alpha = 0.68f) ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val symbolSize = (style.fontSize.value * 0.78f).coerceAtLeast(10f).sp
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(
+            text = currency.symbol,
+            style = style.copy(fontSize = symbolSize, fontWeight = FontWeight.Medium),
+            color = effectiveSymbolColor,
+            maxLines = 1,
+            modifier = Modifier.padding(end = 1.5.dp, bottom = 0.5.dp),
+        )
+        Text(
+            text = formatted,
+            style = style.merge(NumberStyle),
+            color = color,
+            fontWeight = fontWeight,
+            maxLines = 1,
+        )
+    }
 }
 
 /**

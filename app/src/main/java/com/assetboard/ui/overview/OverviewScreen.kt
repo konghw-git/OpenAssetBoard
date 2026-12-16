@@ -145,6 +145,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -190,6 +191,22 @@ import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.LineChart
 import com.assetboard.ui.components.ListRow
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import com.assetboard.domain.CurrencyUnit
+import com.assetboard.ui.components.CuratedIconPicker
+import com.assetboard.ui.components.GroupAvatar
+import com.assetboard.ui.components.ListPickerDialog
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.MoneyText
 import com.assetboard.ui.components.LocalHideAmounts
 import kotlinx.coroutines.launch
@@ -436,22 +453,51 @@ fun OverviewScreen(
     }
     var changeOpen by rememberSaveable { mutableStateOf(false) }
     if (changeOpen) ledger?.let { LiveChangeSheet(it, onOpenAccount, onDismiss = { changeOpen = false }) }
+    var currencyOpen by rememberSaveable { mutableStateOf(false) }
+    val activeCurrency by container.settings.currency.collectAsStateWithLifecycle()
+    if (currencyOpen) {
+        ListPickerDialog(
+            title = "货币单位",
+            items = CurrencyUnit.entries,
+            label = { it.displayName },
+            subtitle = { if (it == activeCurrency) "当前使用" else it.code },
+            onPick = { container.settings.setCurrency(it); currencyOpen = false },
+            onDismiss = { currencyOpen = false },
+        )
+    }
+    var iconPickerGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    val groupIcons by container.settings.groupIcons.collectAsStateWithLifecycle()
+    iconPickerGroupId?.let { gid ->
+        val targetGroup = state?.groups?.firstOrNull { it.group.id == gid }?.group
+        if (targetGroup == null) {
+            iconPickerGroupId = null
+        } else {
+            GroupIconPickerDialog(
+                group = targetGroup,
+                selected = groupIcons[gid],
+                onPick = { key -> container.settings.setGroupIcon(gid, key); iconPickerGroupId = null },
+                onDismiss = { iconPickerGroupId = null },
+            )
+        }
+    }
     val hero: @Composable (OverviewState) -> Unit = { s ->
-        Hero(s, goal, onStocktake, onGoal = { goalOpen = true }, onCash = { cashOpen = true }, onChange = { changeOpen = true })
+        Hero(
+            s, goal, onStocktake,
+            onGoal = { goalOpen = true },
+            onCash = { cashOpen = true },
+            onChange = { changeOpen = true },
+            onCurrency = { currencyOpen = true },
+        )
     }
 
     val ambient = rememberAmbient()
     Box(Modifier.fillMaxSize().ambient(ambient)) {
-        CompositionLocalProvider(LocalAmbient provides ambient) {
+        CompositionLocalProvider(LocalAmbient provides ambient, LocalCurrency provides activeCurrency) {
         Scaffold(
             containerColor = Color.Transparent,
             // Clear of the floating tab bar, which the page runs on under.
             snackbarHost = { GlassSnackbarHost(snackbar, Modifier.padding(bottom = TabPageBottomInset)) },
             topBar = {
-                val accounts = state?.groups?.sumOf { it.rows.size } ?: 0
-                val today = AppClock.today()
-                val subtitle = "${today.monthValue}月${today.dayOfMonth}日 ${com.assetboard.domain.todo.Recurrence.weekName(today.dayOfWeek)}" +
-                    if (accounts > 0) " · $accounts 个账户" else ""
                 val actions: @Composable RowScope.() -> Unit = {
                     HeaderAction(Icons.AutoMirrored.Filled.ShowChart, "净值趋势", onTrend)
                     if (state?.hasAccounts == true) {
@@ -488,18 +534,7 @@ fun OverviewScreen(
                     }
                     SettingsAction(onSettings)
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (maxWidth / LocalDensity.current.fontScale < 355.dp) {
-                        Column {
-                            TabHeader("我的资产", subtitle)
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 4.dp),
-                                horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
-                                content = actions,
-                            )
-                        }
-                    } else TabHeader("我的资产", subtitle, actions = actions)
-                }
+                AssetsArtHeader(actions = actions)
             },
         ) { padding ->
             val s = state
@@ -512,21 +547,31 @@ fun OverviewScreen(
                 )
                 else -> BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
                     if (maxWidth >= 600.dp) {
-                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.weight(1.1f), icon = Icons.AutoMirrored.Outlined.ReceiptLong) {
-                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState), state = listState, contentPadding = PaddingValues(start = 16.dp, top = pullTop, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    item { Box(Modifier.appear(0)) { hero(s) } }
-                                    accountSections(s, onOpenAccount, onAddAccount, onGroups, vm::enableAccount, vm::deleteAccountPermanently, rows, first = 1)
-                                }
-                            }
-                            Column(
-                                Modifier.weight(0.9f).verticalScrollWithIndicator(rememberScrollState()).padding(end = 16.dp, bottom = 28.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                        val wideScroll = rememberScrollState()
+                        LaunchedEffect(wideScroll.isScrollInProgress) { if (wideScroll.isScrollInProgress) swipe.closeAll() }
+                        PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize(), icon = Icons.AutoMirrored.Outlined.ReceiptLong) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                                    .verticalScrollWithIndicator(wideScroll)
+                                    .padding(start = 16.dp, end = 16.dp, top = pullTop + 2.dp, bottom = 28.dp),
                             ) {
-                                TrendCard(s, onTrend)
-                                RecentStocktakes(s, onEditStocktake)
-                                Tiles(vm, onFood, onHealth)
-                                ledger?.let { l -> BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) }
+                                AdaptiveBentoColumns(horizontalGap = 14.dp, verticalGap = 12.dp) {
+                                    Box(Modifier.appear(0)) { hero(s) }
+                                    Box(Modifier.appear(1)) { Tiles(vm, onFood, onHealth) }
+                                    ledger?.let { l -> Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } }
+                                    if (s.history.isNotEmpty()) Box(Modifier.appear(3)) { TrendCard(s, onTrend) }
+                                    Box(Modifier.appear(4)) {
+                                        AccountsCard(
+                                            s, groupIcons, onOpenAccount, onAddAccount, onGroups,
+                                            onPickGroupIcon = { iconPickerGroupId = it.id },
+                                            rows = rows,
+                                        )
+                                    }
+                                    if (s.history.isNotEmpty()) Box(Modifier.appear(5)) { RecentStocktakes(s, onEditStocktake) }
+                                    if (s.disabled.isNotEmpty()) DisabledCard(s.disabled, onOpenAccount, vm::enableAccount, vm::deleteAccountPermanently)
+                                }
                             }
                         }
                     } else {
@@ -537,10 +582,15 @@ fun OverviewScreen(
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pullTop, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                item { Box(Modifier.appear(0)) { hero(s) } }
-                                accountSections(s, onOpenAccount, onAddAccount, onGroups, vm::enableAccount, vm::deleteAccountPermanently, rows, first = 1)
+                                item(key = "hero") { Box(Modifier.appear(0)) { hero(s) } }
+                                item(key = "tiles") { Box(Modifier.appear(1)) { Tiles(vm, onFood, onHealth) } }
                                 ledger?.let { l -> item(key = "bills") { Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } } }
-                                item(key = "tiles") { Box(Modifier.appear(3)) { Tiles(vm, onFood, onHealth) } }
+                                accountSections(
+                                    s, groupIcons, onOpenAccount, onAddAccount, onGroups,
+                                    onPickGroupIcon = { iconPickerGroupId = it.id },
+                                    onEnableDisabled = vm::enableAccount, onDeleteDisabled = vm::deleteAccountPermanently,
+                                    rows = rows, first = 3,
+                                )
                             }
                         }
                     }
@@ -554,38 +604,222 @@ fun OverviewScreen(
 private const val PULL_HINT = "下拉记一笔"
 private const val PULL_ARMED = "松手记一笔"
 
+/**
+ * Adaptive 2-column masonry layout for wide/foldable screens: measures every dashboard card at its
+ * true height and greedily places each card into whichever column is currently shorter, preventing
+ * lopsided dead whitespace as groups expand or cards appear/disappear.
+ */
+@Composable
+private fun AdaptiveBentoColumns(
+    horizontalGap: Dp,
+    verticalGap: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier.fillMaxWidth()) { measurables, constraints ->
+        val hGap = horizontalGap.roundToPx()
+        val vGap = verticalGap.roundToPx()
+        val colWidth = ((constraints.maxWidth - hGap) / 2).coerceAtLeast(0)
+        val childConstraints = constraints.copy(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)
+        val colY = intArrayOf(0, 0)
+        val placed = measurables.map { m ->
+            val p = m.measure(childConstraints)
+            val col = if (colY[0] <= colY[1]) 0 else 1
+            val y = colY[col]
+            colY[col] = y + p.height + vGap
+            Triple(p, col, y)
+        }
+        val totalHeight = (maxOf(colY[0], colY[1]) - vGap).coerceAtLeast(0)
+        layout(constraints.maxWidth, totalHeight) {
+            placed.forEach { (p, col, y) ->
+                val x = if (col == 0) 0 else colWidth + hGap
+                p.placeRelative(x, y)
+            }
+        }
+    }
+}
+
+/**
+ * Compact editorial top bar for the Assets tab: a hand-drawn doodle icon beside stylized serif
+ * "资产" wordmark with subtle brush flourish, zero subtitle clutter, and glass action chips.
+ */
+@Composable
+private fun AssetsArtHeader(actions: @Composable RowScope.() -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val wordBrush = if (dark) {
+        Brush.linearGradient(listOf(Color(0xFFF6FBF9), Color(0xFFAEDDCE)))
+    } else {
+        Brush.linearGradient(listOf(Color(0xFF0E1D19), Color(0xFF1E5649), Color(0xFF2B6978)))
+    }
+    val flourishColor = if (dark) Color(0xFF7BC4FA) else Color(0xFF2E7D6B)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
+    ) {
+        val stack = maxWidth / LocalDensity.current.fontScale < 285.dp
+        val brand: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AssetsDoodleIcon(Modifier.size(32.dp))
+                Spacer(Modifier.width(7.dp))
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        "资产",
+                        style = TextStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 27.sp,
+                            letterSpacing = 1.5.sp,
+                            brush = wordBrush,
+                        ),
+                        maxLines = 1,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Canvas(Modifier.width(44.dp).height(4.dp).offset(y = (-2).dp)) {
+                        val p = Path().apply {
+                            moveTo(1.dp.toPx(), size.height * 0.78f)
+                            quadraticTo(size.width * 0.45f, 0f, size.width - 1.dp.toPx(), size.height * 0.52f)
+                        }
+                        drawPath(
+                            p,
+                            color = flourishColor.copy(alpha = 0.52f),
+                            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
+            }
+        }
+        if (stack) {
+            Column(Modifier.fillMaxWidth()) {
+                brand()
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions,
+                )
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                brand()
+                Spacer(Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        }
+    }
+}
+
+/** Playful hand-drawn editorial doodle icon: watercolor glow + sketched coin-sprout + sparkles. */
+@Composable
+private fun AssetsDoodleIcon(modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val ink = if (dark) Color(0xFFEAF6F2) else Color(0xFF152924)
+    val mint = if (dark) Color(0xFF7ADDC0) else Color(0xFF28856E)
+    val gold = if (dark) Color(0xFFF0CF85) else Color(0xFFD99A2E)
+    val sky = if (dark) Color(0xFF7BC4FA) else Color(0xFF3E8EE0)
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        // Soft pastel watercolor splashes behind the ink sketch.
+        drawCircle(mint.copy(alpha = if (dark) 0.24f else 0.18f), w * 0.34f, Offset(w * 0.44f, h * 0.56f))
+        drawCircle(gold.copy(alpha = if (dark) 0.22f else 0.20f), w * 0.22f, Offset(w * 0.72f, h * 0.30f))
+        drawCircle(sky.copy(alpha = if (dark) 0.16f else 0.12f), w * 0.18f, Offset(w * 0.26f, h * 0.30f))
+
+        val stroke = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // Hand-sketched slightly organic coin circle.
+        val coin = Path().apply {
+            moveTo(w * 0.46f, h * 0.26f)
+            cubicTo(w * 0.69f, h * 0.25f, w * 0.76f, h * 0.42f, w * 0.74f, h * 0.60f)
+            cubicTo(w * 0.72f, h * 0.79f, w * 0.56f, h * 0.87f, w * 0.38f, h * 0.84f)
+            cubicTo(w * 0.19f, h * 0.80f, w * 0.14f, h * 0.63f, w * 0.18f, h * 0.45f)
+            cubicTo(w * 0.22f, h * 0.31f, w * 0.33f, h * 0.26f, w * 0.46f, h * 0.26f)
+        }
+        drawPath(coin, color = ink, style = stroke)
+
+        // Sketchy rising growth curve inside the coin.
+        val curve = Path().apply {
+            moveTo(w * 0.30f, h * 0.64f)
+            quadraticTo(w * 0.42f, h * 0.58f, w * 0.47f, h * 0.49f)
+            quadraticTo(w * 0.52f, h * 0.41f, w * 0.60f, h * 0.43f)
+        }
+        drawPath(curve, color = mint, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
+
+        // Playful hand-drawn 4-point star sparkle top-right.
+        val sx = w * 0.80f
+        val sy = h * 0.21f
+        val sr = w * 0.11f
+        val star = Path().apply {
+            moveTo(sx, sy - sr)
+            quadraticTo(sx, sy, sx + sr, sy)
+            quadraticTo(sx, sy, sx, sy + sr)
+            quadraticTo(sx, sy, sx - sr, sy)
+            quadraticTo(sx, sy, sx, sy - sr)
+            close()
+        }
+        drawPath(star, color = gold)
+        // Tiny companion dot sparkle.
+        drawCircle(ink.copy(alpha = 0.75f), 1.3.dp.toPx(), Offset(w * 0.20f, h * 0.22f))
+    }
+}
+
 private fun LazyListScope.accountSections(
     s: OverviewState,
+    groupIcons: Map<String, String>,
     onOpenAccount: (String) -> Unit,
     onAddAccount: (String?) -> Unit,
     onGroups: () -> Unit,
+    onPickGroupIcon: (AccountGroup) -> Unit,
     onEnableDisabled: (AccountRowUi) -> Unit,
     onDeleteDisabled: (AccountRowUi) -> Unit,
     rows: RowActions,
     first: Int,
 ) {
-    item(key = "accounts") { Box(Modifier.appear(first)) { AccountsCard(s, onOpenAccount, onAddAccount, onGroups, rows) } }
+    item(key = "accounts") { Box(Modifier.appear(first)) { AccountsCard(s, groupIcons, onOpenAccount, onAddAccount, onGroups, onPickGroupIcon, rows) } }
     if (s.disabled.isNotEmpty()) item(key = "disabled") { DisabledCard(s.disabled, onOpenAccount, onEnableDisabled, onDeleteDisabled) }
 }
 
 /**
- * One primary figure, its supporting totals and two actionable details, on warm glass;
- * the breakdown expands below the figure and remembers the preference.
+ * Complete, always-visible macOS clear frosted glass net-worth card: primary figure, currency
+ * switcher, change pill, asset/debt totals, inline allocation bar and compact cash/goal tiles.
  */
 @Composable
-private fun Hero(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal: () -> Unit, onCash: () -> Unit, onChange: () -> Unit) {
+private fun Hero(
+    s: OverviewState,
+    goal: Long?,
+    onStocktake: () -> Unit,
+    onGoal: () -> Unit,
+    onCash: () -> Unit,
+    onChange: () -> Unit,
+    onCurrency: () -> Unit,
+) {
     val aurora = AppTheme.extra.aurora
     Box(Modifier.fillMaxWidth().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(horizontal = 18.dp, vertical = 14.dp)) {
-        OnAurora { HeroContent(s, goal, onStocktake, onGoal, onCash, onChange) }
+        OnAurora { HeroContent(s, goal, onStocktake, onGoal, onCash, onChange, onCurrency) }
     }
 }
 
 @Composable
-private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, onGoal: () -> Unit, onCash: () -> Unit, onChange: () -> Unit) {
+private fun HeroContent(
+    s: OverviewState,
+    goal: Long?,
+    onStocktake: () -> Unit,
+    onGoal: () -> Unit,
+    onCash: () -> Unit,
+    onChange: () -> Unit,
+    onCurrency: () -> Unit,
+) {
     val extra = AppTheme.extra
     val aurora = extra.aurora
     val settings = LocalContainer.current.settings
-    val expanded by settings.showAssetBreakdown.collectAsStateWithLifecycle()
+    val currency = LocalCurrency.current
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val hairline = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101917).copy(alpha = 0.08f)
     val net = s.totals.netWorth
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -601,7 +835,7 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
                             settings.setBool(settings.hideAmounts, !hidden)
                             container.appScope.launch { com.assetboard.widget.NetWorthWidget.refresh(context) }
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -610,27 +844,48 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
                             modifier = Modifier.size(16.dp),
                         )
                     }
+                    Text(
+                        currency.code,
+                        color = extra.onHeroMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(aurora.pane)
+                            .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                            .clickable(onClickLabel = "切换货币单位", onClick = onCurrency)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
                 }
                 Text(
                     s.history.lastOrNull()?.let { "上次盘点 · ${Dates.relative(it.snapshot.at)}" } ?: "还没有盘点过",
-                    color = extra.onHeroMuted,
+                    color = extra.onHeroMuted.copy(alpha = 0.80f),
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
-            if (s.hasAccounts) PrimaryActionButton(Icons.Rounded.Checklist, "盘点", onStocktake)
+            if (s.hasAccounts) {
+                PrimaryActionButton(
+                    Icons.Rounded.Checklist,
+                    "盘点",
+                    onStocktake,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (dark) Color(0xFFF0F6F8) else Color(0xFF15221F),
+                        contentColor = if (dark) Color(0xFF10191C) else Color.White,
+                    ),
+                )
+            }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                "¥",
+                currency.symbol,
                 style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 7.dp, end = 5.dp),
+                modifier = Modifier.padding(bottom = 6.dp, end = 4.dp),
             )
             Text(
                 amount(Money.format(net)),
                 style = MaterialTheme.typography.displayMedium.merge(NumberStyle), color = extra.onHero,
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 42.sp),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 38.sp),
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
             )
@@ -641,122 +896,116 @@ private fun HeroContent(s: OverviewState, goal: Long?, onStocktake: () -> Unit, 
             val changeSource = remember { MutableInteractionSource() }
             Row(
                 Modifier
-                    .padding(top = 8.dp)
+                    .padding(top = 6.dp)
                     .pressScale(changeSource, 0.97f)
                     .clip(RoundedCornerShape(50))
                     .background(aurora.pane)
                     .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
                     .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看盘点后账户变化", onClick = onChange)
-                    .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!hidden && c != 0L) {
-                    Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(3.dp))
                 }
                 Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
                 Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(15.dp))
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
             }
         }
-        Row(
-            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                .clickable(role = androidx.compose.ui.semantics.Role.Button) { settings.setBool(settings.showAssetBreakdown, !expanded) }
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("资产明细", Modifier.weight(1f), color = extra.onHero, style = MaterialTheme.typography.labelLarge)
-            if (!expanded && goal != null && goal > 0 && !LocalHideAmounts.current) {
-                val progress = if (s.totals.netWorth >= goal) "目标已达成"
-                    else "目标 " + Money.percent(s.totals.netWorth.coerceAtLeast(0L), goal)
-                Text(progress, Modifier.padding(end = 6.dp), color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-            }
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                if (expanded) "收起资产明细" else "展开资产明细", tint = extra.onHeroMuted)
-        }
-        if (expanded) {
-            if (s.allocation.isNotEmpty()) {
-                AllocationStrip(s.allocation)
-                Spacer(Modifier.height(12.dp))
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val debtLabel = "总负债" + if (s.totals.assets > 0) " · " + amount(Money.percent(-s.totals.liabilities, s.totals.assets)) else ""
-                if (maxWidth / LocalDensity.current.fontScale < 280.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeroStat("总资产", s.totals.assets, Modifier.fillMaxWidth())
-                        HeroStat(debtLabel, -s.totals.liabilities, Modifier.fillMaxWidth())
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        HeroStat("总资产", s.totals.assets, Modifier.weight(1f))
-                        Box(Modifier.padding(horizontal = 14.dp).width(1.dp).height(28.dp).background(extra.onHero.copy(alpha = 0.14f)))
-                        HeroStat(debtLabel, -s.totals.liabilities, Modifier.weight(1f))
-                    }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(0.65.dp).background(hairline))
+        Spacer(Modifier.height(9.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val debtLabel = "总负债" + if (s.totals.assets > 0) " · " + amount(Money.percent(-s.totals.liabilities, s.totals.assets)) else ""
+            if (maxWidth / LocalDensity.current.fontScale < 235.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    HeroStatInline("总资产", s.totals.assets)
+                    HeroStatInline(debtLabel, -s.totals.liabilities)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HeroStat("总资产", s.totals.assets, Modifier.weight(1f))
+                    Box(Modifier.padding(horizontal = 12.dp).width(0.75.dp).height(26.dp).background(hairline))
+                    HeroStat(debtLabel, -s.totals.liabilities, Modifier.weight(1f))
                 }
             }
-            if (s.hasAccounts) {
-                Spacer(Modifier.height(12.dp))
-                HeroGauges(s, goal, onCash, onGoal)
-            }
+        }
+        if (s.allocation.isNotEmpty()) {
+            Spacer(Modifier.height(9.dp))
+            AllocationStrip(s.allocation)
+        }
+        if (s.hasAccounts) {
+            Spacer(Modifier.height(10.dp))
+            HeroGauges(s, goal, onCash, onGoal)
         }
     }
 }
 
 /**
- * Cash at hand and the goal side by side under the totals: two clear actions. Cash
- * opens [CashSheet]; the goal tile changes the goal, or sets one when there is none.
+ * Cash at hand and the goal side by side at the bottom of the hero: two compact interactive pills.
+ * Cash opens [CashSheet]; the goal tile changes the goal, or sets one when there is none.
  */
 @Composable
 private fun HeroGauges(s: OverviewState, goal: Long?, onCash: () -> Unit, onGoal: () -> Unit) {
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val l = s.liquidity
     val progress = remember(s, goal) { goal?.let { GoalProgress.of(it, s.totals.netWorth, s.history.map { p -> p.snapshot.at to p.netWorth }) } }
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(l) { reveal.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val tile = Modifier.weight(1f).fillMaxHeight()
-        if (l.total > 0) {
-            // Cash in the flame's warmest, then locked in its red, then invested faintest.
-            val a = extra.aurora
-            val parts = listOf(l.cash to a.flame.first(), l.locked to a.flame.last().copy(alpha = 0.6f), l.invested to extra.onHero.copy(alpha = 0.18f))
-                .filter { it.first > 0 }
-            GaugeTile(
-                Icons.Outlined.Payments, a.flame.first(), "可用现金", amount("¥" + Money.short(animatedCents(l.cash))), extra.onHero,
-                "占 " + amount(Money.percent(l.cash, l.total)), tile, onCash, showBar = !hidden,
-            ) {
-                Row(Modifier.fillMaxWidth(reveal.value).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    parts.forEach { (cents, color) -> Box(Modifier.weight(cents.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color)) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val tileCount = if (l.total > 0) 2 else 1
+        val tileWidth = (maxWidth - if (tileCount == 2) 8.dp else 0.dp) / tileCount
+        val inlineCaption = tileWidth / LocalDensity.current.fontScale >= 128.dp
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val tile = Modifier.weight(1f).fillMaxHeight()
+            if (l.total > 0) {
+                val a = extra.aurora
+                val investedColor = if (dark) Color.White.copy(alpha = 0.22f) else Color(0xFF101917).copy(alpha = 0.14f)
+                val parts = listOf(l.cash to a.flame.first(), l.locked to a.flame.last().copy(alpha = 0.85f), l.invested to investedColor)
+                    .filter { it.first > 0 }
+                GaugeTile(
+                    Icons.Outlined.Payments, a.flame.first(), "可用现金", amount(currency.symbol + Money.short(animatedCents(l.cash))), extra.onHero,
+                    "占 " + amount(Money.percent(l.cash, l.total)), tile, onCash, inlineCaption = inlineCaption, showBar = !hidden,
+                ) {
+                    Row(Modifier.fillMaxWidth(reveal.value).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        parts.forEach { (cents, color) -> Box(Modifier.weight(cents.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color)) }
+                    }
                 }
             }
-        }
-        if (progress == null) {
-            GaugeTile(Icons.Outlined.Flag, extra.onHeroAccent, "攒钱目标", "设定目标", extra.onHero, "让积累有方向", tile, onGoal, showBar = false) {}
-        } else {
-            GoalTile(progress, tile, onGoal)
+            if (progress == null) {
+                GaugeTile(Icons.Outlined.Flag, extra.onHeroAccent, "攒钱目标", "设定目标", extra.onHero, "定个方向", tile, onGoal, inlineCaption = inlineCaption, showBar = false) {}
+            } else {
+                GoalTile(progress, tile, inlineCaption, onGoal)
+            }
         }
     }
 }
 
 /** The goal's tile: a bounded progress transition and the time to go at the recent pace. */
 @Composable
-private fun GoalTile(p: GoalProgress, modifier: Modifier, onClick: () -> Unit) {
+private fun GoalTile(p: GoalProgress, modifier: Modifier, inlineCaption: Boolean, onClick: () -> Unit) {
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     val shown = remember { Animatable(0f) }
     LaunchedEffect(p.fraction) { shown.animateTo(p.fraction, tween(360, easing = FastOutSlowInEasing)) }
-    val gold = extra.onHeroAccent
+    val accent = extra.onHeroAccent
     GaugeTile(
-        Icons.Outlined.Flag, gold, "目标 " + amount(Money.compact(p.goal)),
+        Icons.Outlined.Flag, accent, "目标 " + amount(currency.symbol + Money.compact(p.goal)),
         if (hidden) MASKED else if (p.reached) "已达成" else Money.percent(p.net.coerceAtLeast(0), p.goal),
-        if (!hidden && p.reached) gold else extra.onHero,
+        if (!hidden && p.reached) accent else extra.onHero,
         when {
-            hidden -> "点击编辑目标"
-            p.reached -> "点这里设新目标"
+            hidden -> "编辑目标"
+            p.reached -> "设新目标"
             p.monthsToGo != null -> "约 ${monthsText(p.monthsToGo)}"
-            else -> "还差 " + amount("¥" + Money.short(p.remaining))
+            else -> "差 " + amount(currency.symbol + Money.short(p.remaining))
         },
-        modifier, onClick, showBar = !hidden,
+        modifier, onClick, inlineCaption = inlineCaption, showBar = !hidden,
     ) {
         Box(
             Modifier.fillMaxSize().drawBehind {
@@ -771,7 +1020,7 @@ private fun GoalTile(p: GoalProgress, modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
-/** One of the hero's small tiles: an icon and a label, the figure, a thin bar along the bottom and a line under it. */
+/** One compact interactive frosted tile at the foot of the hero card. */
 @Composable
 private fun GaugeTile(
     icon: ImageVector,
@@ -782,63 +1031,145 @@ private fun GaugeTile(
     caption: String,
     modifier: Modifier,
     onClick: (() -> Unit)?,
+    inlineCaption: Boolean = true,
     showBar: Boolean = true,
     bar: @Composable BoxScope.() -> Unit,
 ) {
     val extra = AppTheme.extra
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val barTrack = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFF101917).copy(alpha = 0.08f)
     val source = remember { MutableInteractionSource() }
+    val tileShape = RoundedCornerShape(14.dp)
     Column(
         modifier
             .then(if (onClick != null) Modifier.pressScale(source) else Modifier)
-            .clip(RoundedCornerShape(18.dp))
-            // A pane of frosted glass on the warm card: a milky fill and a rim lit along its top.
+            .clip(tileShape)
             .background(Brush.verticalGradient(listOf(extra.aurora.pane, extra.aurora.pane.copy(alpha = extra.aurora.pane.alpha * 0.65f))))
-            .border(0.75.dp, Brush.verticalGradient(listOf(extra.aurora.paneRim, extra.aurora.paneRim.copy(alpha = 0.14f))), RoundedCornerShape(18.dp))
+            .border(0.75.dp, Brush.verticalGradient(listOf(extra.aurora.paneRim, extra.aurora.paneRim.copy(alpha = 0.20f))), tileShape)
             .then(if (onClick != null) Modifier.clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = iconTint, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(4.dp))
-            Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (onClick != null) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted.copy(alpha = 0.65f), modifier = Modifier.size(13.dp))
+            }
         }
-        Text(
-            value, color = valueColor, style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp),
-        )
-        Spacer(Modifier.weight(1f).heightIn(min = 5.dp))
-        if (showBar) Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(extra.aurora.flame.first().copy(alpha = 0.18f)), content = bar)
-        else Spacer(Modifier.height(3.dp))
-        Text(
-            caption, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
-        )
+        if (inlineCaption) {
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.Bottom) {
+                Text(
+                    value, color = valueColor, style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 14.sp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    caption, color = extra.onHeroMuted.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            Text(
+                value, color = valueColor, style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+            )
+            Text(
+                caption, color = extra.onHeroMuted.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp),
+            )
+        }
+        Spacer(Modifier.weight(1f).heightIn(min = 4.dp))
+        if (showBar) {
+            Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)).background(barTrack), content = bar)
+        }
     }
 }
 
 @Composable
 private fun HeroStat(label: String, cents: Long, modifier: Modifier) {
     val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     val shown = animatedCents(cents)
     Column(modifier) {
-        Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-        Text(amount(Money.format(shown)), color = extra.onHero, style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
-            maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 16.sp))
+        Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (!hidden) {
+                Text(
+                    currency.symbol,
+                    color = extra.onHeroMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(end = 2.dp, bottom = 1.dp),
+                )
+            }
+            Text(
+                amount(Money.format(shown)), color = extra.onHero,
+                style = MaterialTheme.typography.titleMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
+                maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 16.sp),
+            )
+        }
     }
 }
 
-/** Group shares wrap freely in the expanded breakdown. */
+@Composable
+private fun HeroStatInline(label: String, cents: Long) {
+    val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val shown = animatedCents(cents)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (!hidden) {
+                Text(
+                    currency.symbol,
+                    color = extra.onHeroMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(end = 1.5.dp, bottom = 0.5.dp),
+                )
+            }
+            Text(
+                amount(Money.format(shown)), color = extra.onHero,
+                style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
+                maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 15.sp),
+            )
+        }
+    }
+}
+
+/** Inline allocation bar + compact group share legend on the hero card. */
 @Composable
 private fun AllocationStrip(allocation: List<AllocationUi>) {
     val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
     val parts = remember(allocation) { allocation.sortedByDescending { it.value } }
     val total = parts.sumOf { it.value }
     if (total <= 0) return
     Column(Modifier.fillMaxWidth()) {
-        Text("资产配置", color = extra.onHeroMuted.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        Spacer(Modifier.height(4.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("资产配置", color = extra.onHeroMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            if (!hidden) {
+                Spacer(Modifier.width(8.dp))
+                Row(Modifier.weight(1f).height(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    parts.forEach { p ->
+                        Box(
+                            Modifier
+                                .weight(p.value.toFloat().coerceAtLeast(1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(extra.group(p.group.colorIndex)),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             parts.forEach { StripShare(it.group.name, it.value, total, extra.group(it.group.colorIndex)) }
         }
     }
@@ -848,10 +1179,10 @@ private fun AllocationStrip(allocation: List<AllocationUi>) {
 private fun StripShare(name: String, value: Long, total: Long, dot: Color) {
     val extra = AppTheme.extra
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) {}) {
-        Dot(dot, 6.dp)
-        Spacer(Modifier.width(5.dp))
+        Dot(dot, 5.dp)
+        Spacer(Modifier.width(4.dp))
         Text(name, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(4.dp))
         Text(amount(Money.percent(value, total)), color = extra.onHero, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
@@ -879,7 +1210,7 @@ private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave:
                 OutlinedTextField(
                     text, { text = it.take(20) },
                     singleLine = true,
-                    prefix = { Text("¥") },
+                    prefix = { Text(LocalCurrency.current.symbol) },
                     placeholder = { Text("如 1000000 或 100万") },
                     isError = text.isNotBlank() && parsed == null,
                     supportingText = if (hidden) null else parsed?.let { { Text(Money.compact(it) + " 元") } },
@@ -904,27 +1235,53 @@ private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave:
     )
 }
 
+@Composable
+private fun GroupIconPickerDialog(
+    group: AccountGroup,
+    selected: String?,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val color = AppTheme.extra.group(group.colorIndex)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GroupAvatar(group, selected, color, size = 30.dp)
+                Text("更换「${group.name}」图标", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                CuratedIconPicker(selected = selected, tint = color, onPick = onPick)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
+
 /**
- * Every group in one card, folded by default: a group shows its initial, a few account tiles, how
- * many accounts it has and its subtotal; tapping it opens the accounts underneath. The header
- * opens or folds them all at once.
+ * All account groups unified inside one clean inset-grouped card: every group sits on a single
+ * crisp horizontal row (glossy icon + name + inline count + water-droplet share meter + currency
+ * subtotal + chevron), expanding flush single-line account rows underneath.
  */
 @Composable
 private fun AccountsCard(
     s: OverviewState,
+    groupIcons: Map<String, String>,
     onOpenAccount: (String) -> Unit,
     onAddAccount: (String?) -> Unit,
     onGroups: () -> Unit,
+    onPickGroupIcon: (AccountGroup) -> Unit,
     rows: RowActions,
 ) {
     val cs = MaterialTheme.colorScheme
     var open by rememberSaveable { mutableStateOf(listOf<String>()) }
     val all = s.groups.map { it.group.id }
     val allOpen = all.isNotEmpty() && open.containsAll(all)
-    // A heading over the groups, then each group a glass card of its own.
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FlowRow(
-            Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -933,8 +1290,8 @@ private fun AccountsCard(
                 Text("${s.groups.sumOf { it.rows.size }} 个", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onAddAccount(null) }) {
-                    Icon(Icons.Default.Add, "新建账户", modifier = Modifier.size(20.dp))
+                IconButton(onClick = { onAddAccount(null) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Add, "新建账户", modifier = Modifier.size(19.dp))
                 }
                 Text(
                     "分组",
@@ -949,117 +1306,230 @@ private fun AccountsCard(
                 )
             }
         }
-        s.groups.forEach { g ->
-            val id = g.group.id
-            GroupSection(
-                g, s.totals.assets, id in open,
-                onToggle = { open = if (id in open) open - id else open + id },
-                onOpenAccount = onOpenAccount, onAddAccount = onAddAccount, rows = rows,
-            )
+        SectionCard(contentPadding = PaddingValues(0.dp)) {
+            s.groups.forEachIndexed { index, g ->
+                if (index > 0) RowDivider(startIndent = 14.dp)
+                val id = g.group.id
+                GroupSection(
+                    g, groupIcons[id], s.totals.assets, id in open,
+                    onToggle = { open = if (id in open) open - id else open + id },
+                    onPickIcon = { onPickGroupIcon(g.group) },
+                    onOpenAccount = onOpenAccount, onAddAccount = onAddAccount, rows = rows,
+                )
+            }
         }
     }
+}
+
+/** Translucent glass water-droplet meter filled from the bottom up to [fraction] (0f..1f). */
+@Composable
+private fun WaterDropMeter(fraction: Float, color: Color, modifier: Modifier = Modifier, emptyAccent: Boolean = false) {
+    val fill by animateFloatAsState(fraction.coerceIn(0f, 1f), tween(520, easing = FastOutSlowInEasing), label = "dropFill")
+    Canvas(modifier.size(width = 15.dp, height = 19.dp)) {
+        val w = size.width
+        val h = size.height
+        val drop = Path().apply {
+            moveTo(w * 0.5f, h * 0.06f)
+            cubicTo(w * 0.80f, h * 0.42f, w * 0.94f, h * 0.62f, w * 0.90f, h * 0.76f)
+            cubicTo(w * 0.85f, h * 0.92f, w * 0.68f, h * 0.96f, w * 0.50f, h * 0.96f)
+            cubicTo(w * 0.32f, h * 0.96f, w * 0.15f, h * 0.92f, w * 0.10f, h * 0.76f)
+            cubicTo(w * 0.06f, h * 0.62f, w * 0.20f, h * 0.42f, w * 0.50f, h * 0.06f)
+            close()
+        }
+        // Subtle frosted glass interior inside the droplet.
+        drawPath(drop, color = color.copy(alpha = if (emptyAccent) 0.08f else 0.11f))
+        // Liquid fill clipped to the droplet silhouette, with gentle meniscus curve.
+        val effective = if (fill > 0f) fill.coerceIn(0.14f, 1f) else 0f
+        if (effective > 0f) {
+            val waterTop = h * (0.96f - 0.86f * effective)
+            clipPath(drop) {
+                val wave = Path().apply {
+                    moveTo(0f, h)
+                    lineTo(0f, waterTop)
+                    quadraticTo(w * 0.28f, waterTop - 1.2.dp.toPx(), w * 0.50f, waterTop)
+                    quadraticTo(w * 0.72f, waterTop + 1.2.dp.toPx(), w, waterTop)
+                    lineTo(w, h)
+                    close()
+                }
+                drawPath(
+                    wave,
+                    brush = Brush.verticalGradient(
+                        listOf(color.copy(alpha = 0.68f), color),
+                        startY = waterTop,
+                        endY = h,
+                    ),
+                )
+            }
+        }
+        // Crisp glass outline & specular highlight.
+        drawPath(drop, color = color.copy(alpha = if (effective > 0f) 0.54f else 0.42f), style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round))
+        val shine = Path().apply {
+            moveTo(w * 0.34f, h * 0.54f)
+            quadraticTo(w * 0.26f, h * 0.66f, w * 0.31f, h * 0.76f)
+        }
+        drawPath(shine, color = Color.White.copy(alpha = if (effective > 0f) 0.74f else 0.55f), style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
+
+private fun shortPercent(part: Long, total: Long): String {
+    if (total <= 0L || part <= 0L) return "0%"
+    val pct = part * 100.0 / total
+    return if (pct >= 10.0) String.format(java.util.Locale.US, "%.0f%%", pct)
+    else String.format(java.util.Locale.US, "%.1f%%", pct)
 }
 
 @Composable
 private fun GroupSection(
     g: GroupUi,
+    customIconKey: String?,
     totalAssets: Long,
     open: Boolean,
     onToggle: () -> Unit,
+    onPickIcon: () -> Unit,
     onOpenAccount: (String) -> Unit,
     onAddAccount: (String?) -> Unit,
     rows: RowActions,
 ) {
     val cs = MaterialTheme.colorScheme
-    val color = AppTheme.extra.group(g.group.colorIndex)
+    val dark = cs.background.luminance() < 0.5f
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val color = AppTheme.extra.group(g.group.colorIndex)
     val turn by animateFloatAsState(if (open) 180f else 0f, Motion.bouncy(), label = "fold")
-    val shape = MaterialTheme.shapes.large
-    // Open, the card takes a wash of the group's colour, so its accounts read as one set.
-    val wash by animateColorAsState(if (open) color.copy(alpha = 0.07f) else Color.Transparent, tween(240), label = "wash")
-    val source = remember { MutableInteractionSource() }
-    // The share of the assets, as a thin line along the card's bottom edge: the figure at a glance.
-    val share = if (!g.group.isLiability && totalAssets > 0 && g.subtotal > 0) (g.subtotal.toFloat() / totalAssets).coerceIn(0f, 1f) else 0f
-    val shareShown by animateFloatAsState(share, tween(700, delayMillis = 200, easing = Motion.Decelerate), label = "share")
-    val detail = when {
-        g.rows.isEmpty() -> "还没有账户"
-        g.group.isLiability -> "${g.rows.size} 个账户 · 负债"
-        totalAssets > 0 && g.subtotal > 0 -> "${g.rows.size} 个账户 · 占 ${amount(Money.percent(g.subtotal, totalAssets))}"
-        else -> "${g.rows.size} 个账户"
-    }
-    Column(Modifier.fillMaxWidth().pressScale(source, 0.99f).glass(shape, glass, wash).clip(shape)) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val compact = maxWidth / LocalDensity.current.fontScale < 300.dp
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(interactionSource = source, indication = null, onClick = onToggle)
-            .drawBehind {
-                if (hidden || shareShown <= 0f) return@drawBehind
-                val h = 2.dp.toPx()
-                drawRoundRect(color.copy(alpha = 0.55f), Offset(0f, size.height - h), Size(size.width * shareShown, h), androidx.compose.ui.geometry.CornerRadius(h))
+    val wash by animateColorAsState(if (open) color.copy(alpha = if (dark) 0.08f else 0.045f) else Color.Transparent, tween(220), label = "wash")
+    val share = if (totalAssets > 0 && g.subtotal > 0) (g.subtotal.toFloat() / totalAssets).coerceIn(0f, 1f) else 0f
+    Column(Modifier.fillMaxWidth().background(wash)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val narrow = maxWidth / LocalDensity.current.fontScale < 285.dp
+            val maxAmountWidth = (maxWidth - if (narrow) 174.dp else 166.dp).coerceAtLeast(88.dp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .heightIn(min = 50.dp)
+                    .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GroupAvatar(
+                    group = g.group,
+                    customIconKey = customIconKey,
+                    color = color,
+                    size = 32.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClickLabel = "更换分组图标", onClick = onPickIcon),
+                )
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        g.group.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (g.rows.isNotEmpty() && !narrow) {
+                        Text(
+                            "${g.rows.size}",
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(cs.onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    when {
+                        g.group.isLiability -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                WaterDropMeter(fraction = if (hidden) 0f else share, color = color, emptyAccent = share <= 0f)
+                                if (!narrow) {
+                                    Text(
+                                        if (!hidden && totalAssets > 0 && g.subtotal > 0) "负 ${shortPercent(g.subtotal, totalAssets)}" else "负债",
+                                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                        color = color,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        !hidden -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                WaterDropMeter(fraction = share, color = color, emptyAccent = share <= 0f)
+                                if (!narrow) {
+                                    Text(
+                                        shortPercent(g.subtotal, totalAssets),
+                                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    Modifier.widthIn(max = maxAmountWidth),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (!hidden) {
+                        Text(
+                            currency.symbol,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(end = 1.5.dp, bottom = 0.5.dp),
+                        )
+                    }
+                    Text(
+                        amount(Money.format(g.subtotal)),
+                        style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp),
+                        textAlign = TextAlign.End,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.ExpandMore, if (open) "收起" else "展开", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp).rotate(turn))
             }
-            .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(11.dp))
-                .background(Brush.linearGradient(listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.10f))))
-                .border(1.dp, color.copy(alpha = 0.22f), RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center,
+        }
+        AnimatedVisibility(
+            open,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(200, delayMillis = 40)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
         ) {
-            Text(g.group.name.take(1), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = color)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(g.group.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
-            if (compact) {
-                Text(amount(Money.format(g.subtotal)), style = MaterialTheme.typography.bodyMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp), modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        if (!compact) {
-            Text(amount(Money.format(g.subtotal)), style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold,
-                maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp), textAlign = TextAlign.End,
-                modifier = Modifier.weight(0.9f))
-        }
-        Spacer(Modifier.width(4.dp))
-        Icon(Icons.Default.ExpandMore, if (open) "收起" else "展开", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp).rotate(turn))
-    }
-    }
-    AnimatedVisibility(
-        open,
-        enter = expandVertically(Motion.soft()) + fadeIn(tween(220, delayMillis = 60)),
-        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
-    ) {
-        // Each account on a pane of its own inside the group's card, arriving one after another.
-        Column(
-            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            if (g.rows.isEmpty()) {
-                Box(Modifier.fillMaxWidth().clip(AccountPaneShape).background(accountPane())) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                if (g.rows.isEmpty()) {
+                    RowDivider(startIndent = 56.dp)
                     ListRow(
                         title = "添加账户",
                         onClick = { onAddAccount(g.group.id) },
-                        leading = { Icon(Icons.Default.Add, null, tint = cs.primary) },
+                        leading = { Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp)) },
                         chevron = false,
                     )
                 }
-            }
-            g.rows.forEachIndexed { i, r ->
-                key(r.account.id) {
-                    Box(Modifier.appear(i)) { SwipeAccountPane(r, g.group.isLiability, rows, onOpen = { onOpenAccount(r.account.id) }) }
+                g.rows.forEachIndexed { i, r ->
+                    key(r.account.id) {
+                        RowDivider(startIndent = 56.dp)
+                        Box(Modifier.appear(i)) { SwipeAccountPane(r, g.group.isLiability, rows, onOpen = { onOpenAccount(r.account.id) }) }
+                    }
                 }
             }
         }
     }
-    }
 }
 
-private val AccountPaneShape = RoundedCornerShape(14.dp)
+private val AccountPaneShape = RoundedCornerShape(12.dp)
 
 /** What a swipe on an account row can do, from the screen that keeps the state. */
 private class RowActions(
@@ -1079,9 +1549,9 @@ private fun noun(r: AccountRowUi, liability: Boolean) = when {
 }
 
 /**
- * An account on its pane, with the todo rows' swipes: left turns it to dust and deletes it (or
+ * An account row with the todo rows' swipes: left turns it to dust and deletes it (or
  * disables it, once it has history); right offers 改余额, and a full swipe or a tap on it turns the
- * pane itself into the amount field, keyboard up, the old amount selected.
+ * row itself into the amount field, keyboard up, the old amount selected.
  */
 @Composable
 private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActions, onOpen: () -> Unit) {
@@ -1090,6 +1560,7 @@ private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActio
     val editing = rows.editing == id
     val noun = noun(r, liability)
     val ring by animateColorAsState(if (editing) cs.primary.copy(alpha = 0.55f) else Color.Transparent, tween(200), label = "editRing")
+    val editFill by animateColorAsState(if (editing) accountPane() else Color.Transparent, tween(200), label = "editFill")
     SwipeActionsBox(
         key = "account:$id",
         group = rows.swipe,
@@ -1100,7 +1571,14 @@ private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActio
         deleteLabel = if (r.deletable) "删除" else "停用",
         deleteIcon = if (r.deletable) Icons.Outlined.Delete else Icons.Outlined.Block,
     ) {
-        Box(Modifier.fillMaxWidth().clip(AccountPaneShape).background(accountPane()).border(1.5.dp, ring, AccountPaneShape)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(if (editing) Modifier.padding(horizontal = 6.dp, vertical = 2.dp) else Modifier)
+                .clip(AccountPaneShape)
+                .background(editFill)
+                .border(1.5.dp, ring, AccountPaneShape),
+        ) {
             AnimatedContent(
                 editing,
                 transitionSpec = { (fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.97f)) togetherWith fadeOut(tween(120)) using SizeTransform(clip = false) },
@@ -1109,7 +1587,7 @@ private fun SwipeAccountPane(r: AccountRowUi, liability: Boolean, rows: RowActio
                 if (on) {
                     AccountRowEditor(r, noun, onSave = { input -> rows.onSetBalance(r, input, noun) }, onCancel = { rows.onEdit(null) })
                 } else {
-                    AccountRow(r, onClick = onOpen, horizontalPadding = 12.dp)
+                    AccountRow(r, onClick = onOpen, horizontalPadding = 14.dp)
                 }
             }
         }
@@ -1135,11 +1613,11 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
     }
     val valid = Money.parse(value.text) != null
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountAvatar(r.account, extra.group(r.colorIndex), size = AccountRowAvatar)
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(r.account.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (valid) "改$noun" else "检查金额", style = MaterialTheme.typography.labelSmall, color = if (valid) cs.primary else cs.error, maxLines = 1)
@@ -1150,8 +1628,8 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
         // scrolling to show it, a scroll that went on to the tabs and had them creep sideways.
         Box(
             Modifier
-                .width(120.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .width(116.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(cs.primary.copy(alpha = 0.08f))
                 .clickable(interactionSource = null, indication = null) { runCatching { focus.requestFocus() } }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1172,67 +1650,113 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
                 modifier = Modifier.width(IntrinsicSize.Max).focusRequester(focus),
             )
         }
-        IconButton(onClick = { if (valid) onSave(value.text) }, enabled = valid, modifier = Modifier.size(40.dp)) {
-            Box(Modifier.size(30.dp).clip(CircleShape).background(if (valid) cs.primary else cs.outlineVariant), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Check, "保存", tint = cs.onPrimary, modifier = Modifier.size(18.dp))
+        IconButton(onClick = { if (valid) onSave(value.text) }, enabled = valid, modifier = Modifier.size(38.dp)) {
+            Box(Modifier.size(28.dp).clip(CircleShape).background(if (valid) cs.primary else cs.outlineVariant), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Check, "保存", tint = cs.onPrimary, modifier = Modifier.size(17.dp))
             }
         }
-        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Default.Close, "取消", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Default.Close, "取消", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
         }
     }
 }
 
-/** A pane lighter than the glass under it (darker in the dark theme), the way checklist items sit on a todo. */
+/** Subtle elevated fill used when an account row switches into its inline balance editor. */
 @Composable
 private fun accountPane(): Color {
     val cs = MaterialTheme.colorScheme
-    return if (cs.background.luminance() < 0.5f) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.50f)
+    return if (cs.background.luminance() < 0.5f) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.85f)
 }
 
-/** The account tile on a row: small enough that a long group stays a compact list. */
-private val AccountRowAvatar = 34.dp
+/** Compact account avatar so long groups scan cleanly in a single glance. */
+private val AccountRowAvatar = 30.dp
 
 @Composable
-fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 20.dp) {
+fun AccountRow(r: AccountRowUi, onClick: () -> Unit, horizontalPadding: Dp = 14.dp) {
     val extra = AppTheme.extra
     val cs = MaterialTheme.colorScheme
     val foreground = if (r.counted) cs.onSurface else cs.onSurfaceVariant
-    val metadata = listOfNotNull(
-        r.lockDays?.let { "锁定 $it 天" },
-        "不计入".takeIf { !r.counted && !r.account.isDisabled },
-        r.account.purpose?.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
-    BoxWithConstraints(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp)
-        .padding(horizontal = horizontalPadding, vertical = AppTheme.spacing.sm)) {
-        val stacked = maxWidth / LocalDensity.current.fontScale < 296.dp
-        Row(verticalAlignment = if (stacked) Alignment.Top else Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)) {
+    val tag = r.lockDays?.let { "锁定${it}天" }
+        ?: "不计入".takeIf { !r.counted && !r.account.isDisabled }
+        ?: r.account.purpose?.takeIf { it.isNotBlank() }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 46.dp)
+            .padding(horizontal = horizontalPadding, vertical = 7.dp),
+    ) {
+        val narrow = maxWidth / LocalDensity.current.fontScale < 265.dp
+        val maxAmountWidth = (maxWidth - AccountRowAvatar - 10.dp - 86.dp).coerceAtLeast(88.dp)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             AccountAvatar(r.account, extra.group(r.colorIndex), muted = !r.counted, size = AccountRowAvatar)
-            Column(Modifier.weight(1f)) {
-                Text(r.account.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
-                    maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, color = foreground)
-                if (metadata.isNotEmpty()) {
-                    Text(metadata, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
-                        maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (stacked) {
-                    Spacer(Modifier.height(AppTheme.spacing.xs))
-                    AccountFigures(r, foreground, Alignment.Start)
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    r.account.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = foreground,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!tag.isNullOrBlank() && !narrow) {
+                    Text(
+                        tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(cs.onSurface.copy(alpha = 0.055f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
                 }
             }
-            if (!stacked) AccountFigures(r, foreground, Alignment.End)
+            AccountFigures(r, foreground, Alignment.End, Modifier.widthIn(max = maxAmountWidth))
         }
     }
 }
 
 @Composable
-private fun AccountFigures(r: AccountRowUi, foreground: Color, alignment: Alignment.Horizontal) {
-    Column(horizontalAlignment = alignment) {
-        MoneyText(r.display, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = foreground)
+private fun AccountFigures(r: AccountRowUi, foreground: Color, alignment: Alignment.Horizontal, modifier: Modifier = Modifier) {
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    Column(modifier, horizontalAlignment = alignment) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (!hidden) {
+                Text(
+                    currency.symbol,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = foreground.copy(alpha = 0.62f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 1.5.dp, bottom = 0.5.dp),
+                )
+            }
+            Text(
+                amount(Money.format(r.display)),
+                style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                fontWeight = FontWeight.SemiBold,
+                color = foreground,
+                maxLines = 1,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp),
+                textAlign = TextAlign.End,
+            )
+        }
         r.pnl?.takeIf { it != 0L }?.let {
-            MoneyText(it, style = MaterialTheme.typography.labelMedium,
-                color = if (LocalHideAmounts.current) foreground else AppTheme.extra.signed(it), signed = true)
+            MoneyText(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hidden) foreground else AppTheme.extra.signed(it),
+                signed = true,
+            )
         }
     }
 }
@@ -1290,34 +1814,19 @@ private fun DisabledCard(
     }
 }
 
-/** Today's food and the latest weigh-in, side by side and the same height. */
+/** Today's food and the latest weigh-in, side by side right under the net worth hero. */
 @Composable
 private fun Tiles(vm: OverviewViewModel, onFood: (record: Boolean) -> Unit, onHealth: (record: Boolean) -> Unit) {
-    val settings = LocalContainer.current.settings
-    val expanded by settings.showHealthTiles.collectAsStateWithLifecycle()
-    Column {
-        Row(
-            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                .clickable(onClickLabel = if (expanded) "收起" else "展开") { settings.setBool(settings.showHealthTiles, !expanded) }
-                .padding(horizontal = 6.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("饮食与健康", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (expanded) "已展开" else "已收起")
-        }
-        AnimatedVisibility(expanded) {
-            val food = vm.food.collectAsStateWithLifecycle().value
-            val health = vm.health.collectAsStateWithLifecycle().value
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val tile = Modifier.weight(1f).fillMaxHeight()
-                if (food != null) FoodTile(food, onFood, tile) else Spacer(tile)
-                if (health != null) HealthTile(health, onHealth, tile) else Spacer(tile)
-            }
-        }
+    val food = vm.food.collectAsStateWithLifecycle().value
+    val health = vm.health.collectAsStateWithLifecycle().value
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val tile = Modifier.weight(1f).fillMaxHeight()
+        if (food != null) FoodTile(food, onFood, tile) else Spacer(tile)
+        if (health != null) HealthTile(health, onHealth, tile) else Spacer(tile)
     }
 }
 
-/** A half-width card washed in [accent]: an icon chip and a label on top, a glow in the corner. */
+/** A compact half-width card washed in [accent]: an icon chip, label and + button on top. */
 @Composable
 private fun Tile(
     accent: Color,
@@ -1330,52 +1839,52 @@ private fun Tile(
 ) {
     val cs = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val shape = MaterialTheme.shapes.large
+    val shape = RoundedCornerShape(20.dp)
     Box(modifier.pressScale(source).glass(shape, glass).clip(shape)) {
         Column(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    drawRect(Brush.verticalGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent)))
+                    drawRect(Brush.verticalGradient(listOf(accent.copy(alpha = 0.11f), Color.Transparent)))
                     val c = Offset(size.width, 0f)
-                    val r = size.width * 0.9f
-                    drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), c, r), r, c)
+                    val r = size.width * 0.85f
+                    drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), c, r), r, c)
                 }
                 .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-                .padding(horizontal = 13.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = accent, modifier = Modifier.size(15.dp))
+            Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
                 }
-                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f))
                 action?.invoke()
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
             content()
         }
     }
 }
 
 /**
- * The tile's big number. It steps down a size when [sizeFor] (the final text, not the one counting
- * up) is long, so a half-width tile never wraps; [note] sits at the far end on the same baseline.
+ * The tile's primary figure. Steps down cleanly when [sizeFor] is long so a half-width tile never
+ * wraps; [note] sits at the far end on the same baseline.
  */
 @Composable
 private fun TileNumber(value: String, sizeFor: String, prefix: String? = null, suffix: String? = null, note: String? = null) {
     val cs = MaterialTheme.colorScheme
     val style = when {
-        sizeFor.length <= 9 -> MaterialTheme.typography.headlineSmall
-        sizeFor.length <= 12 -> MaterialTheme.typography.titleLarge
-        else -> MaterialTheme.typography.titleMedium
+        sizeFor.length <= 9 -> MaterialTheme.typography.titleLarge
+        sizeFor.length <= 12 -> MaterialTheme.typography.titleMedium
+        else -> MaterialTheme.typography.titleSmall
     }.merge(NumberStyle)
     Row(Modifier.fillMaxWidth()) {
         prefix?.let { Text(it, style = MaterialTheme.typography.titleSmall, modifier = Modifier.alignByBaseline().padding(end = 2.dp)) }
-        Text(value, style = style, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.alignByBaseline())
-        suffix?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline().padding(start = 3.dp)) }
+        Text(value, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.alignByBaseline())
+        suffix?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline().padding(start = 3.dp)) }
         Spacer(Modifier.weight(1f))
-        note?.let { Text(it, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.alignByBaseline()) }
+        note?.let { Text(it, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.alignByBaseline()) }
     }
 }
 
@@ -1393,21 +1902,21 @@ private fun FoodTile(f: FoodState, onFood: (record: Boolean) -> Unit, modifier: 
         cs.secondary, Icons.Outlined.Restaurant, "饮食", { onFood(false) }, modifier,
         action = {
             Box(
-                Modifier.size(28.dp).clip(CircleShape).background(cs.secondary.copy(alpha = 0.14f)).clickable { onFood(true) },
+                Modifier.size(26.dp).clip(CircleShape).background(cs.secondary.copy(alpha = 0.14f)).clickable { onFood(true) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Add, "记一笔饮食", tint = cs.secondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Add, "记一笔饮食", tint = cs.secondary, modifier = Modifier.size(16.dp))
             }
         },
     ) {
         if (f.entries.isEmpty()) {
-            Text("记录今日热量", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+            Text("记录今日热量", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.
         TileNumber(amount(Energy.kcal(animatedCents(day.intakeCal))), sizeFor = Energy.kcal(day.intakeCal), suffix = "kcal")
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 3.dp)) {
             val deficit = day.deficitCal
             if (day.entries.isNotEmpty() && deficit != null) {
                 Pill(if (deficit >= 0) "缺口 ${amount(Energy.kcal(deficit))}" else "超出 ${amount(Energy.kcal(-deficit))}", cs.secondary)
@@ -1418,11 +1927,11 @@ private fun FoodTile(f: FoodState, onFood: (record: Boolean) -> Unit, modifier: 
                     deficit == null -> "今天 ${day.entries.size} 笔"
                     else -> "今天"
                 },
-                style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.heightIn(min = 12.dp).weight(1f))
-        FoodWeek(week, cs.secondary, Modifier.fillMaxWidth().height(24.dp))
+        Spacer(Modifier.heightIn(min = 6.dp).weight(1f))
+        FoodWeek(week, cs.secondary, Modifier.fillMaxWidth().height(18.dp))
     }
 }
 
@@ -1435,7 +1944,7 @@ private fun FoodWeek(week: List<Energy.Day>, color: Color, modifier: Modifier) {
     Canvas(modifier) {
         val top = maxOf(week.maxOf { it.intakeCal }, burn ?: 0).coerceAtLeast(1)
         val slot = size.width / week.size
-        val w = minOf(slot * 0.5f, 8.dp.toPx())
+        val w = minOf(slot * 0.5f, 7.dp.toPx())
         week.forEachIndexed { i, d ->
             val cx = slot * i + slot / 2
             if (d.entries.isEmpty()) {
@@ -1470,16 +1979,16 @@ private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modi
         cs.tertiary, Icons.Outlined.MonitorWeight, "健康", { onHealth(false) }, modifier,
         action = {
             Box(
-                Modifier.size(28.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.14f)).clickable { onHealth(true) },
+                Modifier.size(26.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.14f)).clickable { onHealth(true) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Add, "记录体重", tint = cs.tertiary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Add, "记录体重", tint = cs.tertiary, modifier = Modifier.size(16.dp))
             }
         },
     ) {
         if (latest == null) {
-            Text("记录今日体重", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-            Text("追踪体重与 BMI 趋势", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+            Text("记录今日体重", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("追踪体重与 BMI", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.
@@ -1487,26 +1996,26 @@ private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modi
             amount(Health.kg(animatedCents(latest.weightG))), sizeFor = Health.kg(latest.weightG), suffix = "kg",
             note = h.previous?.let { amount(Health.kgDelta(latest.weightG - it.weightG)) },
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 3.dp)) {
             h.profile?.let { Health.bmi(latest.weightG, it.heightMm) }?.let { bmi ->
                 val g = Health.bmiGrade(bmi)
                 Pill("BMI ${amount(Health.bmiText(bmi))} ${g.label}", gradeColor(g))
             }
             Text(
-                com.assetboard.ui.health.dayLabel(latest.date), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
+                com.assetboard.ui.health.dayLabel(latest.date), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.heightIn(min = 12.dp).weight(1f))
+        Spacer(Modifier.heightIn(min = 6.dp).weight(1f))
         val recent = h.records.takeLast(30).map { it.weightG }
         if (recent.size >= 2) {
-            Sparkline(recent, cs.tertiary, Modifier.fillMaxWidth().height(24.dp), animate = true)
+            Sparkline(recent, cs.tertiary, Modifier.fillMaxWidth().height(18.dp), animate = true)
         } else {
             // One weigh-in is not a line yet: a dashed level ending in today's dot.
             val line = cs.tertiary
-            Canvas(Modifier.fillMaxWidth().height(24.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(18.dp)) {
                 val y = size.height / 2
-                val r = 3.5.dp.toPx()
+                val r = 3.dp.toPx()
                 drawLine(
                     line.copy(alpha = 0.35f), Offset(0f, y), Offset(size.width - r * 2, y), strokeWidth = 1.5.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())),
@@ -1554,8 +2063,9 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
             Text("可用现金", style = MaterialTheme.typography.titleLarge)
             Text("手里随时能用的钱，不含基金投资和锁定资金", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
             Spacer(Modifier.height(16.dp))
+            val currency = LocalCurrency.current
             Row {
-                Text("¥", style = MaterialTheme.typography.titleMedium, modifier = Modifier.alignByBaseline().padding(end = 3.dp))
+                Text(currency.symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.alignByBaseline().padding(end = 3.dp))
                 Text(amount(Money.format(animatedCents(l.cash))), style = MaterialTheme.typography.headlineMedium.merge(NumberStyle), maxLines = 1,
                     autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp), modifier = Modifier.weight(1f).alignByBaseline())
             }
@@ -1568,7 +2078,7 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
                         Dot(p.color, 8.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(p.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        MoneyText(p.cents, style = MaterialTheme.typography.bodyMedium)
+                        MoneyText(p.cents, style = MaterialTheme.typography.bodyMedium, showCurrency = true)
                         Text(
                             amount(Money.percent(p.cents, l.total)), style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant,
                             textAlign = TextAlign.End, modifier = Modifier.width(62.dp),
@@ -1589,7 +2099,7 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
                         AccountAvatar(a, extra.group(colorOf[a.id] ?: 0), size = 32.dp)
                         Spacer(Modifier.width(12.dp))
                         Text(a.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        MoneyText(v, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                        MoneyText(v, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, showCurrency = true)
                     }
                 }
             }
@@ -1599,33 +2109,260 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
 
 @Composable
 private fun TrendCard(s: OverviewState, onTrend: () -> Unit) {
-    SectionCard(contentPadding = PaddingValues(20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("净值走势", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Text("查看", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clickable(onClick = onTrend))
+    val cs = MaterialTheme.colorScheme
+    val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val points = s.history
+    val first = points.firstOrNull()
+    val last = points.lastOrNull()
+    val delta = if (first != null && last != null && points.size >= 2) last.netWorth - first.netWorth else null
+    val ratio = if (first != null && delta != null && first.netWorth > 0L) delta * 100.0 / first.netWorth else null
+    val lineColor = if (delta == null || hidden || delta == 0L) cs.primary else extra.signed(delta)
+    SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp), onClick = onTrend) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("净值走势", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (delta != null && !hidden) {
+                Spacer(Modifier.width(8.dp))
+                val deltaText = buildString {
+                    append(if (delta >= 0) "+" else "-")
+                    append(currency.symbol)
+                    append(Money.short(kotlin.math.abs(delta)))
+                    if (ratio != null) {
+                        append(" (")
+                        append(if (ratio >= 0) "+" else "")
+                        append(String.format(java.util.Locale.US, "%.1f%%", ratio))
+                        append(")")
+                    }
+                }
+                Text(
+                    deltaText,
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = lineColor,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(lineColor.copy(alpha = 0.11f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("详情", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.onSurfaceVariant.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        LineChart(
-            series = listOf(ChartSeries(s.history.map { ChartPoint(it.snapshot.at, it.netWorth) }, MaterialTheme.colorScheme.primary, fill = true)),
-            modifier = Modifier.fillMaxWidth().height(160.dp),
-        )
+        Spacer(Modifier.height(10.dp))
+        if (points.size < 2 || hidden) {
+            Box(Modifier.fillMaxWidth().height(110.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    if (hidden) "金额已隐藏" else "再盘点一次即可绘出净值曲线",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        } else {
+            val high = points.maxOf { it.netWorth }
+            val low = points.minOf { it.netWorth }
+            SmoothTrendCanvas(
+                values = points.map { it.netWorth },
+                lineColor = lineColor,
+                gridColor = cs.onSurface.copy(alpha = 0.07f),
+                modifier = Modifier.fillMaxWidth().height(126.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    Dates.short(first!!.snapshot.at),
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "区间 ${currency.symbol}${Money.compact(low)} – ${currency.symbol}${Money.compact(high)}",
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    Dates.short(last!!.snapshot.at),
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
+/** Silky cubic-Bezier area chart with soft gradient fill and glowing latest-point halo. */
+@Composable
+private fun SmoothTrendCanvas(
+    values: List<Long>,
+    lineColor: Color,
+    gridColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(values) { reveal.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
+    Canvas(modifier) {
+        if (values.size < 2) return@Canvas
+        val padH = 6.dp.toPx()
+        val padTop = 10.dp.toPx()
+        val padBottom = 10.dp.toPx()
+        val chartW = (size.width - padH * 2).coerceAtLeast(1f)
+        val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+
+        // Subtle horizontal guide hairlines (top, middle, bottom).
+        for (i in 0..2) {
+            val gy = padTop + chartH * (i / 2f)
+            drawLine(gridColor, Offset(padH, gy), Offset(size.width - padH, gy), strokeWidth = 0.75.dp.toPx())
+        }
+
+        val minV = values.min()
+        val maxV = values.max()
+        val span = (maxV - minV).coerceAtLeast(1L).toFloat()
+        val coords = values.mapIndexed { idx, v ->
+            val x = padH + chartW * (idx.toFloat() / (values.lastIndex))
+            val norm = if (maxV == minV) 0.5f else (v - minV).toFloat() / span
+            val y = padTop + chartH * (1f - norm)
+            Offset(x, y)
+        }
+
+        // Smooth cubic Bezier path through points (monotone-like gentle tangents).
+        val strokePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 0 until coords.lastIndex) {
+                val p0 = coords[i]
+                val p1 = coords[i + 1]
+                val midX = (p0.x + p1.x) * 0.5f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+        }
+        val fillPath = Path().apply {
+            addPath(strokePath)
+            lineTo(coords.last().x, padTop + chartH)
+            lineTo(coords.first().x, padTop + chartH)
+            close()
+        }
+
+        val clipRight = padH + chartW * reveal.value
+        val clipArea = Path().apply {
+            addRect(androidx.compose.ui.geometry.Rect(0f, 0f, clipRight + 8.dp.toPx(), size.height))
+        }
+        clipPath(clipArea) {
+            drawPath(
+                fillPath,
+                brush = Brush.verticalGradient(
+                    0f to lineColor.copy(alpha = 0.24f),
+                    0.7f to lineColor.copy(alpha = 0.05f),
+                    1f to Color.Transparent,
+                    startY = padTop,
+                    endY = padTop + chartH,
+                ),
+            )
+            drawPath(
+                strokePath,
+                color = lineColor,
+                style = Stroke(width = 2.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+
+        // Glowing endpoint halo on the latest point.
+        if (reveal.value > 0.85f) {
+            val end = coords.last()
+            drawCircle(lineColor.copy(alpha = 0.18f), 8.dp.toPx(), end)
+            drawCircle(lineColor, 4.dp.toPx(), end)
+            drawCircle(Color.White, 1.8.dp.toPx(), end)
+        }
+    }
+}
+
+/** Pure single-line compact stocktake history timeline (zero vertical wrapping). */
 @Composable
 private fun RecentStocktakes(s: OverviewState, onEditStocktake: (String) -> Unit) {
     if (s.history.isEmpty()) return
-    SectionCard {
-        SectionHeader("最近盘点")
-        s.history.takeLast(5).asReversed().forEachIndexed { i, p ->
-            if (i > 0) RowDivider()
-            ListRow(
-                title = Dates.date(p.snapshot.at),
-                subtitle = Dates.relative(p.snapshot.at).takeIf { it != Dates.date(p.snapshot.at) },
-                onClick = { onEditStocktake(p.snapshot.id) },
-                trailing = { MoneyText(p.netWorth, fontWeight = FontWeight.SemiBold) },
-            )
+    val cs = MaterialTheme.colorScheme
+    val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val ordered = s.history.takeLast(5).asReversed()
+    SectionCard(contentPadding = PaddingValues(0.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("最近盘点", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(6.dp))
+            Text("${s.history.size} 次", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
         }
+        ordered.forEachIndexed { i, p ->
+            if (i > 0) RowDivider(startIndent = 30.dp)
+            val prev = ordered.getOrNull(i + 1)
+            val diff = prev?.let { p.netWorth - it.netWorth }
+            val dateText = Dates.date(p.snapshot.at)
+            val rel = Dates.relative(p.snapshot.at).takeIf { it != dateText }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onEditStocktake(p.snapshot.id) }
+                    .heightIn(min = 42.dp)
+                    .padding(start = 16.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (i == 0) cs.primary else cs.outlineVariant),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    dateText,
+                    style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                    fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+                if (rel != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        rel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (i == 0) cs.primary else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (i == 0) cs.primary.copy(alpha = 0.10f) else cs.onSurface.copy(alpha = 0.055f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (diff != null && diff != 0L && !hidden) {
+                    val sign = if (diff > 0) "+" else "-"
+                    Text(
+                        "$sign${currency.symbol}${Money.short(kotlin.math.abs(diff))}",
+                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                        color = extra.signed(diff),
+                        maxLines = 1,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
+                MoneyText(
+                    p.netWorth,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    showCurrency = true,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    null,
+                    tint = cs.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 

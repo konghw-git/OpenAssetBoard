@@ -31,6 +31,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import org.junit.Rule
 import org.junit.rules.RuleChain
@@ -70,7 +71,7 @@ class AppShellTest {
         // A cold start is a fresh shell.
         launches++
         compose.waitForIdle()
-        compose.onNodeWithText("资产").assertIsSelected()
+        compose.onNode(hasText("资产") and isSelectable()).assertIsSelected()
         compose.onNodeWithText("开始记录你的资产").assertExists()
     }
 
@@ -78,9 +79,9 @@ class AppShellTest {
     @Test fun aSlideAlongTheBarTurnsTheTabs() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         show(c)
-        compose.onNodeWithText("资产").assertIsSelected()
+        compose.onNode(hasText("资产") and isSelectable()).assertIsSelected()
         // From over 资产 to the central AI tab: two tabs along.
-        compose.onNodeWithText("资产").performTouchInput {
+        compose.onNode(hasText("资产") and isSelectable()).performTouchInput {
             down(center)
             repeat(10) { moveBy(Offset(width * 0.2f, 0f)) }
             up()
@@ -112,10 +113,10 @@ class AppShellTest {
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("今天过得怎么样？")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("完成")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("资产").performClick()
+        compose.onNode(hasText("资产") and isSelectable()).performClick()
         compose.mainClock.advanceTimeBy(2_000)
         compose.waitForIdle()
-        compose.onNodeWithText("资产").assertIsSelected()
+        compose.onNode(hasText("资产") and isSelectable()).assertIsSelected()
         // A sideways stroke on the page turns to the next tab.
         compose.onRoot().performTouchInput {
             down(Offset(width * 0.85f, height * 0.5f))
@@ -131,7 +132,7 @@ class AppShellTest {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         c.settings.setBool(c.settings.networkEnabled, false)
         show(c)
-        compose.onNodeWithText("资产").assertIsSelected()
+        compose.onNode(hasText("资产") and isSelectable()).assertIsSelected()
         compose.onNodeWithText("开始记录你的资产").assertExists()
         c.settings.setBool(c.settings.networkEnabled, true)
     }
@@ -142,12 +143,12 @@ class AppShellTest {
         val file = File(c.db.openHelper.readableDatabase.path!!).parentFile!!.resolve("r14.json")
         runBlocking { file.writeText(c.backup.exportJson()) }
         show(c)
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("我的资产")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("资产") and isHeading()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("设置").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("备份目录")).fetchSemanticsNodes().isNotEmpty() }
         runBlocking { c.backup.restore(Uri.fromFile(file)) }
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("备份目录")).fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithText("我的资产").assertExists()
+        compose.onNode(hasText("资产") and isHeading()).assertExists()
     }
 
     @Test fun builtInHolidaysDriveTheWorkdayRule() = runBlocking {

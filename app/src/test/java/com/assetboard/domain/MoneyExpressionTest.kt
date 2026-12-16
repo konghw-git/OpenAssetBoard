@@ -47,4 +47,16 @@ class MoneyExpressionTest {
         assertFalse(Money.isExpression("-350"))
         assertFalse(Money.isExpression("1,660.24"))
     }
+
+    @Test fun currencyUnitsAndSymbolsParseCleanly() {
+        assertEquals(CurrencyUnit.CNY, CurrencyUnit.fromCode(null))
+        assertEquals(CurrencyUnit.USD, CurrencyUnit.fromCode("USD"))
+        assertEquals(CurrencyUnit.JPY, CurrencyUnit.fromCode("JPY"))
+        assertEquals(CurrencyUnit.CNY, CurrencyUnit.fromCode("UNKNOWN"))
+        assertEquals(123_45L, Money.parse("$123.45"))
+        assertEquals(50_000_00L, Money.parse("JP¥50,000"))
+        assertEquals(88_00L, Money.parse("HK$88"))
+        assertEquals(99_99L, Money.parse("€99.99"))
+        assertEquals(42_50L, Money.parse("£42.50"))
+    }
 }

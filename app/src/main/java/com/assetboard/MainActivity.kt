@@ -21,6 +21,7 @@ import com.assetboard.ui.AppNav
 import com.assetboard.ui.LocalContainer
 import com.assetboard.data.SettingsStore
 import com.assetboard.ui.components.GlassMode
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalGlassMode
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.OpenRequest
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
             val upIsRed by container.settings.upIsRed.collectAsStateWithLifecycle()
             val glass by container.settings.glass.collectAsStateWithLifecycle()
             val hideAmounts by container.settings.hideAmounts.collectAsStateWithLifecycle()
+            val currency by container.settings.currency.collectAsStateWithLifecycle()
             val dark = when (theme) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -60,6 +62,7 @@ class MainActivity : ComponentActivity() {
                 LocalContainer provides container,
                 LocalGlassMode provides if (glass == SettingsStore.GLASS_DEEP) GlassMode.DEEP else GlassMode.CLEAR,
                 LocalHideAmounts provides hideAmounts,
+                LocalCurrency provides currency,
             ) {
                 AssetBoardTheme(theme, upIsRed) {
                     key(session) { AppNav(open = open, onOpenHandled = { open = null }) }

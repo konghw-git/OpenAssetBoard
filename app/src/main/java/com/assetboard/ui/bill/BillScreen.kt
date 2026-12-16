@@ -92,6 +92,7 @@ import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.PullToCreateBox
 import com.assetboard.ui.components.SectionCard
@@ -316,7 +317,7 @@ private fun MonthHero(m: Bills.Month) {
     val spent = m.expense
     Column(Modifier.fillMaxWidth().heroSurface(shape, extra).padding(20.dp)) {
         Text("${m.month.monthValue}月支出", style = MaterialTheme.typography.labelLarge, color = extra.onHeroMuted)
-        Text(amount("¥" + Money.format(spent)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = extra.onHero, maxLines = 1,
+        Text(amount(LocalCurrency.current.symbol + Money.format(spent)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, color = extra.onHero, maxLines = 1,
             autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize))
         Spacer(Modifier.height(14.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -480,67 +481,72 @@ private fun EmptyMonth(current: Boolean, onRecord: () -> Unit) {
 }
 
 /**
- * 记账 on the assets tab: this month's spending counting up, what came in and today's, the last
- * seven days as small bars, and the latest bills. A tap opens 账单; 记一笔 opens the sheet.
+ * Compact single-bar monthly bill summary on the assets tab: shows this month's spending & income
+ * (or a clean empty prompt without dead whitespace), an optional 7-day micro-spark when non-empty,
+ * and quick actions to record a bill or open full 账单.
  */
 @Composable
 fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (MoneyFlow) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
+    val currency = LocalCurrency.current
     val today = AppClock.today()
     val m = remember(l, today) { Bills.month(l.flows, YearMonth.from(today)) }
     val week = remember(l, today) { Bills.dailySpending(l.flows, today) }
-    val recent = remember(l) { Bills.bills(l.flows).sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt }).take(3) }
     val accent = cs.tertiary
-    SectionCard(modifier, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), onClick = onOpen) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+    val hasActivity = !m.isEmpty
+    val hasWeekBars = !LocalHideAmounts.current && week.any { it > 0L }
+    SectionCard(modifier, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp), onClick = onOpen) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, tint = accent, modifier = Modifier.size(15.dp))
             }
-            Spacer(Modifier.width(8.dp))
-            Text("记账", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-            TextButton(onClick = onRecord) {
-                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(2.dp))
-                Text("记一笔", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val showWeek = !LocalHideAmounts.current && maxWidth / LocalDensity.current.fontScale >= 300.dp
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
-                Column(Modifier.weight(1f)) {
-                    Text("本月支出", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                    val spent = m.expense
-                    Text(amount(Money.format(spent)), style = MaterialTheme.typography.titleLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text(
-                        if (recent.isEmpty() && m.isEmpty) "收入 ${amount(Money.format(m.income))} · 下拉快记"
-                        else "收入 ${amount(Money.format(m.income))} · 今天 ${amount(Money.format(week.last()))}",
-                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant,
-                    )
-                }
-                if (showWeek) WeekBars(week, accent, Modifier.width(76.dp).height(32.dp))
-            }
-        }
-        AnimatedVisibility(recent.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column(Modifier.padding(top = 8.dp)) {
-                recent.forEach { f ->
-                    val c = Bills.category(f)
-                    Row(
-                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { onEdit(f) }.heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CategoryDot(c, 24.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(f.note?.takeIf { it.isNotBlank() } ?: c.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text(Dates.short(f.at), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                        Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${today.monthValue}月账单", style = MaterialTheme.typography.labelLarge, color = cs.onSurface, maxLines = 1)
+                    if (hasActivity && week.last() > 0L) {
                         Text(
-                            billAmount(f), style = MaterialTheme.typography.bodyMedium.merge(NumberStyle), fontWeight = FontWeight.Medium,
-                            color = if (f.kind == FlowKind.INCOME) AppTheme.extra.signed(1) else cs.onSurface,
+                            "今日 ${amount(currency.symbol + Money.format(week.last()))}",
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
                 }
+                Text(
+                    if (!hasActivity) "暂无记账 · 下拉快记"
+                    else "支 ${amount(currency.symbol + Money.format(m.expense))} · 收 ${amount(currency.symbol + Money.format(m.income))}",
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
             }
+            if (hasWeekBars) {
+                Spacer(Modifier.width(8.dp))
+                WeekBars(week, accent, Modifier.width(44.dp).height(18.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.primary.copy(alpha = 0.10f))
+                    .clickable(onClick = onRecord)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(2.dp))
+                Text("记一笔", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                null,
+                tint = cs.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

@@ -88,4 +88,22 @@ class SettingsStoreTest {
         assertEquals(SettingsStore.DEFAULT_AI_MODEL, store.aiModel.value)
         assertEquals("qwen-plus", store.aiModel.value)
     }
+
+    @Test
+    fun currencyAndGroupIconsPersistAcrossInstances() {
+        val store = SettingsStore(context)
+        assertEquals(com.assetboard.domain.CurrencyUnit.CNY, store.currency.value)
+        assertEquals(emptyMap<String, String>(), store.groupIcons.value)
+
+        store.setCurrency(com.assetboard.domain.CurrencyUnit.USD)
+        store.setGroupIcon("default-savings", "gold")
+        store.setGroupIcon("default-cash", "coin")
+
+        val reloaded = SettingsStore(context)
+        assertEquals(com.assetboard.domain.CurrencyUnit.USD, reloaded.currency.value)
+        assertEquals(mapOf("default-cash" to "coin", "default-savings" to "gold"), reloaded.groupIcons.value)
+
+        reloaded.setGroupIcon("default-cash", null)
+        assertEquals(mapOf("default-savings" to "gold"), SettingsStore(context).groupIcons.value)
+    }
 }

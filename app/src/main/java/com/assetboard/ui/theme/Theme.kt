@@ -98,6 +98,8 @@ private val DarkColors = darkColorScheme(
 data class ExtraColors(
     val gain: Color,
     val loss: Color,
+    val onAuroraGain: Color,
+    val onAuroraLoss: Color,
     val heroStart: Color,
     val heroMid: Color,
     val heroEnd: Color,
@@ -146,31 +148,31 @@ data class Aurora(
 )
 
 private val LightAurora = Aurora(
-    wash = listOf(Color(0xD9FFF8F3), Color(0xCCFFEEE5), Color(0xD4FFF2EB)),
-    fieldAlpha = 0.36f,
-    ink = Color(0xFF2A1611),
-    inkMuted = Color(0xFF6E4D40),
-    accent = Color(0xFFE05226),
-    flame = listOf(Color(0xFFFF8A3D), Color(0xFFF2453D)),
-    figure = listOf(Color(0xFF2A1611), Color(0xFF8A2E14)),
-    pane = Color(0x8FFFFFFF),
-    paneRim = Color(0xEBFFFFFF),
-    rim = Color(0xF5FFFFFF),
-    shadow = Color(0x38D95A36),
+    wash = listOf(Color(0xC7FFFFFF), Color(0x9EF4F8FA), Color(0xBAFFFFFF)),
+    fieldAlpha = 0.14f,
+    ink = Color(0xFF101917),
+    inkMuted = Color(0xFF53635D),
+    accent = Color(0xFF287271),
+    flame = listOf(Color(0xFF3A9AEF), Color(0xFF34C49B)),
+    figure = listOf(Color(0xFF101917), Color(0xFF263B35)),
+    pane = Color(0x78FFFFFF),
+    paneRim = Color(0xEAFFFFFF),
+    rim = Color(0xF7FFFFFF),
+    shadow = Color(0x1E0D1B17),
 )
 
 private val DarkAurora = Aurora(
-    wash = listOf(Color(0xB82C1913), Color(0xB0241215), Color(0xBA2D1C12)),
-    fieldAlpha = 0.30f,
-    ink = Color(0xFFFFF5EE),
-    inkMuted = Color(0xFFE6C4B3),
-    accent = Color(0xFFFFB27A),
-    flame = listOf(Color(0xFFFF9A4D), Color(0xFFF0503F)),
-    figure = listOf(Color(0xFFFFF6EF), Color(0xFFFFC7A0)),
-    pane = Color(0x1EFFFFFF),
-    paneRim = Color(0x47FFE4D2),
-    rim = Color(0x66FFE0CB),
-    shadow = Color(0x80000000),
+    wash = listOf(Color(0x991E2528), Color(0x80151B1E), Color(0x941A2124)),
+    fieldAlpha = 0.15f,
+    ink = Color(0xFFF4F8FA),
+    inkMuted = Color(0xFFA0B1B9),
+    accent = Color(0xFF7BC4FA),
+    flame = listOf(Color(0xFF63B4F6), Color(0xFF6CE5BA)),
+    figure = listOf(Color(0xFFF4F8FA), Color(0xFFD6E6EE)),
+    pane = Color(0x19FFFFFF),
+    paneRim = Color(0x3DFFFFFF),
+    rim = Color(0x57FFFFFF),
+    shadow = Color(0x7A000000),
 )
 
 /**
@@ -199,6 +201,8 @@ private fun extraColors(dark: Boolean, upIsRed: Boolean): ExtraColors {
     return ExtraColors(
         gain = if (upIsRed) red else green,
         loss = if (upIsRed) green else red,
+        onAuroraGain = if (upIsRed) red else green,
+        onAuroraLoss = if (upIsRed) green else red,
         heroStart = if (dark) Color(0xFF17352D) else Color(0xFF10372E),
         heroMid = if (dark) Color(0xFF123027) else Color(0xFF1B5547),
         heroEnd = if (dark) Color(0xFF0C1F1A) else Color(0xFF2A7560),
@@ -312,13 +316,20 @@ object AppElevation {
 }
 
 /**
- * Content laid on the warm glass card ([Aurora]): the hero's ink colours become the card's, so
- * the shared hero pieces inside read dark on light glass and light on dark.
+ * Content laid on the macOS clear frosted glass card ([Aurora]): crisp dark ink on icy light
+ * glass, crisp snow-white ink on smoky dark glass, preserving theme-calibrated gain/loss contrast.
  */
 @Composable
 fun OnAurora(content: @Composable () -> Unit) {
     val extra = LocalExtraColors.current
     val a = extra.aurora
-    val on = remember(extra) { extra.copy(onHero = a.ink, onHeroMuted = a.inkMuted, onHeroAccent = a.accent, heroStart = a.flame.last()) }
+    val on = remember(extra) {
+        extra.copy(
+            onHero = a.ink,
+            onHeroMuted = a.inkMuted,
+            onHeroAccent = a.accent,
+            heroStart = a.flame.first(),
+        )
+    }
     CompositionLocalProvider(LocalExtraColors provides on, LocalContentColor provides a.ink, content = content)
 }

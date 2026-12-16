@@ -93,9 +93,7 @@ class OverviewPresentationScreenshotTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.onRoot().captureRoboImage("screenshots/ui-narrow-${mode.name.lowercase()}.png", roborazziOptions = SHOT_OPTIONS)
         val count = runBlocking { c.repository.loadOnce().accounts.count { !it.isDisabled } }
-        val today = AppClock.today()
-        val dayLabel = com.assetboard.domain.todo.Recurrence.weekName(today.dayOfWeek)
-        listOf("我的资产", "${today.monthValue}月${today.dayOfMonth}日 $dayLabel · $count 个账户", "$count 个").forEach { label ->
+        listOf("资产", "$count 个").forEach { label ->
             val text = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
             val layout = text.single()
@@ -106,10 +104,23 @@ class OverviewPresentationScreenshotTest {
         compose.onNodeWithText(Money.format(total)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertTrue(layouts.isNotEmpty())
         assertFalse("The full net worth must fit at 320dp and 130% font size", layouts.single().hasVisualOverflow)
-        compose.onNodeWithText("资产明细").performClick()
         val assets = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(Money.format(totals.assets)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(assets) }
         assertFalse("Supporting totals must also remain complete", assets.single().hasVisualOverflow)
+
+        // Verify account group & account rows stay horizontal (balance sits to the right of name, not stacked below).
+        compose.onNode(hasScrollAction()).performScrollToKey("accounts")
+        compose.onNodeWithText("全部展开").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        val groupNameBounds = compose.onAllNodesWithText("储蓄账户", useUnmergedTree = true).onLast().fetchSemanticsNode().boundsInRoot
+        val groupAmountBounds = compose.onAllNodesWithText("1,661.56", useUnmergedTree = true).onLast().fetchSemanticsNode().boundsInRoot
+        assertTrue("Group subtotal should sit to the right of the group name, not stacked below", groupAmountBounds.left > groupNameBounds.left && kotlin.math.abs(groupAmountBounds.center.y - groupNameBounds.center.y) < groupNameBounds.height * 1.5f)
+        val rowNameBounds = compose.onNodeWithText("农行①", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val rowAmountBounds = compose.onNodeWithText("0.31", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Account balance should sit horizontally beside the account name", rowAmountBounds.left > rowNameBounds.left && kotlin.math.abs(rowAmountBounds.center.y - rowNameBounds.center.y) < rowNameBounds.height * 1.8f)
+        compose.onNodeWithText("全部收起").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNode(hasScrollAction()).performScrollToIndex(0)
 
         compose.onNodeWithContentDescription("隐藏金额").performClick()
         assertTrue(c.settings.hideAmounts.value)

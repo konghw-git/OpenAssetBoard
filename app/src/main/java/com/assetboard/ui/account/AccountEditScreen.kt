@@ -67,6 +67,7 @@ import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.glassBarColors
 import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.AccountIcons
+import com.assetboard.ui.components.CuratedIconPicker
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.AccountDraft
@@ -610,37 +611,9 @@ fun AccountEditScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IconPicker(selected: String?, tint: Color, onPick: (String?) -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 自动 is the first choice: the brand or initial the account would get on its own.
-        IconChoice(Icons.Rounded.AutoAwesome, "自动", selected == null, tint, shape) { onPick(null) }
-        AccountIcons.options.forEach { option ->
-            IconChoice(option.vector, option.label, selected == option.key, tint, shape) { onPick(option.key) }
-        }
-    }
-}
-
-/** One tile in [IconPicker]; a filled tint means chosen, and [label] is what a screen reader says. */
-@Composable
-private fun IconChoice(icon: ImageVector, label: String, on: Boolean, tint: Color, shape: RoundedCornerShape, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .size(38.dp)
-            .clip(shape)
-            .background(if (on) tint else cs.onSurface.copy(alpha = 0.06f))
-            .clickable(onClick = onClick)
-            .semantics {
-                contentDescription = label
-                selected = on
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, tint = if (on) cs.surface else cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
-    }
+    CuratedIconPicker(selected = selected, tint = tint, onPick = onPick)
 }
 
 @Composable

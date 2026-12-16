@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -266,27 +267,49 @@ fun Modifier.heroSurface(shape: Shape, extra: ExtraColors, elevation: Dp = 4.dp)
             }
         }
 
-/** A static warm signature wash with directional bevel highlight keeps figures legible immediately. */
-fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 8.dp): Modifier =
+/**
+ * macOS Liquid Glass clear frosted surface: translucent frosty vibrancy fill, top specular
+ * reflection sheen, whisper-soft prismatic corner refraction, outer hairline definition and crisp
+ * directional bevel rim.
+ */
+fun Modifier.auroraSurface(shape: Shape, a: Aurora, elevation: Dp = 10.dp): Modifier =
     drawWithCache {
         val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+        val lightSurface = a.ink.luminance() < 0.5f
         val wash = Brush.linearGradient(a.wash, Offset.Zero, Offset(size.width, size.height))
-        val light = Offset(size.width * 0.95f, size.height * 0.15f)
-        val radius = size.width.coerceAtLeast(1f) * 0.8f
-        val accent = Brush.radialGradient(listOf(a.flame.first().copy(alpha = a.fieldAlpha), Color.Transparent), light, radius)
+        val topSheen = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (lightSurface) 0.44f else 0.11f),
+            0.34f to Color.Transparent,
+            startY = 0f,
+            endY = size.height,
+        )
+        val topLight = Offset(size.width * 0.90f, size.height * 0.08f)
+        val topRadius = size.width.coerceAtLeast(1f) * 0.85f
+        val skyGlow = Brush.radialGradient(listOf(a.flame.first().copy(alpha = a.fieldAlpha), Color.Transparent), topLight, topRadius)
+        val lowLight = Offset(size.width * 0.12f, size.height * 0.96f)
+        val lowRadius = size.width.coerceAtLeast(1f) * 0.70f
+        val mintGlow = Brush.radialGradient(listOf(a.flame.last().copy(alpha = a.fieldAlpha * 0.70f), Color.Transparent), lowLight, lowRadius)
+        val outerEdge = if (lightSurface) Color(0x1A101917) else Color(0x40000000)
+        val outerStroke = Stroke(0.65.dp.toPx())
         val rimBrush = Brush.linearGradient(
             0f to a.rim,
-            0.45f to a.rim.copy(alpha = a.rim.alpha * 0.25f),
-            1f to a.rim.copy(alpha = a.rim.alpha * 0.65f),
+            0.40f to a.rim.copy(alpha = a.rim.alpha * 0.22f),
+            0.78f to a.rim.copy(alpha = a.rim.alpha * 0.42f),
+            1f to a.rim.copy(alpha = a.rim.alpha * 0.72f),
             start = Offset.Zero,
             end = Offset(size.width, size.height),
         )
-        val rimStroke = Stroke(1.dp.toPx())
+        val rimStroke = Stroke(1.1.dp.toPx())
         onDrawBehind {
             softShadow(path, a.shadow, elevation)
             drawPath(path, wash)
-            drawPath(path, accent)
-            drawPath(path, rimBrush, style = rimStroke)
+            drawPath(path, skyGlow)
+            drawPath(path, mintGlow)
+            clipPath(path) {
+                drawRect(topSheen)
+                drawPath(path, rimBrush, style = rimStroke)
+            }
+            drawPath(path, outerEdge, style = outerStroke)
         }
     }
 

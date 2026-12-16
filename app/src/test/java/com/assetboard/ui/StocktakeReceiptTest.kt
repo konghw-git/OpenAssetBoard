@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -80,7 +81,7 @@ class StocktakeReceiptTest {
         compose.mainClock.autoAdvance = false
         compose.onNodeWithText("确认无变化，保存").performClick()
         waitFor("较前次 +35.00")
-        compose.onNodeWithText("我的资产").assertExists()
+        compose.onNode(hasText("资产") and isHeading()).assertExists()
         compose.runOnIdle { hidden.value = true }
         waitFor("金额已隐藏")
         compose.mainClock.advanceTimeBy(500)
