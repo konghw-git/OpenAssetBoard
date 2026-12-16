@@ -2,9 +2,11 @@ package com.assetboard.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.sp
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.ui.notes.NoteBodyLook
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -56,5 +58,22 @@ class NoteBodyLookTest {
         // must not compare equal to one with the old flag, or the rendering goes stale.
         val doc = NoteMarkdown.parse("我的笔记")
         assertNotEquals(look(doc, promoteTitle = true), look(doc, promoteTitle = false))
+    }
+
+    @Test fun quoteParagraphsIndentWrappedLinesPastTheQuoteBar() {
+        val doc = NoteMarkdown.parse("# 标题\n> 这是一段非常长的引用文字，折行之后第二行不应该撞到左侧引用竖线。")
+        val out = look(doc, promoteTitle = true).filter(AnnotatedString(doc.text)).text
+        val quoteLine = doc.lines[1]
+        val quoteParas = out.paragraphStyles.filter { it.start == quoteLine.start && it.end == quoteLine.end }
+        assertEquals(1, quoteParas.size)
+        assertEquals(TextIndent(firstLine = 0.sp, restLine = 14.sp), quoteParas.first().item.textIndent)
+    }
+
+    @Test fun quoteAsTitleLineKeepsSingleParagraphStyleWithIndent() {
+        val doc = NoteMarkdown.parse("> 第一行就是引用")
+        val out = look(doc, promoteTitle = true).filter(AnnotatedString(doc.text)).text
+        assertEquals(1, out.paragraphStyles.size)
+        assertEquals(TextIndent(firstLine = 0.sp, restLine = 14.sp), out.paragraphStyles.first().item.textIndent)
+        assertEquals(42.sp, out.paragraphStyles.first().item.lineHeight)
     }
 }

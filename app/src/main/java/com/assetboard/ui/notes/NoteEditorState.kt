@@ -10,6 +10,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.assetboard.domain.notes.EditHistory
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdownEdit
+import com.assetboard.domain.notes.NoteTags
 import kotlin.math.abs
 
 /**
@@ -102,6 +103,16 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
     fun format(format: NoteMarkdownEdit.Format) {
         val selection = value.selection
         NoteMarkdownEdit.format(value.text, selection.start, selection.end, format)?.let(::apply)
+    }
+
+    fun insertTag(tag: String? = null) {
+        val selection = value.selection
+        apply(NoteMarkdownEdit.insertTag(value.text, selection.start, selection.end, tag))
+    }
+
+    /** Completes an active `#prefix` query with a suggested tag as one undo step. */
+    fun applyTagSuggestion(query: NoteTags.TagQuery, tag: String) {
+        apply(NoteTags.applySuggestion(value.text, query, tag))
     }
 
     /**

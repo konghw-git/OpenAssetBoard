@@ -2,16 +2,20 @@ package com.assetboard.ui.notes
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,12 +42,13 @@ import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.HorizontalRule
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.Redo
 import androidx.compose.material.icons.outlined.Spellcheck
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Toc
 import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -70,12 +75,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -100,7 +109,7 @@ import kotlin.math.roundToInt
 
 /**
  * The note page's writing block: the shared [MarkdownBody] under the note's own chrome — the
- * unsaved banner, the word/task footer and the outline's jumps into the text.
+ * unsaved banner, cursor-into-view scrolling, and the outline's jumps into the text.
  */
 @Composable
 fun NoteEditor(
@@ -109,13 +118,17 @@ fun NoteEditor(
     autoFocus: Boolean,
     scrollState: ScrollState,
     onFocus: (Boolean) -> Unit,
+    editing: Boolean = true,
+    onRequestEdit: (() -> Unit)? = null,
+    bottomInset: Dp = 64.dp,
+    highlightRange: TextRange? = null,
+    highlightVisible: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val status by session.status.collectAsStateWithLifecycle()
-    val savedAt by session.savedAt.collectAsStateWithLifecycle()
     val value = state.value
-    val doc = state.document()
     // External text (an append from the diary, a restore) lands under the cursor; our own
     // keystrokes are already equal and this is a no-op. Collecting without a state keeps the
     // page from recomposing a second time per keystroke.
@@ -134,17 +147,43 @@ fun NoteEditor(
         val layout = state.layout
         val textLength = value.text.length
         state.jumpTo = { offset ->
-            if (layout != null) {
-                val line = layout.getLineForOffset(offset.coerceIn(0, textLength))
+            if (layout != null && layout.layoutInput.text.length == textLength && textLength > 0) {
+                val line = layout.getLineForOffset(offset.coerceIn(0, textLength - 1))
                 scope.launch {
-                    val top = editorTop + textTop + with(density) { 8.dp.toPx() }.toInt() + layout.getLineTop(line).roundToInt()
+                    val top = editorTop + textTop + layout.getLineTop(line).roundToInt() - with(density) { 20.dp.toPx() }.toInt()
                     scrollState.animateScrollTo(top.coerceAtLeast(0))
                 }
             }
         }
     }
-    LaunchedEffect(session, autoFocus) {
-        if (autoFocus && session.noteId == null) runCatching { focus.requestFocus() }
+    LaunchedEffect(session, editing, autoFocus) {
+        if (editing && (autoFocus || onRequestEdit != null)) {
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(state.focused, value.selection.start, state.layout, scrollState.viewportSize, bottomInset) {
+        if (!state.focused) return@LaunchedEffect
+        val layout = state.layout ?: return@LaunchedEffect
+        val textLen = value.text.length
+        if (layout.layoutInput.text.length != textLen || scrollState.viewportSize <= 0) return@LaunchedEffect
+        val safeOffset = value.selection.start.coerceIn(0, textLen)
+        val lineIndex = layout.getLineForOffset(safeOffset)
+        val baseY = editorTop + textTop + with(density) { 8.dp.toPx() }
+        val lineTop = baseY + layout.getLineTop(lineIndex)
+        val lineBottom = baseY + layout.getLineBottom(lineIndex)
+        val clearanceBottom = with(density) { (bottomInset + 24.dp).toPx() }
+        val clearanceTop = with(density) { 16.dp.toPx() }
+        val visibleBottom = scrollState.value + scrollState.viewportSize - clearanceBottom
+        val visibleTop = scrollState.value + clearanceTop
+        val target = when {
+            lineBottom > visibleBottom -> (lineBottom - scrollState.viewportSize + clearanceBottom).roundToInt()
+            lineTop < visibleTop -> (lineTop - clearanceTop).roundToInt()
+            else -> null
+        }
+        if (target != null) {
+            scrollState.animateScrollTo(target.coerceIn(0, scrollState.maxValue))
+        }
     }
 
     Column(Modifier.fillMaxWidth().onGloballyPositioned { editorTop = it.positionInParent().y.roundToInt() }) {
@@ -165,12 +204,16 @@ fun NoteEditor(
         Box(Modifier.fillMaxWidth().onGloballyPositioned { textTop = it.positionInParent().y.roundToInt() }) {
             MarkdownBody(
                 state = state,
-                minHeight = 360.dp,
+                minHeight = if (editing) 280.dp else 0.dp,
                 lineHeight = 30.sp,
                 focusRequester = focus,
                 onFocus = onFocus,
+                readOnly = !editing,
+                onToggleTask = state::toggleTask,
+                onReadClick = onRequestEdit,
+                highlightRange = highlightRange,
+                highlightVisible = highlightVisible,
                 hint = { style -> EmptyHint(style, cs.onSurfaceVariant) },
-                footer = { EditorFooter(doc, status, session.dirty, savedAt, value.text.isNotEmpty(), cs) },
             )
         }
     }
@@ -186,30 +229,6 @@ private fun EmptyHint(style: androidx.compose.ui.text.TextStyle, hint: Color) {
 }
 
 @Composable
-private fun EditorFooter(
-    doc: NoteMarkdown.Doc,
-    status: NoteSession.Status,
-    dirty: Boolean,
-    savedAt: Long?,
-    hasText: Boolean,
-    cs: androidx.compose.material3.ColorScheme,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("${doc.wordCount} 字", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-        if (doc.tasks.isNotEmpty()) {
-            Spacer(Modifier.width(10.dp))
-            Box(Modifier.size(2.dp).clip(CircleShape).background(cs.outline.copy(alpha = 0.5f)))
-            Spacer(Modifier.width(10.dp))
-            Icon(Icons.Outlined.CheckBox, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("${doc.doneTasks}/${doc.tasks.size}", style = MaterialTheme.typography.labelMedium, color = cs.primary)
-        }
-        Spacer(Modifier.weight(1f))
-        if (status == NoteSession.Status.READY) LocalSaveStatus(dirty, savedAt, hasText)
-    }
-}
-
-@Composable
 internal fun LocalSaveStatus(dirty: Boolean, savedAt: Long?, hasText: Boolean) {
     val label = when {
         dirty -> "正在保存到本机…"
@@ -220,8 +239,67 @@ internal fun LocalSaveStatus(dirty: Boolean, savedAt: Long?, hasText: Boolean) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Single-row horizontally scrollable `#tag` suggestions shown above [NoteFormatBar] while typing `#`. */
+@Composable
+fun TagSuggestionBar(
+    tags: List<String>,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val rowScroll = rememberScrollState()
+    Row(
+        modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(14.dp), glass, elevation = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            Icons.Outlined.Tag,
+            contentDescription = null,
+            tint = cs.primary,
+            modifier = Modifier.size(15.dp),
+        )
+        Row(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rowScroll),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tags.forEach { tag ->
+                val source = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.primary.copy(alpha = 0.11f))
+                        .focusProperties { canFocus = false }
+                        .clickable(
+                            interactionSource = source,
+                            indication = ripple(bounded = true),
+                            role = Role.Button,
+                            onClick = { onPick(tag) },
+                        )
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "#$tag",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
-/** Frequent actions stay in one row; less-used formats expand only when requested. */
+/** Single-row horizontally scrollable formatting bar with a pinned AI menu on the right. */
 @Composable
 fun NoteFormatBar(
     state: NoteEditorState,
@@ -230,47 +308,57 @@ fun NoteFormatBar(
     aiBusy: AiAction? = null,
     onOutline: (() -> Unit)? = null,
 ) {
-    val line = state.currentLine(state.document())
-    var expanded by remember { mutableStateOf(false) }
-    BoxWithConstraints(modifier.fillMaxWidth().testTag("note-format-bar")
-        .glass(RoundedCornerShape(16.dp), glass, elevation = 12.dp)) {
-        val wide = maxWidth >= 680.dp
-        val columns = if (wide) (if (onOutline != null) 20 else 19) else (if (onOutline != null) 8 else 7)
-        val buttonSize = ((maxWidth - 12.dp) / columns).coerceAtMost(48.dp)
-        val secondary: @Composable () -> Unit = {
-            AiButton(Icons.Outlined.AutoAwesome, "AI提炼", "AI提炼：提炼核心要点与可执行待办清单", AiAction.SUMMARIZE, aiBusy, buttonSize) { onAi(AiAction.SUMMARIZE) }
-            FormatButton(Icons.Outlined.Redo, "重做", "重做被撤销的一步", false, enabled = state.canRedo, size = buttonSize) { state.redo() }
-            HeadingButton("H1", "一级标题", "一级标题", line.kind == Kind.HEADING && line.level == 1, buttonSize) { state.format(Format.H1) }
-            HeadingButton("H3", "三级标题", "三级标题", line.kind == Kind.HEADING && line.level == 3, buttonSize) { state.format(Format.H3) }
-            FormatButton(Icons.Outlined.FormatListBulleted, "无序列表", "无序列表", line.kind == Kind.BULLET, size = buttonSize) { state.format(Format.BULLET) }
-            FormatButton(Icons.Outlined.FormatListNumbered, "有序列表", "有序列表", line.kind == Kind.NUMBERED, size = buttonSize) { state.format(Format.NUMBERED) }
-            FormatButton(Icons.Outlined.FormatQuote, "引用", "引用", line.kind == Kind.QUOTE, size = buttonSize) { state.format(Format.QUOTE) }
-            FormatButton(Icons.Outlined.HorizontalRule, "分割线", "分割线", false, size = buttonSize) { state.format(Format.DIVIDER) }
-            FormatButton(Icons.Filled.FormatItalic, "斜体", "斜体", false, size = buttonSize) { state.format(Format.ITALIC) }
-            FormatButton(Icons.Filled.FormatStrikethrough, "删除线", "删除线", false, size = buttonSize) { state.format(Format.STRIKE) }
-            FormatButton(Icons.Outlined.Code, "行内代码", "行内代码", false, size = buttonSize) { state.format(Format.CODE) }
-            FormatButton(Icons.Outlined.FormatIndentIncrease, "增加缩进", "增加缩进", false, size = buttonSize) { state.format(Format.INDENT) }
-            FormatButton(Icons.Outlined.FormatIndentDecrease, "减少缩进", "减少缩进", false, size = buttonSize) { state.format(Format.OUTDENT) }
-        }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                FormatButton(Icons.Outlined.Undo, "撤销", "撤销上一步", false, enabled = state.canUndo, size = buttonSize) { state.undo() }
-                HeadingButton("H2", "二级标题", "二级标题：将当前段落加入大纲", line.kind == Kind.HEADING && line.level == 2, buttonSize) { state.format(Format.H2) }
-                FormatButton(Icons.Filled.FormatBold, "加粗", "加粗", false, size = buttonSize) { state.format(Format.BOLD) }
-                FormatButton(Icons.Outlined.CheckBox, "待办清单", "待办清单：可勾选的待办", line.kind == Kind.CHECKLIST, size = buttonSize) { state.format(Format.CHECKLIST) }
-                AiButton(Icons.Outlined.AutoFixHigh, "AI排版", "AI排版：保留正文，整理结构；笔记全文可补充小标题用于大纲，选区只整理选中内容", AiAction.FORMAT, aiBusy, buttonSize) { onAi(AiAction.FORMAT) }
-                AiButton(Icons.Outlined.Spellcheck, "润色", "润色：保留原意与结构，让表达更自然；选中文字时只润色选区", AiAction.POLISH, aiBusy, buttonSize) { onAi(AiAction.POLISH) }
-                onOutline?.let { FormatButton(Icons.Outlined.Toc, "大纲", "大纲：按标题跳转，也可以用 AI 整理全文结构", false, size = buttonSize, onClick = it) }
-                if (wide) secondary() else FormatButton(
-                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.MoreHoriz,
-                    if (expanded) "收起工具" else "更多工具", "展开或收起其他格式工具", expanded, size = buttonSize,
-                ) { expanded = !expanded }
+    val cs = MaterialTheme.colorScheme
+    val doc = state.document()
+    val line = state.currentLine(doc)
+    val activeInlines = remember(doc, state.value.selection.start) {
+        NoteMarkdown.activeInlines(doc, state.value.selection.start)
+    }
+    val rowScroll = rememberScrollState()
+    Row(
+        modifier
+            .fillMaxWidth()
+            .testTag("note-format-bar")
+            .glass(RoundedCornerShape(16.dp), glass, elevation = 12.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rowScroll),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            FormatButton(Icons.Outlined.CheckBox, "待办清单", "待办清单：可勾选的待办", line.kind == Kind.CHECKLIST) { state.format(Format.CHECKLIST) }
+            FormatButton(Icons.Outlined.FormatListBulleted, "无序列表", "无序列表", line.kind == Kind.BULLET) { state.format(Format.BULLET) }
+            FormatButton(Icons.Outlined.FormatListNumbered, "有序列表", "有序列表", line.kind == Kind.NUMBERED) { state.format(Format.NUMBERED) }
+            HeadingButton("H1", "一级标题", "一级标题", line.kind == Kind.HEADING && line.level == 1) { state.format(Format.H1) }
+            HeadingButton("H2", "二级标题", "二级标题：将当前段落加入大纲", line.kind == Kind.HEADING && line.level == 2) { state.format(Format.H2) }
+            HeadingButton("H3", "三级标题", "三级标题", line.kind == Kind.HEADING && line.level == 3) { state.format(Format.H3) }
+            FormatButton(Icons.Filled.FormatBold, "加粗", "加粗", NoteMarkdown.Inline.BOLD in activeInlines) { state.format(Format.BOLD) }
+            FormatButton(Icons.Filled.FormatItalic, "斜体", "斜体", NoteMarkdown.Inline.ITALIC in activeInlines) { state.format(Format.ITALIC) }
+            FormatButton(Icons.Outlined.FormatQuote, "引用", "引用", line.kind == Kind.QUOTE) { state.format(Format.QUOTE) }
+            FormatButton(Icons.Outlined.Tag, "标签", "插入 #标签", false) { state.insertTag() }
+            FormatButton(Icons.Outlined.Code, "行内代码", "行内代码", NoteMarkdown.Inline.CODE in activeInlines) { state.format(Format.CODE) }
+            FormatButton(Icons.Filled.FormatStrikethrough, "删除线", "删除线", NoteMarkdown.Inline.STRIKE in activeInlines) { state.format(Format.STRIKE) }
+            FormatButton(Icons.Outlined.HorizontalRule, "分割线", "分割线", line.kind == Kind.DIVIDER) { state.format(Format.DIVIDER) }
+            FormatButton(Icons.Outlined.FormatIndentIncrease, "增加缩进", "增加缩进", false) { state.format(Format.INDENT) }
+            FormatButton(Icons.Outlined.FormatIndentDecrease, "减少缩进", "减少缩进", false) { state.format(Format.OUTDENT) }
+            FormatButton(Icons.Outlined.Undo, "撤销", "撤销上一步", false, enabled = state.canUndo) { state.undo() }
+            FormatButton(Icons.Outlined.Redo, "重做", "重做被撤销的一步", false, enabled = state.canRedo) { state.redo() }
+            onOutline?.let {
+                FormatButton(Icons.Outlined.Toc, "大纲", "大纲：按标题跳转，也可以用 AI 整理全文结构", false, onClick = it)
             }
-            if (!wide && expanded) {
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { secondary() }
-            }
         }
+        Box(
+            Modifier
+                .padding(horizontal = 4.dp)
+                .width(0.5.dp)
+                .height(24.dp)
+                .background(cs.outline.copy(alpha = 0.18f)),
+        )
+        AiMenuButton(aiBusy = aiBusy, onAi = onAi)
     }
 }
 
@@ -301,6 +389,7 @@ private fun TooltippedButton(
         Modifier.width(size).height(48.dp).clip(MaterialTheme.shapes.small)
             .background(if (active) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
             .focusProperties { canFocus = false }
+            .semantics { selected = active }
             .combinedClickable(
                 interactionSource = source, indication = ripple(bounded = true), enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,
@@ -369,24 +458,130 @@ private fun FormatButton(
     }
 }
 
-/** The preview owns progress; toolbar actions stay disabled while a pass runs. */
+/** Pinned AI menu trigger on the right of the format bar; the stream preview owns progress. */
 @Composable
-private fun AiButton(
+private fun AiMenuButton(
+    aiBusy: AiAction?,
+    onAi: (AiAction) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var menuOpen by remember { mutableStateOf(false) }
+    val busy = aiBusy != null
+    val pulse = if (busy) {
+        val transition = rememberInfiniteTransition(label = "aiBusy")
+        transition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            label = "aiPulse",
+        ).value
+    } else {
+        1f
+    }
+    val source = remember { MutableInteractionSource() }
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .height(48.dp)
+                .focusProperties { canFocus = false }
+                .semantics { contentDescription = "AI 助手" }
+                .clickable(
+                    interactionSource = source,
+                    indication = null,
+                    enabled = !busy,
+                    role = Role.Button,
+                    onClick = { menuOpen = true },
+                )
+                .padding(horizontal = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (busy) cs.primary.copy(alpha = 0.22f * pulse) else cs.primary.copy(alpha = 0.11f))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = cs.primary.copy(alpha = pulse),
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    if (busy) "AI…" else "AI",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.primary.copy(alpha = pulse),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            AiMenuItem(
+                icon = Icons.Outlined.AutoFixHigh,
+                title = "AI 排版",
+                subtitle = "整理结构与小标题",
+                onClick = {
+                    menuOpen = false
+                    onAi(AiAction.FORMAT)
+                },
+            )
+            AiMenuItem(
+                icon = Icons.Outlined.Spellcheck,
+                title = "润色表达",
+                subtitle = "保留原意让语句更流畅",
+                onClick = {
+                    menuOpen = false
+                    onAi(AiAction.POLISH)
+                },
+            )
+            AiMenuItem(
+                icon = Icons.Outlined.AutoAwesome,
+                title = "提炼要点",
+                subtitle = "提炼核心结论与待办清单",
+                onClick = {
+                    menuOpen = false
+                    onAi(AiAction.SUMMARIZE)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiMenuItem(
     icon: ImageVector,
-    label: String,
-    tip: String,
-    kind: AiAction,
-    busy: AiAction?,
-    size: Dp = 42.dp,
+    title: String,
+    subtitle: String,
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val running = busy == kind
-    TooltippedButton(tip, enabled = busy == null, size = size, onClick = onClick) {
-        Box(Modifier.semantics { contentDescription = label }) {
-            Icon(icon, null, tint = if (running) cs.primary else cs.onSurfaceVariant.copy(alpha = if (busy == null) 1f else 0.4f), modifier = Modifier.size(21.dp))
-        }
-    }
+    DropdownMenuItem(
+        leadingIcon = {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(cs.primary.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = cs.primary, modifier = Modifier.size(17.dp))
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(title, style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        },
+        onClick = onClick,
+    )
 }
 
 /** The outline's way in while reading: a small glass pill above the tab bar's spot. */

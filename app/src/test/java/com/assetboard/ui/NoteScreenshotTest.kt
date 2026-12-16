@@ -124,7 +124,8 @@ class NoteScreenshotTest {
     @Test fun reviewCard() {
         show(demo(review = true))
         openTab()
-        waitFor("今日回顾")
+        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("今日回顾")).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("复利的耐心")
         capture("50b-notes-review")
     }
 
@@ -232,7 +233,8 @@ class NoteScreenshotTest {
         waitFor("一起读书")
         compose.onNodeWithText("一起读书").performClick()
         waitFor("慢一点也没关系", substring = true)
-        compose.onNode(hasSetTextAction()).performClick()
+        compose.onNodeWithText("编辑").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextInputSelection(TextRange(0))
         compose.waitUntil(8_000) {
             compose.onAllNodes(hasContentDescription("待办清单")).fetchSemanticsNodes().isNotEmpty()

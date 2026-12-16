@@ -44,6 +44,31 @@ object NoteMarkdownEdit {
         return StringBuilder(text).apply { setCharAt(line.checkAt, if (checked) 'x' else ' ') }.toString()
     }
 
+    /**
+     * Inserts `#` (or `#tag `) at the selection so a writer can tag a note in one tap. Adds a
+     * leading space when the character before the insertion is not whitespace, guaranteeing that
+     * the inserted tag parses as a standalone `#tag`.
+     */
+    fun insertTag(text: String, start: Int, end: Int, tag: String? = null): Result {
+        val a = minOf(start, end).coerceIn(0, text.length)
+        val b = maxOf(start, end).coerceIn(0, text.length)
+        val prev = text.getOrNull(a - 1)
+        val prefix = if (prev != null && !prev.isWhitespace()) " " else ""
+        val clean = tag?.trim()?.trimStart('#')?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            val insert = "$prefix#"
+            val result = text.substring(0, a) + insert + text.substring(b)
+            val cursor = a + insert.length
+            return Result(result, cursor, cursor)
+        }
+        val next = text.getOrNull(b)
+        val suffix = if (next == ' ') "" else " "
+        val insert = "$prefix#$clean$suffix"
+        val result = text.substring(0, a) + insert + text.substring(b)
+        val cursor = a + prefix.length + 1 + clean.length + 1
+        return Result(result, cursor.coerceAtMost(result.length), cursor.coerceAtMost(result.length))
+    }
+
     /** A cursor inside a checklist's hidden marker belongs after it, where the words start. */
     fun snapCursor(text: String, offset: Int): Int = snapCursor(NoteMarkdown.parse(text), offset)
 

@@ -3,19 +3,25 @@ package com.assetboard.ui
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.AppContainer
 import com.assetboard.CloseTestContainers
@@ -29,15 +35,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
-import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
 
-/** The notes tab inside the real shell: a source leads to its diary day, unsaved text is never dropped silently. */
+/** The notes tab inside the real shell: topic filter rail, source navigation, and unsaved protection. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
 class NoteShellTest {
@@ -84,7 +90,7 @@ class NoteShellTest {
         show(c)
         compose.onNodeWithText("笔记").performClick()
         waitFor("还没有笔记")
-        compose.onNodeWithContentDescription("新建笔记").performClick()
+        compose.onNodeWithText("新建笔记").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("输入后自动保存").assertExists()
     }
@@ -104,7 +110,7 @@ class NoteShellTest {
         compose.onNode(hasText("日记") and isSelected()).assertExists()
     }
 
-    @Test fun theTopicPillIsAsWideAsTheNotesUnderIt() {
+    @Test fun theTopicRailStartsAlignedWithTheNoteCardsUnderIt() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         runBlocking(c.gate.bound()) {
             val topic = c.notes.createTopic("读书")
@@ -113,39 +119,38 @@ class NoteShellTest {
         show(c)
         compose.onNodeWithText("笔记").performClick()
         waitFor("一本书的摘要")
-        val pill = compose.onNode(hasText("主题") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+        val allChip = compose.onNode(hasText("全部") and hasClickAction()).fetchSemanticsNode().boundsInRoot
         val note = compose.onNode(hasText("一本书的摘要") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        assertEquals("the pill should start where the notes do", note.left, pill.left, 1f)
-        assertEquals("the pill should end where the notes do", note.right, pill.right, 1f)
+        assertEquals("the topic rail should start where the notes do", note.left, allChip.left, 1f)
+        compose.onNodeWithContentDescription("管理主题").assertExists()
     }
 
-    @Test fun theTopicDeckFiltersToThePickedTopic() {
+    @Test fun theTopicRailFiltersToThePickedTopicAndShowsCounts() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
-        val topic = runBlocking(c.gate.bound()) {
+        runBlocking(c.gate.bound()) {
             val topic = c.notes.createTopic("读书")
             c.notes.create("一本书的摘要", null, topicId = topic)
             c.notes.create("没有主题的想法", null)
-            topic
         }
         show(c)
         compose.onNodeWithText("笔记").performClick()
         waitFor("一本书的摘要")
-        // The pill counts topics, not the deck's 全部/未归类 cards.
-        val pill = compose.onNode(hasText("主题") and hasClickAction()).fetchSemanticsNode()
-        val pillText = pill.config[androidx.compose.ui.semantics.SemanticsProperties.Text].map { it.text }
-        assertTrue("the pill should say one topic: $pillText", pillText.contains("1"))
-        compose.onNodeWithText("主题").performClick()
-        waitFor("左右滑动浏览，点中间那张筛选")
-        // The deck opens on 全部; swipe to 读书, then pick it.
-        compose.onNodeWithText("所有主题与未归类的笔记").performTouchInput { swipeLeft() }
-        compose.mainClock.advanceTimeBy(900)
-        compose.onNodeWithTag("deck:$topic").performClick()
+
+        val readingChip = compose.onNode(hasText("读书") and isSelectable()).fetchSemanticsNode()
+        val readingText = readingChip.config[androidx.compose.ui.semantics.SemanticsProperties.Text].map { it.text }
+        assertTrue("the topic capsule should show count 1: $readingText", readingText.contains("1"))
+
+        compose.onNode(hasText("读书") and isSelectable()).performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("没有主题的想法")).fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("一本书的摘要").assertExists()
+        compose.onNode(hasText("读书") and isSelectable()).assertIsSelected()
+
+        compose.onNode(hasText("全部") and isSelectable()).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("没有主题的想法")).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    /** Each deck keeps its own choice of carousel or page; switching one leaves the other alone. */
-    @Test fun theTwoDecksRememberTheirModesSeparately() {
+    /** Switching the todo lists' deck mode leaves the notes tab's topic rail and management sheet untouched. */
+    @Test fun todoDeckModeAndNotesTopicManagementWorkIndependently() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         runBlocking(c.gate.bound()) {
             c.todos.createList("搬家")
@@ -154,7 +159,6 @@ class NoteShellTest {
             c.notes.create("一本书的摘要", null, topicId = topic)
         }
         show(c)
-        // The lists' deck is switched to the list of rows and closed.
         compose.onNodeWithText("待办").performClick()
         waitFor("清单")
         compose.onNodeWithText("清单").performClick()
@@ -163,13 +167,16 @@ class NoteShellTest {
         waitFor("点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序")
         compose.onNodeWithContentDescription("关闭").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序")).fetchSemanticsNodes().isEmpty() }
-        // The topics' deck knows nothing of that choice and opens on its carousel.
+
         compose.onNodeWithText("笔记").performClick()
         waitFor("一本书的摘要")
-        compose.onNodeWithText("主题").performClick()
-        waitFor("左右滑动浏览，点中间那张筛选")
-        // And the lists' deck still opens the way it was left.
-        compose.onNodeWithContentDescription("关闭").performClick()
+        compose.onNodeWithTag("topic-filter-rail").performScrollToKey("manage")
+        compose.onNodeWithContentDescription("管理主题").performClick()
+        waitFor("管理主题")
+        compose.onNodeWithContentDescription("重命名 读书").assertExists()
+        compose.onAllNodes(isRoot()).onLast().performTouchInput { click(Offset(centerX, 10f)) }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("管理主题")).fetchSemanticsNodes().isEmpty() }
+
         compose.onNodeWithText("待办").performClick()
         waitFor("清单")
         compose.onNodeWithText("清单").performClick()
@@ -183,18 +190,26 @@ class NoteShellTest {
         compose.onNodeWithText("笔记").performClick()
         waitFor("写不进去")
         compose.onNodeWithText("写不进去").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("删除这篇")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("更多操作")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("编辑").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         c.notes.failBodyWrites = true
         c.notes.failDraftWrites = true
         try {
             compose.onNode(hasSetTextAction()).performTextReplacement("写不进去，又写了一句")
             compose.waitUntil(8_000) { compose.onAllNodes(hasText("无法保存，请先复制内容")).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithContentDescription("删除这篇").assertDoesNotExist()
             compose.onNodeWithContentDescription("返回").performClick()
             waitFor("这篇笔记的内容没能保存")
             compose.onNodeWithText("取消").performClick()
             compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             waitFor("这篇笔记的内容没能保存")
+            compose.onNodeWithText("取消").performClick()
+            // Even when switching back to read view, delete is withheld while the buffer is unsaved.
+            compose.onNodeWithText("完成").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("更多操作")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("更多操作").performClick()
+            waitFor("页内查找")
+            compose.onNodeWithText("删除这篇").assertDoesNotExist()
         } finally {
             c.notes.failBodyWrites = false
             c.notes.failDraftWrites = false

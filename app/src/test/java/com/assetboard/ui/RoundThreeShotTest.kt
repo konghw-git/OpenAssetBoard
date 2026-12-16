@@ -308,6 +308,11 @@ class RoundThreeShotTest {
         }
         set(c) { NotesScreen({}, {}, {}, {}) }
         waitFor("周计划")
+        // Default sort is UPDATED; switch to custom order so drag-reordering is enabled.
+        compose.onNodeWithContentDescription("排序").performClick()
+        waitFor("自定义顺序")
+        compose.onNodeWithText("自定义顺序").performClick()
+        compose.mainClock.advanceTimeBy(400)
         hold("周计划")
         compose.onNodeWithText("旅行清单").performClick()
         compose.mainClock.advanceTimeBy(500)

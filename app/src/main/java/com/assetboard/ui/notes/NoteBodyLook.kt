@@ -13,6 +13,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.assetboard.data.NoteText
@@ -55,10 +56,24 @@ class NoteBodyLook(
             val b = end.coerceIn(a, chars.size)
             if (a < b) styles += Styled(a, b, value)
         }
-        fun para(start: Int, end: Int, lineHeight: TextUnit) {
+        fun para(start: Int, end: Int, lineHeight: TextUnit = TextUnit.Unspecified, textIndent: TextIndent? = null) {
             val a = start.coerceIn(0, chars.size)
             val b = end.coerceIn(a, chars.size)
-            if (a < b) paragraphs += Para(a, b, ParagraphStyle(lineHeight = lineHeight, lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)))
+            if (a < b) {
+                paragraphs += Para(
+                    a,
+                    b,
+                    ParagraphStyle(
+                        lineHeight = lineHeight,
+                        textIndent = textIndent,
+                        lineHeightStyle = if (lineHeight != TextUnit.Unspecified) {
+                            LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+                        } else {
+                            null
+                        },
+                    ),
+                )
+            }
         }
         fun hide(start: Int, end: Int) {
             for (i in start.coerceIn(0, chars.size) until end.coerceIn(0, chars.size)) chars[i] = ZERO
@@ -115,7 +130,12 @@ class NoteBodyLook(
                     tags(source, line, ::style)
                 }
                 Kind.QUOTE -> {
-                    if (isTitle) title(line.start, line.end, ::style, ::para) else style(line.start, line.end, body)
+                    if (isTitle) {
+                        title(line.start, line.end, ::style, { s, e, h -> para(s, e, h, QUOTE_INDENT) })
+                    } else {
+                        style(line.start, line.end, body)
+                        para(line.start, line.end, textIndent = QUOTE_INDENT)
+                    }
                     style(line.contentStart, line.end, SpanStyle(color = mutedColor, fontStyle = FontStyle.Italic))
                     if (active) {
                         style(line.markerStart, line.markerEnd, SpanStyle(color = faintColor))
@@ -140,10 +160,10 @@ class NoteBodyLook(
                     if (!active) hide(line.start, line.end)
                 }
                 Kind.CODE -> {
-                    para(line.start, line.end, 24.sp)
+                    para(line.start, line.end, 24.sp, CODE_INDENT)
                     style(
                         line.start, line.end,
-                        SpanStyle(fontFamily = FontFamily.Monospace, fontSize = bodySize * 0.88f, color = mutedColor, background = codeBackground),
+                        SpanStyle(fontFamily = FontFamily.Monospace, fontSize = bodySize * 0.88f, color = mutedColor),
                     )
                 }
                 Kind.PARAGRAPH -> {
@@ -249,5 +269,7 @@ class NoteBodyLook(
     private companion object {
         /** Zero width, no line-break opportunity: hidden syntax keeps offsets and word wrapping. */
         const val ZERO = '⁠'
+        val QUOTE_INDENT = TextIndent(firstLine = 0.sp, restLine = 14.sp)
+        val CODE_INDENT = TextIndent(firstLine = 10.sp, restLine = 10.sp)
     }
 }

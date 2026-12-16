@@ -11,6 +11,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
 import com.assetboard.domain.notes.NoteMarkdown
+import com.assetboard.domain.notes.NoteTags
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -125,7 +126,7 @@ object NoteText {
     }
 
     /** `#标签` words: a hash followed by letters, digits or underscores, not inside a word. */
-    val TAG = Regex("""(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+""")
+    val TAG: Regex get() = NoteTags.TAG
 }
 
 @Dao

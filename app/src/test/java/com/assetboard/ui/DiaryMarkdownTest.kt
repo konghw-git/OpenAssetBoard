@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
 import androidx.test.core.app.ApplicationProvider
@@ -79,13 +80,11 @@ class DiaryMarkdownTest {
     @Test fun theToolbarFormatsAndTheBackButtonStepsBack() {
         show("买牛奶")
         compose.onAllNodes(hasSetTextAction())[0].performClick()
-        waitForDescription("更多工具")
-        compose.onNodeWithContentDescription("更多工具").performClick()
         waitForDescription("一级标题")
-        compose.onNodeWithContentDescription("一级标题").performClick()
+        compose.onNodeWithContentDescription("一级标题").performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction())[0].assertTextContains("# 买牛奶")
         waitForDescription("撤销")
-        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.onNodeWithContentDescription("撤销").performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction())[0].assertTextContains("买牛奶")
     }
 

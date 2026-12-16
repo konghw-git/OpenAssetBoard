@@ -242,4 +242,122 @@ class NoteMarkdownTest {
         assertEquals(Kind.BULLET, NoteMarkdown.parse("- 一项").lines[0].kind)
         assertEquals(Kind.PARAGRAPH, NoteMarkdown.parse("--").lines[0].kind)
     }
+
+    @Test fun activeInlinesTracksEachInlineStyleUnderTheCursor() {
+        val text = "你好 **粗体** *斜体* ~~删掉~~ `code` [文档](https://example.com) 结尾"
+        val doc = NoteMarkdown.parse(text)
+        // Plain text and outside boundaries have no active inline style.
+        assertEquals(emptySet<NoteMarkdown.Inline>(), NoteMarkdown.activeInlines(doc, 0))
+        assertEquals(emptySet<NoteMarkdown.Inline>(), NoteMarkdown.activeInlines(doc, text.indexOf("**")))
+        assertEquals(emptySet<NoteMarkdown.Inline>(), NoteMarkdown.activeInlines(doc, text.indexOf(" 结尾")))
+
+        // Inside each inline span (including both edges of the content).
+        val boldStart = text.indexOf("粗体")
+        assertEquals(setOf(NoteMarkdown.Inline.BOLD), NoteMarkdown.activeInlines(doc, boldStart))
+        assertEquals(setOf(NoteMarkdown.Inline.BOLD), NoteMarkdown.activeInlines(doc, boldStart + 1))
+        assertEquals(setOf(NoteMarkdown.Inline.BOLD), NoteMarkdown.activeInlines(doc, boldStart + 2))
+
+        assertEquals(setOf(NoteMarkdown.Inline.ITALIC), NoteMarkdown.activeInlines(doc, text.indexOf("斜体") + 1))
+        assertEquals(setOf(NoteMarkdown.Inline.STRIKE), NoteMarkdown.activeInlines(doc, text.indexOf("删掉") + 1))
+        assertEquals(setOf(NoteMarkdown.Inline.CODE), NoteMarkdown.activeInlines(doc, text.indexOf("code") + 2))
+        assertEquals(setOf(NoteMarkdown.Inline.LINK), NoteMarkdown.activeInlines(doc, text.indexOf("文档") + 1))
+        assertEquals(setOf(NoteMarkdown.Inline.LINK), NoteMarkdown.activeInlines(doc, text.indexOf("example")))
+
+        // Fenced code blocks never report inline styles.
+        val codeDoc = NoteMarkdown.parse("```\n**not bold**\n```")
+        assertEquals(emptySet<NoteMarkdown.Inline>(), NoteMarkdown.activeInlines(codeDoc, codeDoc.text.indexOf("not")))
+        // Empty document is safe.
+        assertEquals(emptySet<NoteMarkdown.Inline>(), NoteMarkdown.activeInlines(NoteMarkdown.parse(""), 0))
+    }
+
+    @Test fun insertTagHandlesLeadingSpaceNamedTagsAndSelections() {
+        // Empty text or line start needs no leading space.
+        val empty = NoteMarkdownEdit.insertTag("", 0, 0)
+        assertEquals("#", empty.text)
+        assertEquals(1, empty.start)
+
+        val lineStart = NoteMarkdownEdit.insertTag("标题\n", 3, 3)
+        assertEquals("标题\n#", lineStart.text)
+        assertEquals(4, lineStart.start)
+
+        // Adjacent to text inserts a leading space; after an existing space does not double it.
+        val afterWord = NoteMarkdownEdit.insertTag("定投复盘", 4, 4)
+        assertEquals("定投复盘 #", afterWord.text)
+        assertEquals(6, afterWord.start)
+
+        val afterSpace = NoteMarkdownEdit.insertTag("定投复盘 ", 5, 5)
+        assertEquals("定投复盘 #", afterSpace.text)
+        assertEquals(6, afterSpace.start)
+
+        // Named tag adds a trailing space and strips redundant leading `#`.
+        val named = NoteMarkdownEdit.insertTag("定投复盘", 4, 4, "投资")
+        assertEquals("定投复盘 #投资 ", named.text)
+        assertEquals(named.text.length, named.start)
+
+        val dedupHash = NoteMarkdownEdit.insertTag("定投复盘 ", 5, 5, "#长期主义")
+        assertEquals("定投复盘 #长期主义 ", dedupHash.text)
+        assertEquals(dedupHash.text.length, dedupHash.start)
+
+        // Inserting before an existing space reuses that space without doubling.
+        val mid = NoteMarkdownEdit.insertTag("笔记 后面", 2, 2, "投资")
+        assertEquals("笔记 #投资 后面", mid.text)
+        assertEquals("笔记 #投资 ".length, mid.start)
+
+        // Replacing a selection works cleanly.
+        val replaced = NoteMarkdownEdit.insertTag("定投旧词完成", 2, 4, "投资")
+        assertEquals("定投 #投资 完成", replaced.text)
+        assertEquals("定投 #投资 ".length, replaced.start)
+    }
+
+    @Test fun plainTextStripsMarkdownAndKeepsReadableStructure() {
+        val md = """
+            # 周末计划
+            
+            先看 **重点** 和 [资料](https://example.com)，再用 `adb`。
+            
+            - [ ] 买牛奶
+            - [x] 跑步 *五公里*
+            - 整理桌面
+            1. 第一步
+            > 一句引用 ~~划掉~~
+            ---
+            ```kotlin
+            val a = **not_bold**
+            ```
+        """.trimIndent()
+        val expected = """
+            周末计划
+
+            先看 重点 和 资料，再用 adb。
+
+            ☐ 买牛奶
+            ☑ 跑步 五公里
+            • 整理桌面
+            1. 第一步
+            一句引用 划掉
+
+            val a = **not_bold**
+        """.trimIndent()
+        assertEquals(expected, NoteMarkdown.plainText(md))
+        assertEquals("", NoteMarkdown.plainText(""))
+        assertEquals("", NoteMarkdown.plainText("\n\n---\n\n"))
+    }
+
+    @Test fun findMatchesFindsCaseInsensitiveNonOverlappingRanges() {
+        val text = "Hello hello HELLO, 投资与投资"
+        val en = NoteMarkdown.findMatches(text, "hello")
+        assertEquals(listOf(0..4, 6..10, 12..16), en)
+        assertEquals(listOf("Hello", "hello", "HELLO"), en.map { text.substring(it) })
+
+        val zh = NoteMarkdown.findMatches(text, "投资")
+        assertEquals(2, zh.size)
+        assertEquals(listOf("投资", "投资"), zh.map { text.substring(it) })
+
+        // Non-overlapping matches.
+        assertEquals(listOf(0..1, 2..3), NoteMarkdown.findMatches("aaaaa", "aa"))
+        // Empty query or text returns empty.
+        assertTrue(NoteMarkdown.findMatches(text, "").isEmpty())
+        assertTrue(NoteMarkdown.findMatches("", "abc").isEmpty())
+        assertTrue(NoteMarkdown.findMatches("abc", "abcd").isEmpty())
+    }
 }

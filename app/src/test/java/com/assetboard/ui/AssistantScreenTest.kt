@@ -267,7 +267,10 @@ class AssistantScreenTest {
         compose.onNode(hasText("AI") and isSelectable()).performClick()
         awaitText(answer)
         compose.onNodeWithText(noteTitle).performScrollTo().performClick()
-        compose.waitUntil(8_000) { compose.onAllNodes(hasSetTextAction() and hasText(noteBody)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasText("阅读完之后写下一点感受。", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("编辑").assertExists()
         compose.onNodeWithContentDescription("返回").performClick()
         awaitText(answer)
         compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
