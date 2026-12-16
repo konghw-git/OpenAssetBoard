@@ -98,6 +98,15 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     /** Optional read-only web fetch switch for the AI Agent; off by default for privacy. */
     val assistantWebEnabled = bool(KEY_AI_WEB_ENABLED, false)
 
+    /** AI thinking/reasoning display mode ("full", "compact", "off"). Defaults to "full". */
+    private val _assistantThinkingDisplay = MutableStateFlow(prefs.getString(KEY_AI_THINKING_DISPLAY, null) ?: "full")
+    val assistantThinkingDisplay: StateFlow<String> = _assistantThinkingDisplay.asStateFlow()
+
+    fun setAssistantThinkingDisplay(mode: String) {
+        prefs.edit { putString(KEY_AI_THINKING_DISPLAY, mode) }
+        _assistantThinkingDisplay.value = mode
+    }
+
     /** The self-hosted server the account page signs in to; a fork sets its own default. */
     private val _syncServerUrl = MutableStateFlow(
         prefs.getString(KEY_SYNC_SERVER, null)?.let(::currentSyncServerUrl) ?: BuildConfig.SYNC_BASE_URL,
@@ -270,6 +279,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
             compactDiaryCard -> KEY_COMPACT_DIARY_CARD
             showAssetBreakdown -> KEY_ASSET_BREAKDOWN
             showHealthTiles -> KEY_SHOW_HEALTH_TILES
+            assistantWebEnabled -> KEY_AI_WEB_ENABLED
             else -> error("unknown setting")
         }
         prefs.edit { putBoolean(key, value) }
@@ -403,6 +413,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_AI_UPDATED_AT = "ai_updated_at"
         private const val KEY_AI_AUTONOMY = "ai_autonomy_mode"
         private const val KEY_AI_WEB_ENABLED = "ai_web_enabled"
+        private const val KEY_AI_THINKING_DISPLAY = "ai_thinking_display"
     }
 }
 

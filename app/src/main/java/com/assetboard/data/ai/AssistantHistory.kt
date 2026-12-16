@@ -38,6 +38,7 @@ data class AssistantMessage(
     val cards: List<AssistantGenerativeCard> = emptyList(),
     val turnId: String? = null,
     val attachmentLabels: List<String> = emptyList(),
+    val createdAt: Long = 0L,
 )
 
 @Serializable

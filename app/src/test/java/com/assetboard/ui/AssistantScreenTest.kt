@@ -595,6 +595,182 @@ class AssistantScreenTest {
         assertTrue(runBlocking { c.assistantHistory.load().any { it.id == "c2" && it.title.contains("已确认") } })
     }
 
+    @Test fun thinkingDisplayModeSupportsCompactAndOffAndPersistsViaQuickPill() {
+        val c = container(ScriptedGateway(emptyList()))
+        runBlocking {
+            c.assistantHistory.save(listOf(AssistantConversation(
+                "think-chat", "思考测试",
+                listOf(
+                    AssistantMessage(
+                        "m1",
+                        "assistant",
+                        "最终回答内容。",
+                        reasoning = "第一行思考\n第二行详细推理内容",
+                        status = "complete",
+                    ),
+                ),
+                scopes = setOf("notes"),
+                createdAt = 1,
+                updatedAt = 2,
+            )))
+        }
+        show(c)
+        awaitText("最终回答内容。")
+        compose.onNodeWithTag("assistant-thinking-card").assertExists()
+        compose.onNodeWithText("思考·完整").performClick()
+        awaitText("思考·精简")
+        assertEquals("compact", c.settings.assistantThinkingDisplay.value)
+        compose.onNodeWithTag("assistant-thinking-card").assertExists()
+        compose.onNodeWithText("思考·精简").performClick()
+        awaitText("思考·关闭")
+        assertEquals("off", c.settings.assistantThinkingDisplay.value)
+        compose.onNodeWithTag("assistant-thinking-card").assertDoesNotExist()
+        compose.onNodeWithText("思考·关闭").performClick()
+        awaitText("思考·完整")
+        compose.onNodeWithTag("assistant-thinking-card").assertExists()
+    }
+
+    @Test fun compactThinkingModeStaysCollapsedWhileStreamingUntilTapped() {
+        val state = AssistantState(
+            loaded = true,
+            currentId = "chat",
+            busy = true,
+            progress = "深度思考中…",
+            thinkingDisplayMode = com.assetboard.domain.ThinkingDisplayMode.COMPACT,
+            conversations = listOf(
+                AssistantConversation(
+                    "chat",
+                    "思考中",
+                    listOf(
+                        AssistantMessage(
+                            "m1",
+                            "assistant",
+                            "",
+                            reasoning = "第一行详细推理\n第二行详细推理",
+                            status = "streaming",
+                        ),
+                    ),
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+            ),
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(state, "deepseek-reasoner", "api.deepseek.com", configured = true, network = true)
+            }
+        }
+        // Compact mode starts collapsed (full multi-line body not expanded yet)
+        compose.onNodeWithText("第一行详细推理\n第二行详细推理").assertDoesNotExist()
+        // Tapping the thinking bar expands it on demand
+        compose.onNodeWithText("正在深度思考", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("第一行详细推理\n第二行详细推理").assertExists()
+    }
+
+    @Test fun exportHtmlButtonInvokesCallbackAndRespectsHiddenAmounts() {
+        var exportedId: String? = null
+        val conv = AssistantConversation(
+            "exp-1",
+            "资产复盘",
+            listOf(AssistantMessage("a1", "assistant", "净资产摘要")),
+            scopes = setOf("assets"),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        val hiddenState = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    state = AssistantState(loaded = true, conversations = listOf(conv), currentId = conv.id),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                    hidden = hiddenState.value,
+                    onExportConversation = { exportedId = it.id },
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("导出 HTML").assertIsEnabled().performClick()
+        assertEquals("exp-1", exportedId)
+
+        hiddenState.value = true
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("导出 HTML").assertIsNotEnabled()
+    }
+
+    @Test fun streamingTokensRenderThroughIsolatedFlowWithoutMutatingConversationState() {
+        val conv = AssistantConversation(
+            "stream-1",
+            "流式对话",
+            listOf(
+                AssistantMessage("u1", "user", "讲个故事"),
+                AssistantMessage("a1", "assistant", "", status = "streaming"),
+            ),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        val overlayFlow = kotlinx.coroutines.flow.MutableStateFlow<com.assetboard.ui.assistant.StreamingOverlay?>(
+            com.assetboard.ui.assistant.StreamingOverlay(conv.id, "a1", text = "从前有座山", progress = "正在思考…"),
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    state = AssistantState(loaded = true, conversations = listOf(conv), currentId = conv.id, busy = true),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                    streamingFlow = overlayFlow,
+                )
+            }
+        }
+        awaitText("从前有座山")
+        overlayFlow.value = overlayFlow.value!!.copy(text = "从前有座山，山里有座庙。")
+        awaitText("从前有座山，山里有座庙。")
+    }
+
+    @Test fun thinkingOffStillSurfacesFailedToolStepWarningAndUserBubbleExposesCopy() {
+        val conv = AssistantConversation(
+            "err-step",
+            "失败步骤提示",
+            listOf(
+                AssistantMessage("u1", "user", "帮我查一下日记"),
+                AssistantMessage(
+                    id = "a1",
+                    role = "assistant",
+                    text = "部分操作未能完成。",
+                    reasoning = "这里是不应显示的推理内容",
+                    steps = listOf(com.assetboard.domain.AssistantToolStep("s1", "read_diary", "读取日记原文", status = "error")),
+                    status = "complete",
+                ),
+            ),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    state = AssistantState(
+                        loaded = true,
+                        conversations = listOf(conv),
+                        currentId = conv.id,
+                        thinkingDisplayMode = com.assetboard.domain.ThinkingDisplayMode.OFF,
+                    ),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                )
+            }
+        }
+        compose.onNodeWithTag("assistant-thinking-card").assertDoesNotExist()
+        compose.onNodeWithText("这里是不应显示的推理内容").assertDoesNotExist()
+        compose.onNodeWithText("部分本地操作未成功：读取日记原文").assertExists()
+        compose.onNodeWithContentDescription("复制提问").assertExists()
+    }
+
     private fun openDiarySource(c: AppContainer, date: java.time.LocalDate) {
         c.settings.setBool(c.settings.networkEnabled, false)
         runBlocking {
