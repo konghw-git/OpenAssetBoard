@@ -144,7 +144,7 @@ class NoteShellTest {
         compose.onNodeWithText("一本书的摘要").assertExists()
     }
 
-    /** Each deck keeps its own choice of carousel or page; switching one leaves the other alone. */
+    /** Todo lists always open directly as a list without a mode toggle; note topics keep their own switchable mode. */
     @Test fun theTwoDecksRememberTheirModesSeparately() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         runBlocking(c.gate.bound()) {
@@ -154,26 +154,36 @@ class NoteShellTest {
             c.notes.create("一本书的摘要", null, topicId = topic)
         }
         show(c)
-        // The lists' deck is switched to the list of rows and closed.
+        // Todo lists always open directly in list mode with no carousel toggle.
         compose.onNodeWithText("待办").performClick()
         waitFor("清单")
         compose.onNodeWithText("清单").performClick()
-        waitFor("左右滑动浏览，点中间那张打开")
-        compose.onNodeWithContentDescription("列表展示").performClick()
         waitFor("点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序")
+        compose.onNodeWithText("左右滑动浏览，点中间那张打开").assertDoesNotExist()
+        compose.onNodeWithContentDescription("列表展示").assertDoesNotExist()
+        compose.onNodeWithContentDescription("环绕展示").assertDoesNotExist()
         compose.onNodeWithContentDescription("关闭").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序")).fetchSemanticsNodes().isEmpty() }
-        // The topics' deck knows nothing of that choice and opens on its carousel.
+        // Note topics still open independently in carousel mode and remember their own toggle.
         compose.onNodeWithText("笔记").performClick()
         waitFor("一本书的摘要")
         compose.onNodeWithText("主题").performClick()
         waitFor("左右滑动浏览，点中间那张筛选")
-        // And the lists' deck still opens the way it was left.
+        compose.onNodeWithContentDescription("列表展示").performClick()
+        waitFor("点一行筛选 · 右滑重命名 · 左滑删除 · 长按拖动排序")
         compose.onNodeWithContentDescription("关闭").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("点一行筛选 · 右滑重命名 · 左滑删除 · 长按拖动排序")).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("主题").performClick()
+        waitFor("点一行筛选 · 右滑重命名 · 左滑删除 · 长按拖动排序")
+        compose.onNodeWithContentDescription("环绕展示").performClick()
+        waitFor("左右滑动浏览，点中间那张筛选")
+        compose.onNodeWithContentDescription("关闭").performClick()
+        // Todo lists stay in list mode regardless of topic mode switches.
         compose.onNodeWithText("待办").performClick()
         waitFor("清单")
         compose.onNodeWithText("清单").performClick()
         waitFor("点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序")
+        compose.onNodeWithContentDescription("环绕展示").assertDoesNotExist()
     }
 
     @Test fun unsavedNoteAsksBeforeGoingBack() {

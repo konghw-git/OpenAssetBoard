@@ -95,9 +95,7 @@ import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsOff
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.DonutLarge
+import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.WbSunny
@@ -149,6 +147,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -159,7 +158,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.data.CalendarChoice
 import com.assetboard.data.CalendarEvent
 import com.assetboard.data.CalendarExporter
-import com.assetboard.data.SettingsStore
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoData
 import com.assetboard.data.TodoKind
@@ -188,18 +186,15 @@ import com.assetboard.ui.components.backdropSource
 import com.assetboard.ui.components.rememberAmbient
 import com.assetboard.ui.components.rememberBackdrop
 import com.assetboard.ui.components.rememberSwipeGroup
-import com.assetboard.ui.components.TabHeader
-import com.assetboard.ui.components.HeaderAction
-import com.assetboard.ui.components.SettingsAction
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.pressScale
-import com.assetboard.ui.components.DeckButton
 import com.assetboard.ui.components.DeckCard
 import com.assetboard.ui.components.CardDeckDialog
 import com.assetboard.ui.components.CalendarPickerDialog
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -496,23 +491,38 @@ fun TodoHomeScreen(
         HabitCheckInSheet(today, day, onToggle = { vm.toggleHabit(it, today) }, onDismiss = { checking = false })
     }
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
-    val dial: @Composable (Modifier) -> Unit = { m ->
+    val dial: @Composable (Modifier, Boolean) -> Unit = { m, stacked ->
         if (compact) {
-            LazyRow(m.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(viewOrder) { destination ->
-                    val key = ViewKey.of(destination)
-                    FilterChip(selected = selected == key, onClick = { selected = key }, label = { Text(destination.label) })
+            Row(m.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(
+                    Modifier.weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(viewOrder) { destination ->
+                        val key = ViewKey.of(destination)
+                        FilterChip(selected = selected == key, onClick = { selected = key }, label = { Text(destination.label) })
+                    }
                 }
+                TextButton(onClick = { listsOpen = true }) { Text("清单") }
             }
-        } else ViewsAndHabits(
-            d, today, selected, doneToday, todayRows.size, composer, habits, habitDay?.checked.orEmpty(),
-            onSelect = { selected = it },
-            onHub = { if (composer) closeComposer() else openComposer() },
-            onHabit = { vm.toggleHabit(it, today) },
-            onCustomize = { customizing = true },
-            modifier = m,
-            skipped = habitDay?.skipped.orEmpty(),
-        )
+        } else {
+            val primary = MaterialTheme.colorScheme.primary
+            ViewsAndHabits(
+                d, today, selected, doneToday, todayRows.size, composer, habits, habitDay?.checked.orEmpty(),
+                onSelect = { selected = it },
+                onHub = { if (composer) closeComposer() else openComposer() },
+                onHabit = { vm.toggleHabit(it, today) },
+                onCustomize = { customizing = true },
+                modifier = m,
+                skipped = habitDay?.skipped.orEmpty(),
+                listsCount = listOrder.size,
+                listAccents = listOrder.take(3).map { listColor(d, it.id) ?: primary },
+                activeListAccent = list?.let { listColor(d, it.id) ?: primary },
+                onOpenLists = { listsOpen = true },
+                stacked = stacked,
+            )
+        }
     }
     val composerField: @Composable () -> Unit = {
         InlineComposer(
@@ -584,7 +594,7 @@ fun TodoHomeScreen(
     val cs = MaterialTheme.colorScheme
 
     val title: @Composable () -> Unit = {
-        HomeTitle(today, doneToday, todayRows.size, onSettings, onSearch, compact, onCheckIn = { checking = true }) {
+        HomeTitle(doneToday, todayRows.size, onSettings, onSearch, compact, onCheckIn = { checking = true }) {
             displaySettings.setBool(displaySettings.compactTodos, !compact)
         }
     }
@@ -594,11 +604,6 @@ fun TodoHomeScreen(
         BoxWithConstraints(Modifier.fillMaxSize().checklistDragHost(checklistDrag)) {
             val wide = maxWidth >= 600.dp
             SideEffect { sideColumn.value = wide }
-            val lists = ListsContext(
-                d, listOrder, today, selected,
-                onSelect = { selected = it },
-                onOpenDeck = { listsOpen = true },
-            )
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
                     LazyColumn(
@@ -606,12 +611,10 @@ fun TodoHomeScreen(
                         state = sideState,
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
-                        // The gaps of the column it replaced, which spaced everything by 14dp.
-                        item("title") { Box(Modifier.padding(bottom = 14.dp)) { title() } }
-                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) { ReminderBanners(vm, onGuide) } }
-                        item("views") { Box(Modifier.padding(bottom = 14.dp)) { dial(Modifier) } }
-                        item("composer") { Box(Modifier.padding(bottom = 8.dp)) { composerField() } }
-                        listDeckButton(lists)
+                        item("title") { Box(Modifier.padding(bottom = 6.dp)) { title() } }
+                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) { ReminderBanners(vm, onGuide) } }
+                        item("views") { Box(Modifier.padding(bottom = 12.dp)) { dial(Modifier, true) } }
+                        item("composer") { Box(Modifier.padding(bottom = 4.dp)) { composerField() } }
                     }
                     VerticalDivider(color = cs.outlineVariant)
                     Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -632,17 +635,11 @@ fun TodoHomeScreen(
                     // Keep DIAL_ITEM in step with the item order here.
                     LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
                         item("title") { title() }
-                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { ReminderBanners(vm, onGuide, showGuideHint = !compactToday) } }
+                        item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)) { ReminderBanners(vm, onGuide, showGuideHint = !compactToday) } }
                         item("views") {
-                            if (compactToday) {
-                                Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    dial(Modifier.weight(1f))
-                                    TextButton(onClick = lists.onOpenDeck) { Text("清单") }
-                                }
-                            } else dial(Modifier.padding(top = 2.dp, bottom = 6.dp))
+                            dial(if (compact) Modifier else Modifier.padding(top = 2.dp, bottom = 4.dp), false)
                         }
                         item("composer") { composerField() }
-                        if (!compactToday) listDeckButton(lists)
                         viewContent(ctx)
                     }
                     }
@@ -740,7 +737,6 @@ fun TodoHomeScreen(
     }
     if (listsOpen) {
         val cs = MaterialTheme.colorScheme
-        val settings = LocalContainer.current.settings
         // Precomputed once per data change: rebuilding the rows here on every recomposition is
         // what made the deck slow to open.
         val now = rememberDeadlineNow()
@@ -780,8 +776,7 @@ fun TodoHomeScreen(
                 vm.createList(name) { selected = ViewKey.list(it) }
             },
             emptyText = "还没有清单",
-            rememberedMode = settings.deckMode(SettingsStore.DECK_LISTS),
-            onModeChange = { settings.setDeckMode(SettingsStore.DECK_LISTS, it) },
+            listOnly = true,
         )
         deckEditId?.let { id ->
             val edit = d?.listById?.get(id)
@@ -808,20 +803,20 @@ fun TodoHomeScreen(
 }
 
 @Composable
-private fun HomeTitle(today: LocalDate, done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, onCheckIn: () -> Unit, toggleLayout: () -> Unit) {
-    val progress = when {
-        total == 0 -> "今天没有安排"
-        done == total -> "今天的事都做完了"
-        else -> "今天完成 $done/$total"
-    }
-    TabHeader("待办", dayTitle(today, today).removePrefix("今天 · ") + " · " + progress, statusBar = false) {
-        if (compact) TextButton(onClick = onCheckIn) { Text("打卡") }
-        HeaderAction(
-            if (compact) Icons.Outlined.DonutLarge else Icons.Outlined.FormatListBulleted,
-            if (compact) "显示转盘和习惯" else "切换为紧凑列表", toggleLayout,
+private fun HomeTitle(done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, onCheckIn: () -> Unit, toggleLayout: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        TodoArtHeader(
+            compact = compact,
+            onCheckIn = onCheckIn,
+            onToggleLayout = toggleLayout,
+            onSearch = onSearch,
+            onSettings = onSettings,
         )
-        HeaderAction(Icons.Outlined.Search, "搜索待办", onSearch)
-        SettingsAction(onSettings)
+        TodayProgressBar(
+            done = done,
+            total = total,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+        )
     }
 }
 
@@ -835,46 +830,6 @@ private const val VIEW_HEADER = "view-header"
 private const val LIST_BAND = "list"
 private const val PULL_HINT = "下拉新建待办"
 private const val PULL_ARMED = "松手新建待办"
-
-// ---------------------------------------------------------------- lists
-
-/** What the lists' button needs from the page. */
-private class ListsContext(
-    val data: TodoData?,
-    /** The lists not archived, in their order. */
-    val lists: List<TodoList>,
-    val today: LocalDate,
-    val selected: String,
-    val onSelect: (String) -> Unit,
-    /** Opens the deck of list cards. */
-    val onOpenDeck: () -> Unit,
-)
-
-/**
- * 清单 as one compact pill: however many lists there are, they take a single row, and the deck
- * behind it holds their cards. Tapping the pill opens the deck; a card picked there opens the list.
- */
-private fun LazyListScope.listDeckButton(c: ListsContext) {
-    item("lists-deck") {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            val current = c.lists.firstOrNull { ViewKey.list(it.id) == c.selected }?.name
-            DeckButton(
-                label = "清单",
-                current = current,
-                count = c.lists.size,
-                accents = c.lists.take(3).map { listColor(c.data, it.id) ?: MaterialTheme.colorScheme.primary },
-                onClick = c.onOpenDeck,
-            )
-            if (c.lists.isEmpty()) {
-                Text(
-                    "把一个项目拆成清单，再用分区分阶段",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
-                )
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------- the new-todo field
 
@@ -976,7 +931,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
     if (c.view == TodoView.LOGBOOK) archivedLists(d, c.vm)
     val empty = c.lines.none { it is Line.Item } && !(c.view == TodoView.LOGBOOK && d.lists.any { it.archivedAt != null })
     if (empty) item("empty-${c.view}-$listId") { EmptyView(c.view, Modifier.animateItem()) }
-    items(c.lines, key = { it.key }) { line ->
+    itemsIndexed(c.lines, key = { _, it -> it.key }) { index, line ->
         when (line) {
             is Line.Header -> {
                 // A section deleted goes in dust like a row; its todos stay, loose.
@@ -1003,6 +958,11 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                 val nestScale by animateFloatAsState(if (nesting) 0.94f else 1f, spring(dampingRatio = 0.6f, stiffness = 600f), label = "nest")
                 val stack = if (dragged) c.carried.size else 0
                 val stackColor = MaterialTheme.colorScheme.primary
+                val prev = c.lines.getOrNull(index - 1) as? Line.Item
+                val next = c.lines.getOrNull(index + 1) as? Line.Item
+                val isFirst = prev == null || prev.row.done != line.row.done || prev.sectionId != line.sectionId
+                val isLast = next == null || next.row.done != line.row.done || next.sectionId != line.sectionId
+                val itemShape = if (dragged) TodoCardShape else segmentedTodoShape(isFirst, isLast)
                 Box(
                     Modifier
                         .then(if (t.id in c.carried) Modifier.foldedAway() else Modifier)
@@ -1016,12 +976,17 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                         .then(if (dragged) Modifier else Modifier.animateItem())
                         // The rows carried along peek out under the one held, as a little stack.
                         .then(if (stack > 0) Modifier.drawBehind { stackUnder(stack, stackColor, side = 16.dp.toPx(), top = 3.dp.toPx(), corner = 18.dp.toPx()) } else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 3.dp),
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (isFirst) 4.dp else 1.5.dp,
+                            bottom = if (isLast) 4.dp else 1.5.dp,
+                        ),
                 ) {
                     SwipeActionsBox(
                         key = todoKey(t.id),
                         group = c.swipe,
-                        shape = TodoCardShape,
+                        shape = itemShape,
                         enabled = !selecting && !logbook && !editing && c.reorder.dragging == null && !checklistMoving,
                         actions = todoActions(t, line.row.done, c),
                         full = todoFullSwipe(t, line.row.done, c),
@@ -1083,6 +1048,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                             onEditItem = if (selecting || logbook || line.row.done || t.kind == TodoKind.COMPLETION) null
                                 else ({ id -> if (!c.reorder.ownsClick(t.id) && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
                             swipe = c.swipe,
+                            shape = itemShape,
                         )
                     }
                     val sliding = dragged && with(LocalDensity.current) { c.reorder.nestOffset > 12.dp.toPx() }
@@ -1131,7 +1097,7 @@ private fun ViewHeader(c: ViewContext) {
     val cs = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     val accent = c.view?.let { viewStyles.getValue(it).start } ?: listColor(c.data, c.list?.id) ?: cs.primary
-    Box(Modifier.fillMaxWidth().ambientSlice(c.ambient).padding(horizontal = 16.dp).padding(top = 18.dp, bottom = 8.dp)) {
+    Box(Modifier.fillMaxWidth().ambientSlice(c.ambient).padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp)) {
         AnimatedContent(c.selection.isNotEmpty(), transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "header") { selecting ->
             if (selecting) {
                 Row(
@@ -1171,21 +1137,45 @@ private fun ViewHeader(c: ViewContext) {
                     }
                 }
             } else {
-                Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(4.dp).height(16.dp).clip(RoundedCornerShape(50)).background(accent))
                     Spacer(Modifier.width(9.dp))
                     AnimatedContent(c.title, transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() }, label = "title", modifier = Modifier.weight(1f)) { title ->
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             val n = c.lines.count { it is Line.Item && !it.row.done }
                             if (n > 0 && c.view != TodoView.LOGBOOK) {
-                                Text("  $n 项", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 2.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    Modifier
+                                        .padding(bottom = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(cs.onSurface.copy(alpha = 0.06f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "$n 项",
+                                        style = NumberStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
                     if (c.onExportToday != null) {
                         IconButton(onClick = { c.onExportToday.invoke() }) {
-                            Icon(Icons.Outlined.EventAvailable, "把今天的日程写入日历", tint = cs.onSurfaceVariant)
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(cs.onSurface.copy(alpha = 0.055f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.EventAvailable, "把今天的日程写入日历", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                     AnimatedVisibility(c.onAdd != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
@@ -1199,7 +1189,17 @@ private fun ViewHeader(c: ViewContext) {
                     }
                     if (c.list != null) {
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreHoriz, "清单菜单", tint = cs.onSurfaceVariant) }
+                            IconButton(onClick = { menu = true }) {
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(cs.onSurface.copy(alpha = 0.055f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.MoreHoriz, "清单菜单", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                                }
+                            }
                             DropdownMenu(menu, { menu = false }) {
                                 DropdownMenuItem(text = { Text("新建分区") }, onClick = { menu = false; c.onSection("" to "") })
                                 DropdownMenuItem(text = { Text("编辑清单") }, onClick = { menu = false; c.onListMenu("rename") })
@@ -1354,10 +1354,15 @@ private fun buildLines(d: TodoData, view: TodoView?, listId: String?, today: Loc
 private fun HeaderLine(line: Line.Header, modifier: Modifier, onRename: (String, String) -> Unit, onDelete: (String) -> Unit, onMove: (String, Int) -> Unit) {
     val cs = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth().padding(start = 22.dp, end = 8.dp, top = 18.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(start = 22.dp, end = 8.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(line.title, style = MaterialTheme.typography.titleSmall, color = if (line.sectionId != null) cs.primary else cs.onSurfaceVariant)
         Spacer(Modifier.width(10.dp))
-        Box(Modifier.weight(1f).height(1.dp).background(cs.outlineVariant))
+        Box(
+            Modifier
+                .weight(1f)
+                .height(0.75.dp)
+                .background(Brush.horizontalGradient(listOf(cs.outlineVariant.copy(alpha = 0.72f), Color.Transparent))),
+        )
         if (line.sectionId != null) {
             Box {
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "分区菜单", Modifier.size(18.dp)) }
@@ -1375,9 +1380,29 @@ private fun HeaderLine(line: Line.Header, modifier: Modifier, onRename: (String,
 @Composable
 private fun ListNotes(list: TodoList, today: LocalDate) {
     val cs = MaterialTheme.colorScheme
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(cs.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-        list.deadline?.let { Text(Deadline.label(LocalDate.parse(it), rememberDeadlineNow()), style = MaterialTheme.typography.labelLarge, color = cs.error) }
-        if (list.notes.isNotBlank()) Text(list.notes, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+    val shape = RoundedCornerShape(15.dp)
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp, vertical = 3.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cs.surfaceContainerLow)
+            .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f), shape)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        list.deadline?.let {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Event, null, tint = cs.error, modifier = Modifier.size(14.dp))
+                Text(Deadline.label(LocalDate.parse(it), rememberDeadlineNow()), style = MaterialTheme.typography.labelLarge, color = cs.error)
+            }
+        }
+        if (list.notes.isNotBlank()) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.StickyNote2, null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+                Text(list.notes, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
     }
 }
 

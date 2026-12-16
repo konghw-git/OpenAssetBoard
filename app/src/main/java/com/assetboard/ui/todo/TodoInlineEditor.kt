@@ -17,11 +17,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -85,6 +84,7 @@ fun TodoInlineEditor(
     onUndo: (() -> Unit)? = null,
     /** The checklist item to start in, when the edit began with a tap on one; the title otherwise. */
     focusItem: String? = null,
+    shape: Shape = TodoCardShape,
 ) {
     val cs = MaterialTheme.colorScheme
     var title by remember(todo.id) { mutableStateOf(if (blankTitle) TextFieldValue("") else TextFieldValue(todo.title, TextRange(todo.title.length))) }
@@ -145,7 +145,6 @@ fun TodoInlineEditor(
         pending = made.last().key
     }
 
-    val shape = TodoCardShape
     Column(
         modifier
             .fillMaxWidth()
@@ -153,15 +152,21 @@ fun TodoInlineEditor(
             .clip(shape)
             .border(1.5.dp, cs.primary.copy(alpha = 0.45f), shape)
             .animateContentSize()
-            .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
             // The box as it stands; ticking it waits until the edit is over.
             Box(Modifier.size(TodoCheckWidth), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(22.dp).clip(CircleShape).border(1.8.dp, if (todo.important) cs.error else cs.outline, CircleShape))
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CheckSquircleShape)
+                        .background(if (todo.important) cs.error.copy(alpha = 0.10f) else cs.surfaceContainerHighest.copy(alpha = 0.35f))
+                        .border(1.8.dp, if (todo.important) cs.error else cs.outline, CheckSquircleShape),
+                )
             }
             val titleStyle = todoTitleStyle.copy(color = cs.onSurface)
-            Box(Modifier.weight(1f).padding(start = 2.dp, top = 6.dp, bottom = 6.dp)) {
+            Box(Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp)) {
                 if (blankTitle && title.text.isEmpty()) Text("给新待办起个标题", style = titleStyle, color = cs.outline)
                 BasicTextField(
                     value = title,
@@ -185,12 +190,14 @@ fun TodoInlineEditor(
             key(line.key) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = (TodoCheckWidth - 14.dp) / 2), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(14.dp).clip(CircleShape)
-                            .background(if (line.done) cs.primary else cs.surface.copy(alpha = 0f))
-                            .border(if (line.done) 0.dp else 1.4.dp, cs.outline, CircleShape),
+                        Modifier
+                            .size(14.dp)
+                            .clip(CheckNodeShape)
+                            .background(if (line.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f))
+                            .border(if (line.done) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (line.done) Icon(Icons.Default.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+                        if (line.done) Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
                     }
                     Spacer(Modifier.width((TodoCheckWidth - 14.dp) / 2))
                     // Straight on the card, as the items read when not being edited; a hairline under the text marks the field.

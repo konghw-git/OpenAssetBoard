@@ -66,9 +66,10 @@ class DeckShotTest {
                 selected = "b",
                 onPick = {},
                 onDismiss = {},
-                hint = "左右滑动浏览，点中间那张打开",
+                listHint = "点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序",
                 createLabel = "新建清单",
                 onCreate = {},
+                listOnly = true,
             )
         }
     }
@@ -162,9 +163,10 @@ class DeckShotTest {
                 selected = "b",
                 onPick = {},
                 onDismiss = {},
+                listHint = "点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序",
                 createLabel = "新建清单",
                 onCreate = {},
-                rememberedMode = com.assetboard.data.DeckMode.LIST,
+                listOnly = true,
             )
         }
     }
