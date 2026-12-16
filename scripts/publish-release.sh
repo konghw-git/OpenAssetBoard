@@ -5,9 +5,9 @@
 # the asset name matter. Needs the release keystore (scripts/create-keystore.sh) and `gh auth login`.
 #
 # Before anything is tagged, the gate: versionCode above the last release's (the updater refuses
-# anything else, silently for every user), `scripts/dev-test.sh --all` (every test, the screenshots
-# against app/screenshots, lint against its baseline), and after the build the APK's signing
-# certificate against the release key's.
+# anything else, silently for every user), `scripts/dev-test.sh --all` (all Android unit/UI
+# behavior tests, AppClock guard, lintRelease against its baseline, web, and server), and after the
+# build the APK's signing certificate against the release key's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091

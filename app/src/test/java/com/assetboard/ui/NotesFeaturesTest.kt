@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.AppContainer
@@ -307,5 +309,134 @@ class NotesFeaturesTest {
         val searchBounds = compose.onNodeWithContentDescription("搜索笔记").fetchSemanticsNode().boundsInRoot
         assertTrue("Notes art header should stay left of the first action chip", titleBounds.right <= searchBounds.left)
         assertTrue("Notes art header and actions should share the top row", searchBounds.top < titleBounds.bottom)
+    }
+
+    @Test fun reviewCardSurfacesSixWeekOldNote() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            val read = c.notes.createTopic("读书")
+            c.notes.create("近期笔记\n今天写下的想法", null)
+            // Written six weeks ago and not touched since: today's review.
+            val longAgo = AppClock.millis() - 42L * 24 * 60 * 60 * 1000
+            c.db.noteDao().insert(
+                Note(
+                    "old",
+                    read,
+                    "复利的耐心\n真正难的不是算清楚，而是在什么都没发生的那些年里不下车。#长期主义",
+                    bodyRev = 1,
+                    position = 99,
+                    createdAt = longAgo,
+                    updatedAt = longAgo,
+                ),
+            )
+        }
+        openShell(c)
+        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("今日回顾")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("今日回顾") and hasText("复利的耐心")).assertIsDisplayed()
+    }
+
+    @Test fun outlineShowsHeadingsInReadingMode() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            c.notes.create(
+                "# 年度复盘\n## 做成了\n- [x] 存下三个月开销\n## 没做成\n- [ ] 跑完半马",
+                null,
+            )
+        }
+        openShell(c)
+        waitFor("年度复盘")
+        compose.onNodeWithText("年度复盘").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodes(hasContentDescription("大纲")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("大纲").performClick()
+        waitFor("3 个小标题", substring = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("3 个小标题", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun pullDownOpensNewNoteEditor() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            c.notes.create("火锅局的启发\n换工作之前，先想清楚自己要的是什么。", null)
+        }
+        openShell(c)
+        waitFor("火锅局的启发")
+        // Halfway down: the hint shows; past the threshold it changes, and letting go opens a new note.
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("全部").performTouchInput { down(center); moveBy(Offset(0f, 40f)); moveBy(Offset(0f, 120f)) }
+        repeat(10) { compose.mainClock.advanceTimeByFrame() }
+        compose.onNodeWithText("全部").performTouchInput { moveBy(Offset(0f, 200f)); moveBy(Offset(0f, 200f)) }
+        repeat(20) { compose.mainClock.advanceTimeByFrame() }
+        compose.onNodeWithText("松手新建笔记", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("全部").performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        waitFor("标题")
+        compose.onNodeWithText("标题").assertExists()
+    }
+
+    @Test fun draftsBannerOpensUnhandledDraftsSheet() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            c.notes.create("普通笔记\n保持记录", null)
+            c.notes.saveDraft(null, "一段没能存进正文的文字", "保存失败：磁盘已满")
+        }
+        openShell(c)
+        waitFor("有 1 份草稿未处理")
+        compose.onNodeWithText("有 1 份草稿未处理").performClick()
+        waitFor("未处理的草稿")
+        compose.waitForIdle()
+        compose.onNodeWithText("未处理的草稿").assertIsDisplayed()
+        compose.onNodeWithText("一段没能存进正文的文字").assertExists()
+    }
+
+    @Test fun notesAreSelectedDraggedAndDeletedTogether() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            // Fixed recent times so none surfaces as 今日回顾.
+            val at = AppClock.today().minusDays(1).atTime(12, 0).atZone(AppClock.clock.zone).toInstant().toEpochMilli()
+            listOf("周计划", "读书摘录", "旅行清单", "灵感").forEachIndexed { i, t ->
+                c.db.noteDao().insert(Note("n$i", null, "$t\n正文", bodyRev = 1, position = i.toLong(), createdAt = at, updatedAt = at))
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { NotesScreen({}, {}, {}, {}) }
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        waitFor("周计划")
+        // Default sort is UPDATED; switch to custom order so drag-reordering is enabled.
+        compose.onNodeWithContentDescription("排序").performClick()
+        waitFor("自定义顺序")
+        compose.onNodeWithText("自定义顺序").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        // A long press held still on a row selects it.
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("周计划", useUnmergedTree = true).performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText("周计划", useUnmergedTree = true).performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("旅行清单").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        waitFor("已选 2 篇")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("周计划").performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        repeat(16) {
+            compose.onNodeWithText("周计划").performTouchInput { moveBy(Offset(0f, 30f)) }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("2 篇").assertExists()
+        compose.onNodeWithText("周计划").performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) {
+            runBlocking { c.db.noteDao().all().filter { it.deletedAt == null }.sortedBy { it.position }.map { it.title } }
+                .let { it.indexOf("旅行清单") == it.indexOf("周计划") + 1 }
+        }
+        compose.onNodeWithContentDescription("删除选中的笔记").performClick()
+        compose.waitUntil(5_000) { runBlocking { c.db.noteDao().all().count { it.deletedAt != null } } == 2 }
     }
 }

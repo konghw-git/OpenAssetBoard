@@ -1,5 +1,7 @@
 package com.assetboard.ui.health
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.assetboard.data.BodyMeasurement
 import com.assetboard.data.HealthProfile
@@ -46,6 +48,28 @@ enum class HealthMetric(val label: String, val unit: String) {
         FAT -> "$text%"
         BMI -> text
     }
+
+    /** Editorial accent per metric: calm ocean blue for weight, warm amber for body fat, emerald for BMI. */
+    @Composable
+    fun accentColor(): Color {
+        val cs = MaterialTheme.colorScheme
+        return when (this) {
+            WEIGHT -> cs.tertiary
+            FAT -> cs.secondary
+            BMI -> cs.primary
+        }
+    }
+
+    /** Subtle complementary tone for the 7-day moving average dashed curve. */
+    @Composable
+    fun averageColor(): Color {
+        val cs = MaterialTheme.colorScheme
+        return when (this) {
+            WEIGHT -> cs.primary
+            FAT -> cs.tertiary
+            BMI -> cs.secondary
+        }
+    }
 }
 
 enum class HealthRange(val label: String, val days: Long?) {
@@ -84,7 +108,7 @@ fun healthChart(
     val main = ChartSeries(records.map { ChartPoint(dateX(it.date), metric.value(it, height)!!) }, line, fill = true)
     val runs = HealthTrend.movingAverage(points, history) { metric.value(it, height) }
         .takeIf { it.isNotEmpty() }
-        ?.let { avg -> listOf(ChartSeries(avg.map { (d, v) -> ChartPoint(dateX(d), v) }, average, dashed = true)) }
+        ?.let { avg -> listOf(ChartSeries(avg.map { (d, v) -> ChartPoint(dateX(d), v) }, average.copy(alpha = 0.78f), dashed = true)) }
         .orEmpty()
     val (target, label, band) = when (metric) {
         HealthMetric.WEIGHT -> if (profile == null) Triple(null, null, null) else {

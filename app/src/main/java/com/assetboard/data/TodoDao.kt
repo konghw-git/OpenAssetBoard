@@ -59,6 +59,7 @@ interface TodoDao {
     @Query("SELECT COALESCE(MAX(sort_order), -1) FROM todo_lists") suspend fun maxListOrder(): Int
     @Query("SELECT COALESCE(MAX(sort_order), -1) FROM todo_sections WHERE list_id = :listId") suspend fun maxSectionOrder(listId: String): Int
     @Query("SELECT COALESCE(MAX(sort_order), -1) FROM todos") suspend fun maxTodoOrder(): Int
+    @Query("SELECT COALESCE(MIN(sort_order), 0) FROM todos") suspend fun minTodoOrder(): Int
     @Query("SELECT COALESCE(MAX(sort_order), -1) FROM checklist_items WHERE todo_id = :todoId") suspend fun maxChecklistOrder(todoId: String): Int
 
     // ------------------------------------------------------------ batches

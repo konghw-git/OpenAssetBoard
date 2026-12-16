@@ -1,61 +1,229 @@
 package com.assetboard.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.assetboard.domain.Habit
 import com.assetboard.domain.HabitDay
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 
 @Composable
 internal fun HabitCheckInSheet(date: LocalDate, day: HabitDay, onToggle: (Habit) -> Unit, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val spacing = AppTheme.spacing
+    val progress by animateFloatAsState(
+        if (day.due <= 0) 0f else (day.done.toFloat() / day.due).coerceIn(0f, 1f),
+        tween(320),
+        label = "habitSheetProgress",
+    )
     GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = spacing.lg)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("今日打卡", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                Text("${day.done} / ${day.due}", style = MaterialTheme.typography.labelLarge, color = cs.primary)
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭打卡") }
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("今日打卡", style = MaterialTheme.typography.titleLarge)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = if (dark) 0.20f else 0.12f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${day.done} / ${day.due}",
+                            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                        )
+                    }
+                }
+                HeaderAction(Icons.Default.Close, "关闭打卡", onDismiss)
             }
-            Column(Modifier.weight(1f, fill = false).verticalScrollWithIndicator(rememberScrollState()).padding(bottom = spacing.lg)) {
+            if (day.due > 0) {
+                val trackShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 12.dp)
+                        .height(4.dp)
+                        .clip(trackShape)
+                        .background(cs.outlineVariant.copy(alpha = 0.45f)),
+                ) {
+                    if (progress > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .clip(trackShape)
+                                .background(Brush.horizontalGradient(listOf(cs.primary, cs.primary.copy(alpha = 0.72f)))),
+                        )
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(10.dp))
+            }
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(bottom = spacing.lg),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 day.shown.forEach { habit ->
                     val checked = habit.key in day.checked
                     val active = habit.on(date)
+                    val skipped = habit.key in day.skipped
+                    val accent = habit.tint
+                    val rowShape = RoundedCornerShape(16.dp)
+                    val tileShape = RoundedCornerShape(11.dp)
+                    val source = remember { MutableInteractionSource() }
+                    val cardBg by animateColorAsState(
+                        when {
+                            checked -> accent.copy(alpha = if (dark) 0.16f else 0.09f)
+                            !active -> cs.surfaceContainerLow.copy(alpha = 0.6f)
+                            else -> cs.surfaceContainerLow
+                        },
+                        tween(200),
+                        label = "habitCardBg",
+                    )
+                    val cardBorder by animateColorAsState(
+                        if (checked) accent.copy(alpha = if (dark) 0.52f else 0.42f) else cs.outlineVariant.copy(alpha = 0.65f),
+                        tween(200),
+                        label = "habitCardBorder",
+                    )
+                    val checkScale by animateFloatAsState(
+                        if (checked) 1f else 0.90f,
+                        spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+                        label = "habitCheckScale",
+                    )
                     Row(
-                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-                            .toggleable(value = checked, enabled = active, role = Role.Checkbox) { onToggle(habit) }
-                            .heightIn(min = 48.dp).padding(horizontal = spacing.sm, vertical = spacing.xs),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.md),
+                        Modifier
+                            .fillMaxWidth()
+                            .pressScale(source, 0.98f)
+                            .clip(rowShape)
+                            .background(cardBg)
+                            .border(if (checked) 1.2.dp else 0.75.dp, cardBorder, rowShape)
+                            .toggleable(
+                                value = checked,
+                                enabled = active,
+                                interactionSource = source,
+                                indication = LocalIndication.current,
+                                role = Role.Checkbox,
+                            ) { onToggle(habit) }
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked, onCheckedChange = null, enabled = active)
-                        Column(Modifier.weight(1f)) {
-                            Text(habit.label, style = MaterialTheme.typography.bodyLarge)
-                            if (habit.rubric.isNotBlank()) Text(habit.rubric, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(tileShape)
+                                .background(accent.copy(alpha = if (checked) (if (dark) 0.28f else 0.20f) else (if (dark) 0.18f else 0.11f)))
+                                .border(0.7.dp, accent.copy(alpha = if (active) 0.26f else 0.12f), tileShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                habit.iconVector,
+                                contentDescription = null,
+                                tint = if (active) accent else accent.copy(alpha = 0.45f),
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
-                        if (!active || habit.key in day.skipped) {
-                            Text(if (active) "休息" else "已移除", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                habit.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) cs.onSurface else cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (habit.rubric.isNotBlank()) {
+                                Text(
+                                    habit.rubric,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (!active || skipped) {
+                            Pill(if (active) "休息" else "已移除", cs.onSurfaceVariant)
+                        }
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .scale(checkScale)
+                                .clip(CircleShape)
+                                .background(if (checked) accent else Color.Transparent)
+                                .border(
+                                    width = if (checked) 0.dp else 1.6.dp,
+                                    color = if (active) cs.outline.copy(alpha = 0.72f) else cs.outline.copy(alpha = 0.30f),
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                checked,
+                                enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(),
+                                exit = fadeOut(),
+                            ) {
+                                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }

@@ -1,6 +1,5 @@
 package com.assetboard.ui.diary
 
-import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,30 +9,26 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import com.assetboard.ui.components.verticalScrollWithIndicator
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -41,11 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,22 +46,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.Mood
 import com.assetboard.domain.calendar.ChineseCalendar
+import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.EntrySearch
-import com.assetboard.ui.notes.SearchEntryReader
-import com.assetboard.ui.components.AmbientPage
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.auroraSurface
 import com.assetboard.ui.components.highlight
+import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.snippet
+import com.assetboard.ui.components.verticalScrollWithIndicator
+import com.assetboard.ui.notes.SearchEntryReader
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
+import com.assetboard.ui.theme.OnAurora
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -102,20 +107,62 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
         if (next <= lastMonth) month = next.atDay(1).toString()
     }
 
-    AmbientPage {
-    Scaffold(
-        containerColor = Color.Transparent,
+    GlassScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("日记日历") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { if (YearMonth.from(today) != ym) TextButton(onClick = { month = today.withDayOfMonth(1).toString() }) { Text("回到本月") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack)
+                Text(
+                    "日记日历",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f).padding(start = 6.dp),
+                )
+                if (YearMonth.from(today) != ym) {
+                    val backSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(interactionSource = backSource, indication = null, role = Role.Button) {
+                                month = today.withDayOfMonth(1).toString()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .height(34.dp)
+                                .pressScale(backSource, 0.95f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.primaryContainer)
+                                .border(0.75.dp, cs.primary.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                .padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "回到本月",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScrollWithIndicator(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Summary(written.size, ym, today, streak)
             SectionCard(
                 Modifier.pointerInput(month) {
@@ -132,7 +179,12 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
                         val forward = targetState > initialState
                         (slideInHorizontally { if (forward) it / 3 else -it / 3 } + fadeIn()) togetherWith fadeOut()
                     }, label = "month", modifier = Modifier.weight(1f)) { m ->
-                        Text("${m.year}年${m.monthValue}月", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "${m.year}年${m.monthValue}月",
+                            style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     IconButton(onClick = { go(1) }, enabled = ym < lastMonth) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月") }
                 }
@@ -161,15 +213,15 @@ fun DiaryCalendarScreen(initial: String?, onBack: () -> Unit, onPick: (LocalDate
                     }
                 }
             }
+            val legendShape = RoundedCornerShape(5.dp)
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(14.dp).clip(MaterialTheme.shapes.extraSmall).background(cs.primary))
+                Box(Modifier.size(14.dp).clip(legendShape).background(cs.primary))
                 Text("  写了日记", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Spacer(Modifier.width(16.dp))
-                Box(Modifier.size(14.dp).border(1.5.dp, cs.primary, MaterialTheme.shapes.extraSmall))
+                Box(Modifier.size(14.dp).border(1.6.dp, cs.primary, legendShape))
                 Text("  今天", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
-    }
     }
 }
 
@@ -184,28 +236,42 @@ private fun Summary(count: Int, ym: YearMonth, today: LocalDate, streak: Int) {
         ym > current -> 0
         else -> ym.lengthOfMonth()
     }
-    val extra = AppTheme.extra
-    Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brush.linearGradient(listOf(extra.heroStart, extra.heroEnd))).padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(if (days == 0) "${ym.monthValue}月" else "${ym.monthValue}月写了", style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
-            if (days == 0) {
-                Text("还没到", style = MaterialTheme.typography.headlineMedium, color = extra.onHero, fontWeight = FontWeight.Bold)
-            } else Row(verticalAlignment = Alignment.Bottom) {
-                AnimatedContent(count, transitionSpec = { (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut()) }, label = "count") {
-                    Text(it.toString(), style = MaterialTheme.typography.headlineMedium, color = extra.onHero, fontWeight = FontWeight.Bold)
+    val aurora = AppTheme.extra.aurora
+    val shape = MaterialTheme.shapes.large
+    OnAurora {
+        val extra = AppTheme.extra
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .auroraSurface(shape, aurora)
+                .clip(shape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (days == 0) "${ym.monthValue}月" else "${ym.monthValue}月写了",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = extra.onHeroMuted,
+                )
+                Spacer(Modifier.height(2.dp))
+                if (days == 0) {
+                    Text("还没到", style = MaterialTheme.typography.headlineMedium, color = extra.onHero, fontWeight = FontWeight.Bold)
+                } else Row(verticalAlignment = Alignment.Bottom) {
+                    AnimatedContent(count, transitionSpec = { (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut()) }, label = "count") {
+                        Text(it.toString(), style = MaterialTheme.typography.headlineMedium.merge(NumberStyle), color = extra.onHero, fontWeight = FontWeight.Bold)
+                    }
+                    Text(" / $days 天", style = MaterialTheme.typography.bodyMedium.merge(NumberStyle), color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 4.dp))
                 }
-                Text(" / $days 天", style = MaterialTheme.typography.bodyMedium, color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 4.dp))
             }
-        }
-        Box(Modifier.width(1.dp).height(40.dp).background(extra.onHero.copy(alpha = 0.2f)))
-        Column(Modifier.weight(1f).padding(start = 20.dp)) {
-            Text("连续记录", style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(streak.toString(), style = MaterialTheme.typography.headlineMedium, color = extra.onHero, fontWeight = FontWeight.Bold)
-                Text(" 天", style = MaterialTheme.typography.bodyMedium, color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 4.dp))
+            Box(Modifier.width(1.dp).height(40.dp).background(extra.onHero.copy(alpha = 0.14f)))
+            Column(Modifier.weight(1f).padding(start = 20.dp)) {
+                Text("连续记录", style = MaterialTheme.typography.labelMedium, color = extra.onHeroMuted)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(streak.toString(), style = MaterialTheme.typography.headlineMedium.merge(NumberStyle), color = extra.onHeroAccent, fontWeight = FontWeight.Bold)
+                    Text(" 天", style = MaterialTheme.typography.bodyMedium, color = extra.onHeroMuted, modifier = Modifier.padding(bottom = 4.dp))
+                }
             }
         }
     }
@@ -222,20 +288,29 @@ private fun DayCell(
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val label = remember(d) { ChineseCalendar.cellLabel(d) }
     val festival = label.length > 2 || label.endsWith("节") || label == "除夕"
-    val shape = MaterialTheme.shapes.small
+    val shape = RoundedCornerShape(12.dp)
     val fg = when {
         written -> cs.onPrimary
         enabled -> cs.onSurface
         else -> cs.outline
     }
+    val writtenBrush = remember(cs.primary, dark) {
+        if (dark) {
+            Brush.verticalGradient(listOf(Color(0xFF7FD0B7), Color(0xFF59B398)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFF247561), Color(0xFF174F41)))
+        }
+    }
     Column(
         Modifier
-            .fillMaxWidth().heightIn(min = 48.dp)
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .clip(shape)
-            .background(if (written) Brush.verticalGradient(listOf(cs.primary, AppTheme.extra.heroStart)) else SolidColor(Color.Transparent))
-            .then(if (isToday) Modifier.border(2.dp, if (written) cs.onPrimary.copy(alpha = 0.7f) else cs.primary, shape) else Modifier)
+            .background(if (written) writtenBrush else SolidColor(Color.Transparent))
+            .then(if (isToday) Modifier.border(2.dp, if (written) cs.onPrimary.copy(alpha = 0.72f) else cs.primary, shape) else Modifier)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -244,15 +319,16 @@ private fun DayCell(
             Text(
                 d.dayOfMonth.toString(),
                 modifier = Modifier.align(Alignment.Center),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
                 color = fg,
-                fontWeight = if (isToday || written) FontWeight.Bold else null,
+                fontWeight = if (isToday || written) FontWeight.Bold else FontWeight.Medium,
             )
             mark?.let {
                 Text(
                     if (it.isOffDay) "休" else "班",
-                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 3.dp),
-                    fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 2.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (written) cs.onPrimary else if (it.isOffDay) AppTheme.extra.gain else cs.onSurfaceVariant,
                 )
             }
@@ -262,9 +338,12 @@ private fun DayCell(
             Text(mood.emoji, fontSize = 13.sp, maxLines = 1)
         } else {
             Text(
-                label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Clip,
+                label,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
                 color = when {
-                    written -> cs.onPrimary.copy(alpha = 0.8f)
+                    written -> cs.onPrimary.copy(alpha = 0.86f)
                     festival -> cs.secondary
                     else -> cs.onSurfaceVariant
                 },
@@ -282,13 +361,51 @@ fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
         title = "搜索日记", prompt = "搜索日记正文", countLabel = { "$it 篇日记" },
         dateLabel = "日记日期", search = diary::searchResults, rowKey = { it.id }, onBack = onBack,
         reader = { entry, term, close ->
-            SearchEntryReader(entry.date, entry.body, term, isNote = false, onBack = close,
-                onOpen = { close(); onPick(LocalDate.parse(entry.date)) })
+            SearchEntryReader(
+                entry.date, entry.body, term, isNote = false, onBack = close,
+                onOpen = { close(); onPick(LocalDate.parse(entry.date)) },
+            )
         },
     ) { entry, term, read ->
-        SectionCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), onClick = read) {
-            Text(entry.date, style = MaterialTheme.typography.labelLarge, color = cs.primary)
-            Text(highlight(snippet(entry.body, term), term, cs.primary), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        val parsed = remember(entry.date) { runCatching { LocalDate.parse(entry.date) }.getOrNull() }
+        val readable = remember(parsed, entry.date) {
+            if (parsed != null) "${parsed.year}年${parsed.monthValue}月${parsed.dayOfMonth}日 · ${Recurrence.weekName(parsed.dayOfWeek)}" else entry.date
+        }
+        SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), onClick = read) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    readable,
+                    style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
+                    color = cs.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (parsed != null) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.onSurface.copy(alpha = 0.06f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            entry.date,
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Text(
+                highlight(snippet(entry.body, term), term, cs.primary),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

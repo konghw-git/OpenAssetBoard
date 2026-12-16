@@ -17,12 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
@@ -52,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -315,27 +317,61 @@ fun <T> ListPickerDialog(
     onDismiss: () -> Unit,
     subtitle: (T) -> String? = { null },
     leading: (@Composable (T) -> Unit)? = null,
+    selected: ((T) -> Boolean)? = null,
 ) {
+    val cs = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             val barState = rememberLazyListState()
-            LazyColumn(Modifier.heightIn(max = 420.dp).scrollIndicator(barState), state = barState) {
-                items(items) { item ->
+            LazyColumn(
+                Modifier.heightIn(max = 420.dp).scrollIndicator(barState),
+                state = barState,
+            ) {
+                itemsIndexed(items) { index, item ->
+                    if (index > 0) RowDivider(startIndent = if (leading != null) 44.dp else 12.dp)
+                    val sub = subtitle(item)
+                    val isSelected = selected?.invoke(item) ?: (sub == "当前使用")
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(MaterialTheme.shapes.small)
+                            .background(if (isSelected) cs.primary.copy(alpha = 0.10f) else Color.Transparent)
                             .clickable { onPick(item) }
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                            .semantics { this.selected = isSelected }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         leading?.invoke(item)
-                        Column(Modifier.weight(1f)) {
-                            Text(label(item), style = MaterialTheme.typography.bodyLarge)
-                            subtitle(item)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                label(item),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) cs.primary else cs.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            sub?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) cs.primary.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (isSelected) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "已选中",
+                                tint = cs.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }

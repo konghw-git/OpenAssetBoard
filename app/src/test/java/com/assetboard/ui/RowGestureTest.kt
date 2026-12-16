@@ -27,6 +27,7 @@ import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
@@ -35,6 +36,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
@@ -43,9 +45,12 @@ import com.assetboard.data.seedDemo
 import com.assetboard.ui.overview.OverviewScreen
 import kotlinx.coroutines.runBlocking
 import com.assetboard.data.ThemeMode
+import com.assetboard.data.TodoDraft
+import com.assetboard.domain.AppClock
 import com.assetboard.ui.components.SwipeAction
 import com.assetboard.ui.components.SwipeActionsBox
 import com.assetboard.ui.theme.AssetBoardTheme
+import com.assetboard.ui.todo.TodoHomeScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.LocalTime
 
 /**
  * Rows with swipe actions inside the tab pager: any stroke on a row works the row and only the row,
@@ -236,5 +242,104 @@ class RowGestureTest {
         assertFalse("the pages moved under the account", pagerMoved)
         assertEquals(0, pager.currentPage)
         assertEquals(0f, pager.currentPageOffsetFraction)
+    }
+
+    @Test fun normalRightSwipeKeepsRescheduleAndImportantClickableWithoutTriggeringFullEdit() {
+        var rescheduled = false
+        var flagged = false
+        var edited = false
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                Box(Modifier.fillMaxSize()) {
+                    SwipeActionsBox(
+                        key = "todo:1",
+                        group = null,
+                        shape = RoundedCornerShape(18.dp),
+                        actions = listOf(
+                            SwipeAction("改期", Icons.Default.Check, Color.Blue) { rescheduled = true },
+                            SwipeAction("重要", Icons.Default.Check, Color(0xFFD08A2E)) { flagged = true },
+                        ),
+                        full = SwipeAction("编辑", Icons.Default.Check, Color.Green) { edited = true },
+                        onDelete = {},
+                    ) {
+                        Text("测试待办", Modifier.fillMaxWidth().height(60.dp))
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        // A comfortable ~210dp (630px at xxhdpi) right swipe must settle open on 改期 & 重要, NOT trigger 编辑.
+        compose.onNodeWithText("测试待办").performTouchInput {
+            down(Offset(100f, centerY))
+            repeat(6) { moveBy(Offset(15f, 0f)) }
+            repeat(6) { moveBy(Offset(90f, 0f)) }
+            up()
+        }
+        settle()
+        assertFalse("Normal right swipe must not be hijacked by full-swipe 编辑", edited)
+        compose.onNodeWithText("重要").performClick()
+        settle()
+        assertTrue("重要 should be tappable after a normal right swipe", flagged)
+        assertFalse(edited)
+
+        // Repeat and tap 改期 as well.
+        compose.onNodeWithText("测试待办").performTouchInput {
+            down(Offset(100f, centerY))
+            repeat(6) { moveBy(Offset(15f, 0f)) }
+            repeat(6) { moveBy(Offset(90f, 0f)) }
+            up()
+        }
+        settle()
+        compose.onNodeWithText("改期").performClick()
+        settle()
+        assertTrue("改期 should be tappable after a normal right swipe", rescheduled)
+        assertFalse(edited)
+
+        // A deliberate full-width swipe still triggers 编辑.
+        compose.onNodeWithText("测试待办").performTouchInput {
+            down(Offset(40f, centerY))
+            repeat(6) { moveBy(Offset(15f, 0f)) }
+            repeat(10) { moveBy(Offset(110f, 0f)) }
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("编辑").assertExists()
+        compose.onNodeWithText("测试待办").performTouchInput { up() }
+        settle()
+        assertTrue("Deliberate full-width swipe should still open 编辑", edited)
+    }
+
+    @Test fun todoHomeRightSwipeRevealsRescheduleAndFullSwipeOffersEdit() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val today = AppClock.today()
+        runBlocking(c.gate.bound()) {
+            val t = c.todos
+            val ppt = t.create(TodoDraft("准备组会 PPT", planDate = today, remindTime = LocalTime.of(14, 0)))
+            t.addChecklistItem(ppt, "实验结果表")
+            t.toggleChecklist(t.addChecklistItem(ppt, "消融实验图"))
+            t.addChecklistItem(ppt, "下一步计划")
+            t.create(TodoDraft("交水电费", planDate = today, important = true))
+            t.create(TodoDraft("给导师发周报", planDate = today))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { TodoHomeScreen({}, {}, initialView = "today") }
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("交水电费")).fetchSemanticsNodes().isNotEmpty() }
+        // Opened, the row offers 改期 and 重要; pushed on to arm, 编辑 spreads over them.
+        compose.onNodeWithText("交水电费").performTouchInput {
+            down(center)
+            repeat(8) { moveBy(Offset(10f, 0f)) }
+            moveBy(Offset(200f, 0f))
+            moveBy(Offset(200f, 0f))
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("改期").assertExists()
+        compose.onNodeWithText("交水电费").performTouchInput { repeat(4) { moveBy(Offset(200f, 0f)) } }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("编辑").assertExists()
+        compose.onNodeWithText("交水电费").performTouchInput { up() }
     }
 }

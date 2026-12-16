@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """The screenshots of the last test run against the baselines in app/screenshots/.
 
-  shots.py report [--full]   what changed, what is new, and with --full (a whole-suite run) which
+  shots.py report [--full]   what changed, what is new, and with --full (a full --shots run) which
                              baselines no test drew any more; exits 1 if there is any of it
   shots.py accept            takes what the last run drew as the new baselines and moves the stale
                              ones out, both kept under build/screenshots-replaced/<time>/
 
-Reads Roborazzi's results-summary.json, written in its compare mode (scripts/dev-test.sh). The
+Reads Roborazzi's results-summary.json, written in its compare mode (scripts/dev-test.sh --shots). The
 brand-*.png images are drawn on request (--brand) and are no baselines.
 """
 import json
@@ -23,7 +23,7 @@ FULL_RUN = PROJECT / "app/build/test-results/roborazzi/full-run"
 
 def load():
     if not SUMMARY.exists():
-        sys.exit("no screenshot results: run scripts/dev-test.sh --all (or --shots) first")
+        sys.exit("no screenshot results: run scripts/dev-test.sh --shots first")
     return json.loads(SUMMARY.read_text())["results"]
 
 
@@ -61,7 +61,7 @@ def accept():
     missing = [r for r in take if not Path(r["actual_file_path"]).exists()]
     if missing:
         sys.exit(f"{len(missing)} drawn images are not here (e.g. {name(missing[0]['actual_file_path'])}; a cached result "
-                 "brings back none): scripts/dev-test.sh --all --rerun, then --accept")
+                 "brings back none): scripts/dev-test.sh --shots --rerun, then --accept")
     if not take and not old:
         print("nothing to accept: the baselines match the last run")
         return 0
@@ -79,8 +79,8 @@ def accept():
     listed = f" ({', '.join(names[:8])}{' …' if len(names) > 8 else ''})" if names else ""
     print(f"accepted {len(take)}{listed}, removed {len(old)} stale; the old images are in {keep.relative_to(PROJECT)}")
     if not FULL_RUN.exists():
-        print("stale baselines are only found after a whole-suite run (--all)")
-    print("run scripts/dev-test.sh --all again to confirm")
+        print("stale baselines are only found after a full --shots run")
+    print("run scripts/dev-test.sh --shots again to confirm")
     return 0
 
 

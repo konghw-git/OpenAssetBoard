@@ -129,6 +129,8 @@ fun SwipeActionsBox(
     val dust = LocalDust.current
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
+    val dragTarget = remember { FloatArray(1) }
+    val appliedOffset = remember { FloatArray(1) }
     var width by remember { mutableStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
     val delete by rememberUpdatedState(onDelete)
@@ -137,8 +139,18 @@ fun SwipeActionsBox(
     val gap = with(density) { Gap.toPx() }
     val startOpen = if (actions.isEmpty()) 0f else with(density) { (ActionWidth + Gap).toPx() } * actions.size + gap
     val endOpen = if (onDelete == null) 0f else with(density) { ((if (compact) CompactDeleteWidth else DeleteWidth) + Gap).toPx() } + gap
-    // Arming right comes sooner than delete does: the actions already take most of the way, so a short push on past them.
-    val startFull = maxOf(startOpen + with(density) { 36.dp.toPx() }, width * 0.48f)
+    // When a separate full-swipe action (e.g. 编辑) sits behind multiple tap actions (改期 / 重要),
+    // leave a generous landing zone past startOpen so normal swipes reveal those actions reliably
+    // instead of accidentally triggering the full-swipe editor.
+    val startFull = when {
+        full != null -> {
+            val desired = maxOf(startOpen + with(density) { 88.dp.toPx() }, width * 0.66f)
+            if (width > 0f) minOf(desired, maxOf(startOpen + with(density) { 56.dp.toPx() }, width - with(density) { 36.dp.toPx() }))
+            else desired
+        }
+        actions.size >= 2 -> maxOf(startOpen + with(density) { 80.dp.toPx() }, width * 0.64f)
+        else -> maxOf(startOpen + with(density) { 52.dp.toPx() }, width * 0.52f)
+    }
     val endFull = maxOf(endOpen + with(density) { 64.dp.toPx() }, width * 0.52f)
     val x = offset.value
     val armedStart = x > startFull && actions.isNotEmpty()
@@ -173,7 +185,9 @@ fun SwipeActionsBox(
     }
 
     fun dragBy(d: Float) {
-        val next = offset.value + d
+        val current = dragTarget[0]
+        val step = if (full != null && d > 0f && current >= startOpen && current < startFull) d * 0.85f else d
+        val next = current + step
         val clamped = when {
             next > 0 && actions.isEmpty() -> 0f
             next < 0 && onDelete == null -> 0f
@@ -182,12 +196,13 @@ fun SwipeActionsBox(
             next < -endFull -> -endFull + (next + endFull) * 0.5f
             else -> next
         }.coerceIn(-width, width)
+        dragTarget[0] = clamped
         scope.launch { offset.snapTo(clamped) }
     }
 
     fun stopped(v: Float) {
         dragging = false
-        val now = offset.value
+        val now = dragTarget[0]
         when {
             now < 0 && (-now > endFull || (v < -FLING * 3 && -now > endOpen)) && onDelete != null -> runDelete()
             now < 0 && (-now > endOpen * 0.5f || v < -FLING) && v < FLING -> settle(-endOpen)
@@ -212,7 +227,11 @@ fun SwipeActionsBox(
         }
         Box(
             Modifier
-                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .offset {
+                    val px = offset.value.roundToInt()
+                    appliedOffset[0] = px.toFloat()
+                    IntOffset(px, 0)
+                }
                 .semantics {
                     if (enabled && !hidden) {
                         customActions = buildList {
@@ -233,9 +252,11 @@ fun SwipeActionsBox(
                 .rowDrag(
                     enabled = enabled && (actions.isNotEmpty() || onDelete != null),
                     open = { offset.value != 0f },
+                    currentOffset = { appliedOffset[0] },
                     claims = { dx -> if (dx > 0) actions.isNotEmpty() else onDelete != null },
                     onStart = {
                         dragging = true
+                        dragTarget[0] = offset.value
                         if (group != null && group.open != key) group.open = key
                     },
                     onDelta = ::dragBy,
@@ -280,7 +301,7 @@ private fun StartActions(actions: List<SwipeAction>, full: SwipeAction?, x: Floa
                 ) { onClick(a) }
             }
         }
-        if (full != null && fill > 0.01f) {
+        if (full != null && (armed || fill > 0.15f)) {
             ActionButton(
                 full.label, full.icon, full.color, shape,
                 Modifier
@@ -292,7 +313,7 @@ private fun StartActions(actions: List<SwipeAction>, full: SwipeAction?, x: Floa
                         scaleY = 0.92f + 0.08f * fill
                     },
                 iconScale = 0.9f + 0.2f * fill,
-            ) { onClick(full) }
+            ) { if (armed) onClick(full) }
         }
     }
 }
@@ -355,6 +376,7 @@ private fun ActionButton(label: String, icon: ImageVector, color: Color, shape: 
 private fun Modifier.rowDrag(
     enabled: Boolean,
     open: () -> Boolean,
+    currentOffset: () -> Float,
     claims: (Float) -> Boolean,
     onStart: () -> Unit,
     onDelta: (Float) -> Unit,
@@ -364,6 +386,7 @@ private fun Modifier.rowDrag(
     // would disturb the gesture under way.
     val on by rememberUpdatedState(enabled)
     val isOpen by rememberUpdatedState(open)
+    val offsetNow by rememberUpdatedState(currentOffset)
     val wants by rememberUpdatedState(claims)
     val start by rememberUpdatedState(onStart)
     val delta by rememberUpdatedState(onDelta)
@@ -373,15 +396,21 @@ private fun Modifier.rowDrag(
             val down = awaitFirstDown(requireUnconsumed = false)
             if (!on) return@awaitEachGesture
             val slop = viewConfiguration.touchSlop
-            val tracker = VelocityTracker().apply { addPointerInputChange(down) }
+            var lastX = down.position.x + offsetNow()
+            var lastY = down.position.y
+            val tracker = VelocityTracker().apply { addPosition(down.uptimeMillis, Offset(lastX, lastY)) }
             var moved = Offset.Zero
             while (true) {
                 val event = awaitPointerEvent()
                 val c = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
                 // Lifted, or a row inside this one took it.
                 if (!c.pressed || c.isConsumed) return@awaitEachGesture
-                tracker.addPointerInputChange(c)
-                moved += c.positionChange()
+                val xNow = c.position.x + offsetNow()
+                val yNow = c.position.y
+                tracker.addPosition(c.uptimeMillis, Offset(xNow, yNow))
+                moved += Offset(xNow - lastX, yNow - lastY)
+                lastX = xNow
+                lastY = yNow
                 if (abs(moved.y) > slop && abs(moved.y) >= abs(moved.x)) return@awaitEachGesture
                 if (abs(moved.x) > slop) {
                     if (!isOpen() && !wants(moved.x)) return@awaitEachGesture
@@ -404,8 +433,10 @@ private fun Modifier.rowDrag(
                     lifted = true
                     break
                 }
-                tracker.addPointerInputChange(c)
-                val dx = c.position.x - c.previousPosition.x
+                val xNow = c.position.x + offsetNow()
+                val dx = xNow - lastX
+                lastX = xNow
+                tracker.addPosition(c.uptimeMillis, Offset(xNow, c.position.y))
                 if (dx != 0f) delta(dx)
             }
             stop(if (lifted) tracker.calculateVelocity().x else 0f)

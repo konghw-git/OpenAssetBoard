@@ -38,25 +38,64 @@ internal fun StocktakeReceiptNotice(
     }
     val saved = ledger ?: return
     val receipt = remember(saved, snapshotId) { NetWorthTrend.stocktakeReceipt(saved, snapshotId) }
-    val change = receipt?.change
+    val comparisons = remember(saved, snapshotId) { NetWorthTrend.snapshotComparisons(saved, snapshotId) }
+    val primaryComparison = comparisons.firstOrNull()
+    val activeChange = primaryComparison?.change ?: receipt?.change
     val hidden = LocalHideAmounts.current
     var details by remember(snapshotId) { mutableStateOf(false) }
+
     val message = when {
         receipt == null -> "盘点已保存"
-        change == null -> "${Dates.date(receipt.point.snapshot.at)} 盘点已保存，作为比较起点"
+        activeChange == null -> "${Dates.date(receipt.point.snapshot.at)} 盘点已保存，作为比较起点"
         hidden -> "${Dates.date(receipt.point.snapshot.at)} 盘点已保存，金额已隐藏"
-        else -> "${Dates.date(receipt.point.snapshot.at)} 盘点已保存 · 较前次 ${Money.format(change.effect, signed = true)}"
+        primaryComparison != null -> {
+            val label = if (primaryComparison.exactAnchor) {
+                primaryComparison.period.label
+            } else {
+                "较 ${Dates.short(primaryComparison.change.baseline.snapshot.at)}"
+            }
+            "${Dates.date(receipt.point.snapshot.at)} 盘点已保存 · $label ${Money.format(primaryComparison.effect, signed = true)}"
+        }
+        else -> "${Dates.date(receipt.point.snapshot.at)} 盘点已保存 · 较前次 ${Money.format(activeChange.effect, signed = true)}"
     }
-    if (details && receipt != null && change != null) {
-        BalanceChangeSheet(saved, change, "本次盘点变化",
-            Dates.dateTime(change.baseline.snapshot.at) + " → " + Dates.dateTime(receipt.point.snapshot.at),
+
+    if (details && receipt != null && activeChange != null) {
+        val periods = remember(comparisons, receipt) {
+            if (comparisons.isEmpty()) {
+                emptyList()
+            } else {
+                buildList {
+                    comparisons.forEach { comp ->
+                        add(comp.period.shortLabel to comp.change)
+                    }
+                    val prev = receipt.change
+                    if (prev != null && comparisons.none { it.change.baseline.snapshot.id == prev.baseline.snapshot.id }) {
+                        add("较前次" to prev)
+                    }
+                }
+            }
+        }
+        val endLabel = Dates.dateTime(receipt.point.snapshot.at)
+        BalanceChangeSheet(
+            ledger = saved,
+            change = activeChange,
+            title = "本次盘点变化",
+            interval = Dates.dateTime(activeChange.baseline.snapshot.at) + " → " + endLabel,
             onOpenAccount = { id ->
                 onDismiss()
-                onOpenAccount(id, change.baseline.snapshot.at..receipt.point.snapshot.at)
-            }, onDismiss = onDismiss)
+                onOpenAccount(id, activeChange.baseline.snapshot.at..receipt.point.snapshot.at)
+            },
+            onDismiss = onDismiss,
+            periods = periods,
+            endLabel = endLabel,
+            onOpenAccountForChange = { id, chosen ->
+                onDismiss()
+                onOpenAccount(id, chosen.baseline.snapshot.at..receipt.point.snapshot.at)
+            },
+        )
     } else {
         LaunchedEffect(snapshotId, message) {
-            val result = snackbar.showSnackbar(message, actionLabel = change?.let { "明细" }, duration = SnackbarDuration.Long)
+            val result = snackbar.showSnackbar(message, actionLabel = activeChange?.let { "明细" }, duration = SnackbarDuration.Long)
             if (result == SnackbarResult.ActionPerformed) details = true else onDismiss()
         }
     }

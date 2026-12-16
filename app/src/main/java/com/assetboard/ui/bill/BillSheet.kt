@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,7 +39,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -56,7 +56,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
@@ -100,6 +100,8 @@ import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.ListPickerDialog
+import com.assetboard.ui.components.LocalCurrency
+import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.MASKED
@@ -204,7 +206,8 @@ fun BillSheet(
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
     val l = ledger ?: return
     val error by vm.error.collectAsStateWithLifecycle()
-    val hide = com.assetboard.ui.components.LocalHideAmounts.current
+    val hide = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val haptic = LocalHapticFeedback.current
@@ -330,7 +333,12 @@ fun BillSheet(
             Column(Modifier.fillMaxWidth().padding(top = AppTheme.spacing.lg).graphicsLayer { translationX = shake.value }) {
                 val tint by animateColorAsState(if (income) extra.signed(1) else cs.onSurface, tween(220), label = "amountTint")
                 Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
-                    Text(if (income) "+¥" else "−¥", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = tint.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 4.dp, end = 2.dp))
+                    Text(
+                        (if (income) "+" else "−") + currency.symbol,
+                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                        color = tint.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(bottom = 4.dp, end = 2.dp),
+                    )
                     Text(
                         input.ifEmpty { "0" },
                         style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
@@ -423,7 +431,7 @@ fun BillSheet(
             items = accounts,
             label = { it.name },
             subtitle = { a ->
-                val balance = if (hide) MASKED else Money.format(l.toDisplay(a.id, l.currentBalance(a.id)))
+                val balance = if (hide) MASKED else currency.symbol + Money.format(l.toDisplay(a.id, l.currentBalance(a.id)))
                 listOfNotNull(l.groupById[a.groupId]?.name, balance).joinToString(" · ")
             },
             leading = { a -> AccountAvatar(a, extra.group(l.groupById[a.groupId]?.colorIndex ?: 0), size = 32.dp) },
@@ -476,6 +484,7 @@ private fun Chip(onClick: () -> Unit, modifier: Modifier = Modifier, content: @C
 @Composable
 private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     AnimatedContent(income, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "categories") { inc ->
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = (maxWidth / maxOf(48.dp, 42.dp * LocalDensity.current.fontScale)).toInt().coerceIn(1, 5)
@@ -484,19 +493,28 @@ private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Un
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
                         row.forEach { c ->
                             val on = c.key == picked
+                            val tone = c.color()
+                            val shape = MaterialTheme.shapes.small
                             Column(
-                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                                    .background(if (on) cs.primaryContainer else Color.Transparent)
+                                Modifier
+                                    .weight(1f)
+                                    .clip(shape)
+                                    .background(if (on) tone.copy(alpha = if (dark) 0.22f else 0.13f) else Color.Transparent)
+                                    .then(if (on) Modifier.border(0.75.dp, tone.copy(alpha = 0.42f), shape) else Modifier)
                                     .selectable(on, role = Role.RadioButton, onClick = { onPick(c.key) })
-                                    .heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.sm),
+                                    .heightIn(min = 48.dp)
+                                    .padding(vertical = AppTheme.spacing.sm),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(c.icon(), null, tint = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                                Icon(c.icon(), null, tint = if (on) tone else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.height(AppTheme.spacing.xs))
                                 Text(
-                                    c.label, style = MaterialTheme.typography.labelMedium,
-                                    color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                    fontWeight = if (on) FontWeight.SemiBold else null,
+                                    c.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (on) tone else cs.onSurfaceVariant,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

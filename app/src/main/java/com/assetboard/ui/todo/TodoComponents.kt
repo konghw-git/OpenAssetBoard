@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,7 +71,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -90,10 +91,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +117,7 @@ import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.SwipeActionsBox
 import com.assetboard.ui.components.SwipeGroup
 import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.pressScale
 import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -166,6 +170,13 @@ enum class QuickDate(val label: String) {
         NEXT_MONDAY -> today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
     }
 }
+
+/**
+ * Quick date presets deduplicated by resolved [LocalDate] (keeping the earliest preset such as
+ * 今天/明天 so weekends/Sundays never show two chips pointing to the same date and lighting up together).
+ */
+internal fun distinctQuickDates(today: LocalDate): List<Pair<QuickDate, LocalDate>> =
+    QuickDate.entries.map { it to it.resolve(today) }.distinctBy { it.second }
 
 /** "10月21日 周三", or "明天 · 10月21日 周三" when near. */
 fun dayTitle(d: LocalDate, today: LocalDate): String {
@@ -824,7 +835,7 @@ private fun TrailingReminderPill(time: String, strong: Boolean) {
  * (visually echoing `ListsFolderBadge`) with the list name.
  */
 @Composable
-private fun ListTagPill(name: String, listColor: Color?, maxWidth: Dp) {
+internal fun ListTagPill(name: String, listColor: Color?, maxWidth: Dp) {
     val cs = MaterialTheme.colorScheme
     val accent = listColor ?: cs.outline
     Row(
@@ -1190,6 +1201,66 @@ private sealed interface DayChoice {
 }
 
 /**
+ * Emerald-themed Liquid Glass selection pill replacing muddy M3 [FilterChip]s across todo dialogs
+ * and compact filter bars: crisp primaryContainer fill & hairline accent ring when selected,
+ * quiet tonal surface when off, and tactile pressScale feedback.
+ */
+@Composable
+internal fun SelectionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+    tabular: Boolean = false,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val accent = tint ?: cs.primary
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    val bg by animateColorAsState(
+        when {
+            selected && tint == null -> cs.primaryContainer
+            selected -> accent.copy(alpha = if (dark) 0.26f else 0.14f)
+            else -> cs.surfaceContainerHigh.copy(alpha = if (dark) 0.65f else 0.85f)
+        },
+        tween(160),
+        label = "pillBg",
+    )
+    val borderColor by animateColorAsState(
+        if (selected) accent.copy(alpha = if (dark) 0.72f else 0.62f) else cs.outlineVariant.copy(alpha = 0.8f),
+        tween(160),
+        label = "pillBorder",
+    )
+    val fg = when {
+        selected && tint == null -> cs.onPrimaryContainer
+        selected -> accent
+        else -> cs.onSurface
+    }
+    Box(
+        modifier
+            .heightIn(min = 36.dp)
+            .pressScale(source, 0.96f)
+            .clip(shape)
+            .background(bg)
+            .border(if (selected) 1.2.dp else 0.75.dp, borderColor, shape)
+            .semantics { this.selected = selected }
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = if (tabular) MaterialTheme.typography.labelLarge.merge(NumberStyle) else MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
  * 安排时间: the day (quick ones, a date picker, someday, no day) and, once there is a day, the
  * time of day, which is when the reminder goes off. Nothing changes until 确定. [current] and
  * [currentTime] are the todo's own when there is one; for several at once ([batch]) the time
@@ -1210,40 +1281,53 @@ fun RescheduleDialog(
     var time by remember { mutableStateOf(if (batch) TimeChange.Keep else currentTime?.let { TimeChange.At(it) } ?: TimeChange.Clear) }
     var picking by remember { mutableStateOf<String?>(null) }
     val date = (day as? DayChoice.On)?.date
+    val quickDates = remember(today) { distinctQuickDates(today) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("安排时间") },
+        title = { Text("安排时间", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("哪天", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    QuickDate.entries.forEach { q ->
-                        val d = q.resolve(today)
-                        FilterChip(selected = date == d, onClick = { day = DayChoice.On(d) }, label = { Text(q.label) })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickDates.forEach { (q, d) ->
+                        SelectionPill(q.label, selected = date == d, onClick = { day = DayChoice.On(d) })
                     }
-                    val custom = date != null && QuickDate.entries.none { it.resolve(today) == date }
-                    FilterChip(selected = custom, onClick = { picking = "date" }, label = { Text(if (custom) TodoViews.shortDate(date!!, today) else "选日期…") })
-                    if (allowSomeday) FilterChip(selected = day == DayChoice.Someday, onClick = { day = DayChoice.Someday }, label = { Text("以后再说") })
-                    if (allowClear) FilterChip(selected = day == DayChoice.Clear, onClick = { day = DayChoice.Clear }, label = { Text("不定日期") })
+                    val custom = date != null && quickDates.none { it.second == date }
+                    SelectionPill(
+                        if (custom) TodoViews.shortDate(date!!, today) else "选日期…",
+                        selected = custom,
+                        onClick = { picking = "date" },
+                        tabular = custom,
+                    )
+                    if (allowSomeday) SelectionPill("以后再说", selected = day == DayChoice.Someday, onClick = { day = DayChoice.Someday })
+                    if (allowClear) SelectionPill("不定日期", selected = day == DayChoice.Clear, onClick = { day = DayChoice.Clear })
                 }
                 // A time needs a day: picking one first puts the todo on today.
-                Text("几点 · 到点提醒", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("几点 · 到点提醒", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     fun choose(t: TimeChange) {
                         time = t
                         if (t is TimeChange.At && date == null) day = DayChoice.On(today)
                     }
-                    if (batch) FilterChip(selected = time == TimeChange.Keep, onClick = { choose(TimeChange.Keep) }, label = { Text("保持原时间") })
-                    FilterChip(selected = time == TimeChange.Clear, onClick = { choose(TimeChange.Clear) }, label = { Text("不定时") })
-                    QuickTimes.forEach { t -> FilterChip(selected = time == TimeChange.At(t), onClick = { choose(TimeChange.At(t)) }, label = { Text(timeLabel(t)) }) }
+                    if (batch) SelectionPill("保持原时间", selected = time == TimeChange.Keep, onClick = { choose(TimeChange.Keep) })
+                    SelectionPill("不定时", selected = time == TimeChange.Clear, onClick = { choose(TimeChange.Clear) })
+                    QuickTimes.forEach { t ->
+                        SelectionPill(timeLabel(t), selected = time == TimeChange.At(t), onClick = { choose(TimeChange.At(t)) }, tabular = true)
+                    }
                     val other = (time as? TimeChange.At)?.time?.takeIf { it !in QuickTimes }
-                    FilterChip(selected = other != null, onClick = { picking = "time" }, label = { Text(other?.let(::timeLabel) ?: "其他时间…") })
+                    SelectionPill(
+                        other?.let(::timeLabel) ?: "其他时间…",
+                        selected = other != null,
+                        onClick = { picking = "time" },
+                        tabular = other != null,
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = day != null,
+                shape = RoundedCornerShape(50),
                 onClick = {
                     when (val d = day) {
                         is DayChoice.On -> onPick(d.date, false, time)

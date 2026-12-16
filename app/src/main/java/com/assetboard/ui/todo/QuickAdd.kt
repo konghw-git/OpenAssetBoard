@@ -11,9 +11,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +40,16 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import com.assetboard.domain.todo.TodoDateParser
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.theme.NumberStyle
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.FormatListBulleted
@@ -75,7 +82,6 @@ import com.assetboard.data.TodoDraft
 import com.assetboard.data.TodoList
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.ListPickerDialog
-import com.assetboard.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.LocalTime
@@ -169,12 +175,14 @@ fun QuickAddForm(
     }
 
     val side = if (inline) 14.dp else 20.dp
-    val outer = if (inline) modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp) else modifier.fillMaxWidth().navigationBarsPadding().padding(top = 18.dp, bottom = 14.dp)
-    Column(outer, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.padding(start = side, end = if (inline) 8.dp else side), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
+    val outer = if (inline) modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp) else modifier.fillMaxWidth().navigationBarsPadding().padding(top = 18.dp, bottom = 14.dp)
+    val dark = cs.background.luminance() < 0.5f
+    val quickDates = remember(today) { distinctQuickDates(today) }
+    Column(outer, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(start = side, end = if (inline) 6.dp else side - 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).padding(vertical = 4.dp)) {
                 if (title.isEmpty()) Text("准备做什么？", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal), color = cs.outline)
-                val mark = SpanStyle(color = cs.primary, background = cs.primary.copy(alpha = 0.12f))
+                val mark = SpanStyle(color = cs.primary, background = cs.primary.copy(alpha = 0.14f))
                 BasicTextField(
                     value = title,
                     onValueChange = { title = it.replace("\n", "") },
@@ -197,76 +205,121 @@ fun QuickAddForm(
                 )
             }
             val ready = title.isNotBlank() && !saving
-            val scale by animateFloatAsState(if (ready) 1f else 0.86f, spring(dampingRatio = 0.5f), label = "send")
+            val scale by animateFloatAsState(if (ready) 1f else 0.88f, spring(dampingRatio = 0.55f), label = "send")
+            val sendSource = remember { MutableInteractionSource() }
+            val readyBrush = remember(dark) {
+                if (dark) {
+                    Brush.linearGradient(listOf(Color(0xFF8BD7C0), Color(0xFF5FC3A5)))
+                } else {
+                    Brush.linearGradient(listOf(Color(0xFF287964), Color(0xFF1B5E4E)))
+                }
+            }
             Box(
                 Modifier
-                    .padding(start = 10.dp)
-                    .size(42.dp)
-                    .scale(scale)
+                    .padding(start = 4.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(if (ready) Brush.linearGradient(listOf(AppTheme.extra.heroEnd, AppTheme.extra.heroStart)) else SolidColor(cs.surfaceContainerHighest))
-                    .clickable(enabled = ready, onClick = ::save),
+                    .clickable(enabled = ready, interactionSource = sendSource, indication = LocalIndication.current, role = Role.Button, onClick = ::save),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.ArrowUpward, "保存", tint = if (ready) AppTheme.extra.onHero else cs.outline, modifier = Modifier.size(22.dp))
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .scale(scale)
+                        .pressScale(sendSource, 0.92f)
+                        .clip(CircleShape)
+                        .background(if (ready) readyBrush else SolidColor(cs.surfaceContainerHigh)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.ArrowUpward,
+                        "保存",
+                        tint = if (ready) cs.onPrimary else cs.outline,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
         AnimatedVisibility(found != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             val f = found
-            Row(Modifier.padding(start = side, end = if (inline) 8.dp else side - 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .padding(horizontal = side - 2.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.08f))
+                    .border(0.6.dp, cs.primary.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(Icons.Outlined.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     "识别为 " + listOfNotNull(f?.date?.let { TodoDayLabel(it, today) }, f?.time?.let(::timeLabel)).joinToString(" ") + "，标题存为「${f?.rest.orEmpty()}」",
-                    style = MaterialTheme.typography.labelMedium, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "不识别", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { reading = false }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    "不识别",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.surface.copy(alpha = if (dark) 0.35f else 0.75f))
+                        .clickable { reading = false }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
         }
         AnimatedVisibility(added != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            Row(Modifier.padding(horizontal = side), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .padding(horizontal = side - 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(cs.primary.copy(alpha = 0.09f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(Icons.Default.Check, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(5.dp))
                 Text("已添加「${added.orEmpty()}」，可以接着写下一条", style = MaterialTheme.typography.labelMedium, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         val dates: @Composable () -> Unit = {
-            QuickDate.entries.forEach { q ->
-                val d = q.resolve(today)
+            quickDates.forEach { (q, d) ->
                 Choice(q.label, selected = !isSomeday && planDate == d) {
                     byHand()
                     if (!someday && planDate == d) plan = null else { plan = d.toString(); someday = false }
                 }
             }
-            val custom = planDate != null && QuickDate.entries.none { it.resolve(today) == planDate }
-            Choice(if (custom) TodoDayLabel(planDate!!, today) else "选日期", selected = custom, icon = Icons.Outlined.CalendarMonth) { byHand(); dialog = "plan" }
+            val custom = planDate != null && quickDates.none { it.second == planDate }
+            Choice(if (custom) TodoDayLabel(planDate!!, today) else "选日期", selected = custom, icon = Icons.Outlined.CalendarMonth, tabular = custom) { byHand(); dialog = "plan" }
+        }
+        val more: @Composable () -> Unit = {
             Choice("以后再说", selected = isSomeday, icon = Icons.Outlined.Archive) {
                 byHand()
                 someday = !someday
                 if (someday) { plan = null; remind = null }
             }
-        }
-        val more: @Composable () -> Unit = {
             Choice(deadline?.let { Deadline.label(LocalDate.parse(it), rememberDeadlineNow()).replace(" · ", "\n") } ?: "截止", selected = deadline != null, icon = Icons.Outlined.Event) {
                 if (deadline != null) deadline = null else dialog = "deadline"
             }
             // The time of day, which is also when the reminder goes off.
-            Choice(remindAt ?: "几点", selected = remindAt != null, icon = Icons.Outlined.Schedule) {
+            Choice(remindAt ?: "几点", selected = remindAt != null, icon = Icons.Outlined.Schedule, tabular = remindAt != null) {
                 byHand()
                 if (remind != null) remind = null else dialog = "remind"
             }
             Choice(lists.firstOrNull { it.id == listId }?.name ?: "清单", selected = listId != null, icon = Icons.Outlined.FormatListBulleted) { dialog = "list" }
             Choice("重要", selected = important, icon = Icons.Default.Flag, tint = cs.error) { important = !important }
         }
-        val rows = if (inline) listOf<@Composable () -> Unit>({ dates(); more() }) else listOf(dates, more)
-        rows.forEach { row ->
+        listOf(dates, more).forEach { row ->
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = side - 4.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = side - 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) { row() }
         }
     }
@@ -305,25 +358,48 @@ private fun askForNotifications(context: android.content.Context, launcher: andr
     }
 }
 
-/** A pill choice: tonal when off, filled when on. */
+/** A pill choice: tonal glass with hairline border when off, crisp accent tint when on. */
 @Composable
-private fun Choice(label: String, selected: Boolean, icon: ImageVector? = null, tint: Color? = null, onClick: () -> Unit) {
+private fun Choice(label: String, selected: Boolean, icon: ImageVector? = null, tint: Color? = null, tabular: Boolean = false, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val accent = tint ?: cs.primary
-    val bg by animateColorAsState(if (selected) accent else cs.surfaceContainerHigh, tween(180), label = "choice")
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    val bg by animateColorAsState(
+        when {
+            selected -> accent
+            else -> cs.surfaceContainerHigh.copy(alpha = if (dark) 0.65f else 0.78f)
+        },
+        tween(160),
+        label = "choice",
+    )
+    val borderColor by animateColorAsState(
+        if (selected) accent else cs.outlineVariant.copy(alpha = 0.78f),
+        tween(160),
+        label = "choiceBorder",
+    )
     val fg = if (selected) (if (tint != null) cs.onError else cs.onPrimary) else cs.onSurface
     Row(
         Modifier
-            .clip(RoundedCornerShape(50))
+            .pressScale(source, 0.95f)
+            .clip(shape)
             .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .border(0.75.dp, borderColor, shape)
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = if (selected) fg else (tint ?: cs.onSurfaceVariant), modifier = Modifier.size(15.dp))
+            Icon(icon, null, tint = if (selected) fg else (tint ?: cs.onSurfaceVariant), modifier = Modifier.size(14.5.dp))
             Spacer(Modifier.width(5.dp))
         }
-        Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = if ('\n' in label) 2 else 1)
+        Text(
+            label,
+            style = if (tabular) MaterialTheme.typography.labelLarge.merge(NumberStyle) else MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = if ('\n' in label) 2 else 1,
+        )
     }
 }

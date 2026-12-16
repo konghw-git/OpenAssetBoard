@@ -68,7 +68,14 @@ class TodoNestTest {
     private fun titles(c: AppContainer) = runBlocking { c.todos.loadOnce().todos }.filter { it.deletedAt == null }.sortedBy { it.sortOrder }.map { it.title }
 
     /** Held, then moved by [dx], [dy] in a few steps; [rest] ms still before letting go. */
-    private fun drag(text: String, dx: Float, dy: Float, rest: Long = 100, cancelled: Boolean = false) {
+    private fun drag(
+        text: String,
+        dx: Float,
+        dy: Float,
+        rest: Long = 100,
+        cancelled: Boolean = false,
+        beforeUp: () -> Unit = {},
+    ) {
         compose.mainClock.autoAdvance = false
         val row = compose.onNodeWithText(text)
         row.performTouchInput { down(center) }
@@ -78,6 +85,7 @@ class TodoNestTest {
             compose.mainClock.advanceTimeBy(50)
         }
         compose.mainClock.advanceTimeBy(rest)
+        beforeUp()
         row.performTouchInput { if (cancelled) cancel() else up() }
         compose.mainClock.advanceTimeBy(100)
         compose.mainClock.autoAdvance = true
@@ -86,7 +94,9 @@ class TodoNestTest {
     @Test fun slidRightItGoesIntoTheTodoAbove() {
         val c = show()
         // 80dp right at xxhdpi, past the 56dp where it goes in.
-        drag("后写的", dx = 240f, dy = 0f)
+        drag("后写的", dx = 240f, dy = 0f, rest = 300) {
+            compose.onNodeWithText("并入「先写的」").assertExists()
+        }
         compose.waitUntil(5_000) { "后写的" !in titles(c) }
         assertEquals(listOf("先写的", "最后的"), titles(c))
         val d = runBlocking { c.todos.loadOnce() }

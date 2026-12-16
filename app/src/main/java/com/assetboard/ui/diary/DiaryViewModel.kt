@@ -23,6 +23,7 @@ import com.assetboard.domain.DiaryFormat
 import com.assetboard.domain.DocKind
 import com.assetboard.domain.Mood
 import com.assetboard.domain.NetWorthPoint
+import com.assetboard.domain.NetWorthTrend
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -113,8 +114,13 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
 
     val stocktakes: StateFlow<List<DayStocktake>> = combine(container.repository.ledger, _date) { l, d ->
         val series = l?.netWorthSeries().orEmpty()
+        val priorDay = NetWorthTrend.priorDayBaseline(series, d)
         series.mapIndexedNotNull { i, p ->
-            if (TodoViews.localDate(p.snapshot.at) != d) null else DayStocktake(p, series.getOrNull(i - 1)?.let { p.netWorth - it.netWorth })
+            if (TodoViews.localDate(p.snapshot.at) != d) null
+            else {
+                val baseline = priorDay ?: series.getOrNull(i - 1)
+                DayStocktake(p, baseline?.let { p.netWorth - it.netWorth })
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

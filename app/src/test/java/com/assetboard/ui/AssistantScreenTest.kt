@@ -3,9 +3,11 @@ package com.assetboard.ui
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -20,8 +22,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import androidx.lifecycle.ViewModelStore
 import com.assetboard.AppContainer
@@ -36,8 +41,13 @@ import com.assetboard.data.ai.AssistantConversation
 import com.assetboard.data.ai.AssistantMessage
 import com.assetboard.data.ai.ChatTurn
 import com.assetboard.domain.AppClock
+import com.assetboard.domain.AssistantExecutionReceipt
+import com.assetboard.domain.AssistantGenerativeCard
 import com.assetboard.domain.AssistantSource
+import com.assetboard.domain.AssistantToolStep
 import com.assetboard.domain.DiaryProposal
+import com.assetboard.domain.GenerativeCardItem
+import com.assetboard.domain.GenerativeCardMetric
 import com.assetboard.ui.assistant.AssistantScreen
 import com.assetboard.ui.assistant.AssistantContent
 import com.assetboard.ui.assistant.AssistantState
@@ -59,8 +69,10 @@ import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
 class AssistantScreenTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
@@ -791,6 +803,164 @@ class AssistantScreenTest {
         val undoBounds = compose.onNodeWithContentDescription("操作时光机").fetchSemanticsNode().boundsInRoot
         assertTrue("AI art header should stay left of the first action chip without wrapping", titleBounds.right <= undoBounds.left)
         assertTrue("AI art header and actions should sit on the same horizontal band", undoBounds.top < titleBounds.bottom)
+    }
+
+    @Test
+    @Config(sdk = [35], application = Application::class, qualifiers = "w320dp-h880dp-xxhdpi")
+    fun narrowLargeTextSourceTitleWrapsWithoutOverflow() {
+        val source = AssistantSource(
+            "note",
+            "reading-plan",
+            "读书与长期成长：工作繁忙时仍然能坚持的小计划与每周回顾",
+            "每周留下一个值得继续思考的问题，周末回看。",
+        )
+        val proposal = DiaryProposal(
+            "draft",
+            "2026-10-25",
+            "今天读完第三章，想记下几个问题。",
+            "今天读完第三章，留下几个值得继续思考的问题。周末再回看。",
+            "diary-entry",
+            1,
+        )
+        val message = AssistantMessage(
+            "answer",
+            "assistant",
+            "找到了一篇相关笔记，也准备好了今天的日记预览。",
+            sources = listOf(source),
+            proposals = listOf(proposal),
+            actionStates = mapOf(proposal.id to "pending"),
+        )
+        val conversation = AssistantConversation(
+            "reading",
+            "整理今天的阅读记录",
+            listOf(message),
+            scopes = setOf("diary", "notes"),
+            createdAt = 1,
+            updatedAt = 2,
+        )
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.3f)) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                    AssistantContent(
+                        AssistantState(true, listOf(conversation), conversation.id),
+                        model = "qwen-plus",
+                        endpoint = "dashscope.aliyuncs.com",
+                        configured = true,
+                        network = true,
+                    )
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("查看全文").assertIsDisplayed()
+        compose.onNodeWithContentDescription("对话历史").assertIsDisplayed()
+        compose.onNodeWithTag("assistant-input").assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(source.title, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse("A source title must wrap without dropping characters", layouts.single().hasVisualOverflow)
+    }
+
+    @Test fun multiStepTraceExpandsToShowToolSteps() {
+        val userMsg = AssistantMessage(
+            id = "u1",
+            role = "user",
+            text = "我过去一段时间的日记写得太机械化了，能帮我逐篇润色并整理重点吗？",
+        )
+        val steps = listOf(
+            AssistantToolStep("s1", "read_diaries_range", "回顾近期日记", detail = "近 14 天", status = "done", durationMs = 140),
+            AssistantToolStep("s2", "read_diary", "读取日记原文", detail = "2026-10-25", status = "done", durationMs = 45),
+        )
+        val aiMsg = AssistantMessage(
+            id = "a1",
+            role = "assistant",
+            text = "已经为你读完近两周的 12 篇日记。\n\n- **保留真实细节**：去掉流水账连接词，突出你当时的情绪与画面。\n- **分批预览修改**：每篇都会生成独立对比预览，你确认后才会保存。",
+            reasoning = "先按区间读取近 14 天日记概览，再并行读取每篇完整原文，避免遗漏上下文。",
+            steps = steps,
+            status = "complete",
+        )
+        val conv = AssistantConversation("triad", "日记润色", listOf(userMsg, aiMsg), createdAt = 1, updatedAt = 2)
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    AssistantState(true, listOf(conv), conv.id),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                )
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("已执行 2 步本地操作 · 已深度思考").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("回顾近期日记").assertIsDisplayed()
+    }
+
+    @Test fun assetSnapshotGenerativeCardDisplaysMetricsAndUndoReceipt() {
+        val assetCard = AssistantGenerativeCard(
+            id = "card-assets",
+            kind = "asset_snapshot",
+            title = "净资产 ¥286,420.50",
+            subtitle = "5 个活跃账户 · 本地记录",
+            metrics = listOf(
+                GenerativeCardMetric("总资产", "¥301,420.50"),
+                GenerativeCardMetric("总负债", "¥15,000.00"),
+                GenerativeCardMetric("较上次盘点", "+4,820.00", tone = "gain"),
+            ),
+            items = listOf(
+                GenerativeCardItem("a1", "招行储蓄卡", "活期现金", "¥128,420.50", kind = "account"),
+                GenerativeCardItem("a2", "沪深300定投", "投资账户", "¥173,000.00", kind = "account"),
+            ),
+            source = AssistantSource("assets", "overview", "资产总览"),
+        )
+        val todoCard = AssistantGenerativeCard(
+            id = "card-todos",
+            kind = "todo_list",
+            title = "待办清单 (2)",
+            subtitle = "点击勾选可直接完成/取消",
+            items = listOf(
+                GenerativeCardItem("t1", "提交 Q4 季度复盘", "今天 · 工作", important = true, checked = false, kind = "todo"),
+                GenerativeCardItem("t2", "缴纳房租与水电", "明天", checked = true, kind = "todo"),
+            ),
+        )
+        val receipt = AssistantExecutionReceipt(
+            id = "rcpt-1",
+            checkpointId = "cp-1",
+            kind = "record_bill",
+            title = "记一笔支出",
+            summary = "餐饮 -¥45.00 · 微信零钱 · 午饭",
+            sources = listOf(AssistantSource("account", "a1", "微信零钱")),
+        )
+        val msg = AssistantMessage(
+            id = "super-1",
+            role = "assistant",
+            text = "已为你核对当前净资产，并直接记好午饭支出，下方可随时撤回。",
+            cards = listOf(assetCard, todoCard),
+            receipts = listOf(receipt),
+            turnId = "turn-super",
+        )
+        val conv = AssistantConversation("super", "盘点并记账", listOf(msg), createdAt = 1, updatedAt = 2)
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                AssistantContent(
+                    AssistantState(true, listOf(conv), conv.id),
+                    model = "qwen-plus",
+                    endpoint = "dashscope.aliyuncs.com",
+                    configured = true,
+                    network = true,
+                )
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("净资产 ¥286,420.50").assertIsDisplayed()
+        compose.onNodeWithText("总资产").assertIsDisplayed()
+        compose.onNodeWithText("¥301,420.50").assertIsDisplayed()
+        compose.onNodeWithText("撤回").assertIsDisplayed()
     }
 
     private fun openDiarySource(c: AppContainer, date: java.time.LocalDate) {

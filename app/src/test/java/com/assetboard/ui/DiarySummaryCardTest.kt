@@ -5,18 +5,23 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.CloseTestContainers
 import com.assetboard.PinnedClock
 import com.assetboard.TestContainers
 import com.assetboard.data.AccountDraft
+import com.assetboard.data.DiarySession
 import com.assetboard.data.StocktakeEntry
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.TodoDraft
@@ -27,7 +32,9 @@ import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.diary.DiaryScreen
 import com.assetboard.ui.theme.AssetBoardTheme
 import kotlin.math.abs
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,8 +44,10 @@ import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h800dp-xxhdpi")
 class DiarySummaryCardTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
@@ -129,5 +138,58 @@ class DiarySummaryCardTest {
         compose.waitForIdle()
         assertFalse(c.settings.compactDiaryCard.value)
         compose.onNodeWithText("完成待办", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    @Config(sdk = [35], application = Application::class, qualifiers = "w320dp-h880dp-xxhdpi")
+    fun narrowDiaryHeaderStaysCompleteAndHabitsFold() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val today = AppClock.today()
+        runBlocking(c.gate.bound()) {
+            c.habits.toggle(Habit.SUPPLEMENTS)
+            c.habits.toggle(Habit.WORKOUT)
+            c.habits.toggle(Habit.WATER)
+            c.habits.add("读二十分钟", "book", 0xFF2A9D8F)
+            val s = DiarySession(c.diary, today, c.appScope + c.gate.bound())
+            s.open(null)
+            s.onInput("早上六点半起床，跑了五公里。")
+            s.saveNow()
+            s.close()
+        }
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalContainer provides c,
+                LocalDensity provides Density(LocalDensity.current.density, 1.3f),
+            ) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { DiaryScreen(null, {}, {}, {}, {}) }
+            }
+        }
+        compose.waitUntil(30_000) {
+            compose.onAllNodes(hasText("定位不可用 · 选城市")).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodes(hasText("3 / 6"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertTrue(
+            "Streak line should be removed from diary header",
+            compose.onAllNodesWithText("已连续记录", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+        )
+        for (expectedText in listOf("10月 · 周日", "定位不可用 · 选城市")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(expectedText, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            val last = layout.lineCount - 1
+            assertFalse("'$expectedText' must not ellipsize on narrow layout", layout.isLineEllipsized(last))
+            assertEquals(layout.layoutInput.text.length, layout.getLineEnd(last, visibleEnd = true))
+        }
+        compose.onNodeWithText("吃补剂").assertDoesNotExist()
+        compose.onNodeWithText("3 / 6", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("每日指标").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("吃补剂", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("每日指标").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("吃补剂").assertDoesNotExist()
     }
 }

@@ -89,6 +89,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.EventRepeat
@@ -96,11 +97,13 @@ import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.StickyNote2
-import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -130,7 +133,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -187,8 +189,10 @@ import com.assetboard.ui.components.rememberAmbient
 import com.assetboard.ui.components.rememberBackdrop
 import com.assetboard.ui.components.rememberSwipeGroup
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.DeckCard
 import com.assetboard.ui.components.CardDeckDialog
@@ -493,18 +497,38 @@ fun TodoHomeScreen(
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
     val dial: @Composable (Modifier, Boolean) -> Unit = { m, stacked ->
         if (compact) {
-            Row(m.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(m.fillMaxWidth().padding(end = 14.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 LazyRow(
                     Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     items(viewOrder) { destination ->
                         val key = ViewKey.of(destination)
-                        FilterChip(selected = selected == key, onClick = { selected = key }, label = { Text(destination.label) })
+                        SelectionPill(destination.label, selected = selected == key, onClick = { selected = key })
                     }
                 }
-                TextButton(onClick = { listsOpen = true }) { Text("清单") }
+                val cs = MaterialTheme.colorScheme
+                val listsSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .height(36.dp)
+                        .pressScale(listsSource, 0.95f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (list != null) cs.primary else cs.primaryContainer.copy(alpha = 0.78f))
+                        .border(0.75.dp, cs.primary.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .clickable(interactionSource = listsSource, indication = androidx.compose.foundation.LocalIndication.current) { listsOpen = true }
+                        .padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "清单",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (list != null) cs.onPrimary else cs.onPrimaryContainer,
+                    )
+                }
             }
         } else {
             val primary = MaterialTheme.colorScheme.primary
@@ -851,10 +875,9 @@ private fun InlineComposer(visible: Boolean, lists: List<TodoList>, defaults: Qu
             Modifier
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .fillMaxWidth()
-                .shadow(10.dp, shape, ambientColor = AppTheme.extra.heroStart.copy(alpha = 0.3f), spotColor = AppTheme.extra.heroStart.copy(alpha = 0.35f))
+                .glass(shape, glass, cs.primary.copy(alpha = 0.04f), elevation = 12.dp)
                 .clip(shape)
-                .background(cs.surfaceContainer)
-                .border(1.5.dp, cs.primary.copy(alpha = 0.45f), shape),
+                .border(1.2.dp, cs.primary.copy(alpha = 0.42f), shape),
         ) {
             key(defaults) {
                 QuickAddForm(lists, defaults, onSave = onSave, inline = true, onEmptyDone = onClose)
@@ -1001,6 +1024,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                                 blankTitle = c.gathered == t.id,
                                 onUndo = if (c.gathered == t.id) ({ c.onUngather(t.id) }) else null,
                                 focusItem = c.editingItem,
+                                shape = itemShape,
                             )
                             return@SwipeActionsBox
                         }
@@ -1200,13 +1224,37 @@ private fun ViewHeader(c: ViewContext) {
                                     Icon(Icons.Default.MoreHoriz, "清单菜单", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
                                 }
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem(text = { Text("新建分区") }, onClick = { menu = false; c.onSection("" to "") })
-                                DropdownMenuItem(text = { Text("编辑清单") }, onClick = { menu = false; c.onListMenu("rename") })
-                                DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; c.vm.moveList(c.list.id, -1) })
-                                DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; c.vm.moveList(c.list.id, 1) })
-                                DropdownMenuItem(text = { Text("归档（已完成）") }, onClick = { menu = false; c.onListMenu("archive") })
-                                DropdownMenuItem(text = { Text("删除清单", color = cs.error) }, onClick = { menu = false; c.onListMenu("delete") })
+                            DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(18.dp)) {
+                                DropdownMenuItem(
+                                    text = { Text("新建分区") },
+                                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                                    onClick = { menu = false; c.onSection("" to "") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("编辑清单") },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                    onClick = { menu = false; c.onListMenu("rename") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("上移") },
+                                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, null) },
+                                    onClick = { menu = false; c.vm.moveList(c.list.id, -1) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("下移") },
+                                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, null) },
+                                    onClick = { menu = false; c.vm.moveList(c.list.id, 1) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("归档（已完成）") },
+                                    leadingIcon = { Icon(Icons.Outlined.Archive, null) },
+                                    onClick = { menu = false; c.onListMenu("archive") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除清单", color = cs.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                                    onClick = { menu = false; c.onListMenu("delete") },
+                                )
                             }
                         }
                     }
@@ -1318,9 +1366,19 @@ fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onSave: (S
         onDismissRequest = onDismiss,
         modifier = Modifier.width(328.dp),
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text(title) },
-        text = { OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.width(280.dp)) },
-        confirmButton = { TextButton(onClick = { onSave(name) }, enabled = name.isNotBlank()) { Text("保存") } },
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            OutlinedTextField(
+                name, { name = it },
+                singleLine = true,
+                shape = FieldShape,
+                colors = glassFieldColors(),
+                modifier = Modifier.width(280.dp),
+            )
+        },
+        confirmButton = {
+            Button(onClick = { onSave(name) }, enabled = name.isNotBlank(), shape = RoundedCornerShape(50)) { Text("保存") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
@@ -1366,11 +1424,27 @@ private fun HeaderLine(line: Line.Header, modifier: Modifier, onRename: (String,
         if (line.sectionId != null) {
             Box {
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "分区菜单", Modifier.size(18.dp)) }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename(line.sectionId, line.title) })
-                    DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; onMove(line.sectionId, -1) })
-                    DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; onMove(line.sectionId, 1) })
-                    DropdownMenuItem(text = { Text("删除分区", color = cs.error) }, onClick = { menu = false; onDelete(line.sectionId) })
+                DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(18.dp)) {
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                        onClick = { menu = false; onRename(line.sectionId, line.title) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("上移") },
+                        leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, null) },
+                        onClick = { menu = false; onMove(line.sectionId, -1) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("下移") },
+                        leadingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, null) },
+                        onClick = { menu = false; onMove(line.sectionId, 1) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除分区", color = cs.error) },
+                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                        onClick = { menu = false; onDelete(line.sectionId) },
+                    )
                 }
             }
         }
@@ -1380,21 +1454,25 @@ private fun HeaderLine(line: Line.Header, modifier: Modifier, onRename: (String,
 @Composable
 private fun ListNotes(list: TodoList, today: LocalDate) {
     val cs = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(15.dp)
+    val shape = RoundedCornerShape(16.dp)
+    val tint = if (list.deadline != null) cs.error.copy(alpha = 0.045f) else cs.primary.copy(alpha = 0.035f)
     Column(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 3.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .fillMaxWidth()
+            .glass(shape, glass, tint = tint)
             .clip(shape)
-            .background(cs.surfaceContainerLow)
-            .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f), shape)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         list.deadline?.let {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.Event, null, tint = cs.error, modifier = Modifier.size(14.dp))
-                Text(Deadline.label(LocalDate.parse(it), rememberDeadlineNow()), style = MaterialTheme.typography.labelLarge, color = cs.error)
+                Text(
+                    Deadline.label(LocalDate.parse(it), rememberDeadlineNow()),
+                    style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                    color = cs.error,
+                )
             }
         }
         if (list.notes.isNotBlank()) {
@@ -1436,17 +1514,34 @@ private fun EmptyView(view: TodoView?, modifier: Modifier = Modifier) {
     }
     val style = view?.let { viewStyles.getValue(it) }
     val cs = MaterialTheme.colorScheme
+    val accent = style?.start ?: cs.primary
     Column(modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(64.dp).clip(CircleShape).background((style?.start ?: cs.primary).copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-            Icon(style?.icon ?: Icons.Outlined.FormatListBulleted, null, tint = style?.end ?: cs.primary, modifier = Modifier.size(30.dp))
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.08f))
+                .border(0.75.dp, accent.copy(alpha = 0.16f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(style?.icon ?: Icons.Outlined.FormatListBulleted, null, tint = style?.end ?: cs.primary, modifier = Modifier.size(26.dp))
+            }
         }
         Spacer(Modifier.height(14.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun ListEditDialog(list: TodoList, onDismiss: () -> Unit, onSave: (String, String, LocalDate?) -> Unit) {
+    val cs = MaterialTheme.colorScheme
     var name by rememberSaveable { mutableStateOf(list.name) }
     var notes by rememberSaveable { mutableStateOf(list.notes) }
     var deadline by rememberSaveable { mutableStateOf(list.deadline) }
@@ -1458,19 +1553,60 @@ private fun ListEditDialog(list: TodoList, onDismiss: () -> Unit, onSave: (Strin
         onDismissRequest = onDismiss,
         modifier = Modifier.width(328.dp),
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("编辑清单") },
+        title = { Text("编辑清单", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.width(280.dp))
-                OutlinedTextField(notes, { notes = it }, label = { Text("备注") }, minLines = 2, modifier = Modifier.width(280.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(deadline?.let { Deadline.label(LocalDate.parse(it), rememberDeadlineNow()) } ?: "没有截止日", modifier = Modifier.weight(1f))
+                OutlinedTextField(
+                    name, { name = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                    modifier = Modifier.width(280.dp),
+                )
+                OutlinedTextField(
+                    notes, { notes = it },
+                    label = { Text("备注") },
+                    minLines = 2,
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                    modifier = Modifier.width(280.dp),
+                )
+                Row(
+                    Modifier
+                        .width(280.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.surfaceContainerLow)
+                        .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .clickable { picking = true }
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Event,
+                        null,
+                        tint = if (deadline != null) cs.primary else cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        deadline?.let { Deadline.label(LocalDate.parse(it), rememberDeadlineNow()) } ?: "没有截止日",
+                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                        color = if (deadline != null) cs.onSurface else cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
                     TextButton(onClick = { picking = true }) { Text("选择") }
-                    if (deadline != null) TextButton(onClick = { deadline = null }) { Text("清除") }
+                    if (deadline != null) TextButton(onClick = { deadline = null }) { Text("清除", color = cs.error) }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(name, notes, deadline?.let(LocalDate::parse)) }, enabled = name.isNotBlank()) { Text("保存") } },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, notes, deadline?.let(LocalDate::parse)) },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(50),
+            ) { Text("保存") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
     if (picking) {

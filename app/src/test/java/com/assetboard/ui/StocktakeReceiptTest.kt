@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.hasScrollAction
@@ -122,5 +124,28 @@ class StocktakeReceiptTest {
         compose.onNodeWithText("查看全部记录").performClick()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("更晚的记录", substring = true))
         compose.onNodeWithText("更晚的记录", substring = true).assertExists()
+    }
+
+    @Test fun trendStepperNavigatesBetweenStocktakes() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val day = 86_400_000L
+        val now = AppClock.millis()
+        runBlocking(c.gate.bound()) {
+            val group = c.repository.createGroup("现金", false, 0)
+            val a = c.repository.createAccount(AccountDraft(group, "钱包"), now - 200 * day, 100_00, null)
+            for (i in 1..3) {
+                c.repository.createSnapshot(now - (4 - i) * 30 * day, listOf(StocktakeEntry(a, 100_00L + i * 25_00L)))
+            }
+        }
+        compose.waitUntil(10_000) { c.repository.ledger.value?.snapshots?.size == 3 }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { TrendScreen({}, {}, {}) }
+            }
+        }
+        compose.onNode(hasScrollAction()).performScrollToIndex(2)
+        compose.onNodeWithContentDescription("下一次盘点").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("上一次盘点").assertIsEnabled().performClick()
+        compose.onNodeWithContentDescription("下一次盘点").assertIsEnabled().performClick().assertIsNotEnabled()
     }
 }

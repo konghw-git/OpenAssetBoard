@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -98,6 +99,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -119,7 +121,9 @@ import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.HeaderAction
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.theme.AppTheme
 import java.time.LocalDate
 import com.assetboard.ui.components.verticalScrollWithIndicator
@@ -300,7 +304,7 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit) {
                                         DropdownMenu(
                                             expanded = moreOpen,
                                             onDismissRequest = { moreOpen = false },
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(18.dp),
                                         ) {
                                             DropdownMenuItem(
                                                 text = { Text("页内查找") },
@@ -799,15 +803,19 @@ fun TopicNameDialog(title: String, initial: String, onDismiss: () -> Unit, onSav
         onDismissRequest = onDismiss,
         modifier = Modifier.width(328.dp),
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             OutlinedTextField(
                 name, { name = it.take(com.assetboard.data.NoteRepository.TOPIC_NAME_MAX) },
                 label = { Text("主题名") }, placeholder = { Text("比如 投资、健身、读书") }, singleLine = true,
+                shape = FieldShape,
+                colors = glassFieldColors(),
                 modifier = Modifier.width(280.dp).focusRequester(focus),
             )
         },
-        confirmButton = { TextButton(onClick = { onSave(name) }, enabled = name.isNotBlank()) { Text("保存") } },
+        confirmButton = {
+            Button(onClick = { onSave(name) }, enabled = name.isNotBlank(), shape = RoundedCornerShape(50)) { Text("保存") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
@@ -826,8 +834,17 @@ private fun Gone(modifier: Modifier, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Text("这篇笔记已不在了", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
-        Text("它可能被删除了，30 天内可以在 设置 › 回收站 里恢复。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
-        TextButton(onClick = onBack) { Text("返回") }
+        Text(
+            "它可能被删除了，30 天内可以在 设置 › 回收站 里恢复。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = onBack, shape = RoundedCornerShape(50), modifier = Modifier.height(44.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("返回")
+        }
     }
 }

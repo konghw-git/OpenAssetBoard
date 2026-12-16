@@ -3,71 +3,60 @@ package com.assetboard.ui.account
 import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.assetboard.ui.components.FieldShape
-import com.assetboard.ui.components.glassFieldColors
-import com.assetboard.ui.components.GlassScaffold
-import com.assetboard.ui.components.glassBarColors
-import com.assetboard.ui.components.AccountAvatar
-import com.assetboard.ui.components.AccountIcons
-import com.assetboard.ui.components.CuratedIconPicker
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.AccountDraft
@@ -79,22 +68,33 @@ import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.AccountAvatar
+import com.assetboard.ui.components.CuratedIconPicker
 import com.assetboard.ui.components.DateField
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.RowDivider
-import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
+import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.SelectField
+import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.assetboard.ui.components.verticalScrollWithIndicator
 
 class AccountEditViewModel(
     private val container: AppContainer,
@@ -268,6 +268,7 @@ fun AccountEditScreen(
     ErrorDialog(error) { vm.error.value = null }
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
+    val currency = LocalCurrency.current
     val isNew = accountId == null
     val accountTint = extra.group(vm.group?.colorIndex ?: 0)
 
@@ -283,8 +284,20 @@ fun AccountEditScreen(
         topBar = {
             TopAppBar(
                 title = { Text(if (isNew) "新建账户" else "账户设置") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { TextButton(onClick = { vm.save(onCreated, onBack) }, enabled = vm.loaded && !vm.saving) { Text("保存") } },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
+                actions = {
+                    val saveSource = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = { vm.save(onCreated, onBack) },
+                        enabled = vm.loaded && !vm.saving,
+                        shape = RoundedCornerShape(50),
+                        interactionSource = saveSource,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 36.dp).pressScale(saveSource, 0.96f),
+                    ) {
+                        Text("保存", style = MaterialTheme.typography.labelLarge)
+                    }
+                },
                 colors = glassBarColors(),
             )
         },
@@ -313,8 +326,8 @@ fun AccountEditScreen(
                     SelectField(label = "账户分组", value = vm.group?.name ?: "请选择", onClick = { pickGroup = true })
                     Spacer(Modifier.height(12.dp))
                 }
-                // The tile next to the name is the account as the list will show it; picking an
-                // icon redraws it at once, so the picker needs no preview of its own.
+                // The tile next to the name is the account as the list will show it; a corner edit
+                // badge signals that tapping opens the icon picker.
                 val preview = Account(
                     id = "preview",
                     groupId = vm.groupId.orEmpty(),
@@ -326,22 +339,54 @@ fun AccountEditScreen(
                     createdAt = 0,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.clickable(interactionSource = null, indication = null) { iconOpen = !iconOpen }) {
-                        AccountAvatar(preview, accountTint, size = 48.dp)
+                    Box(
+                        Modifier
+                            .size(54.dp)
+                            .clickable(onClickLabel = "更换图标") { iconOpen = !iconOpen },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AccountAvatar(preview, accountTint, size = 50.dp)
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .offset(x = 2.dp, y = 2.dp)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(cs.surfaceContainer)
+                                .border(1.dp, cs.outlineVariant.copy(alpha = 0.6f), CircleShape)
+                                .padding(2.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Edit, null, tint = cs.onPrimary, modifier = Modifier.size(11.dp))
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
-                    OutlinedTextField(vm.name, { vm.name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.weight(1f), shape = FieldShape, colors = glassFieldColors())
+                    OutlinedTextField(
+                        vm.name,
+                        { vm.name = it },
+                        label = { Text("名称") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = FieldShape,
+                        colors = glassFieldColors(),
+                    )
                 }
                 if (isNew) {
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
-                        vm.baselineInput, { vm.baselineInput = it },
+                        vm.baselineInput,
+                        { vm.baselineInput = it },
                         label = { Text(if (vm.isLiability) "期初欠款" else if (vm.kind == AccountKind.INVESTMENT) "期初市值" else "期初余额") },
+                        prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                         singleLine = true,
                         isError = Money.parse(vm.baselineInput) == null,
+                        textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
-                        shape = FieldShape, colors = glassFieldColors(),
+                        shape = FieldShape,
+                        colors = glassFieldColors(),
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -350,7 +395,7 @@ fun AccountEditScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { iconOpen = !iconOpen }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("图标", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -371,8 +416,8 @@ fun AccountEditScreen(
                         IconPicker(vm.icon, accountTint) { vm.icon = it }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
                 if (!isNew) {
+                    Spacer(Modifier.height(10.dp))
                     SelectField(
                         label = "分组",
                         value = vm.group?.let { it.name + if (it.isLiability) "（负债）" else "" } ?: "请选择",
@@ -381,16 +426,13 @@ fun AccountEditScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Text("类型", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(AccountKind.NORMAL to "普通", AccountKind.INVESTMENT to "投资").forEachIndexed { i, (k, label) ->
-                        SegmentedButton(
-                            selected = vm.kind == k,
-                            onClick = { vm.chooseType(k) },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(label) }
-                    }
-                }
+                Spacer(Modifier.height(4.dp))
+                SegmentedControl(
+                    options = listOf(AccountKind.NORMAL, AccountKind.INVESTMENT),
+                    selected = vm.kind,
+                    label = { if (it == AccountKind.NORMAL) "普通" else "投资" },
+                    onSelect = { vm.chooseType(it) },
+                )
                 if (vm.kind == AccountKind.INVESTMENT) {
                     Text(
                         "投资账户会显示累计盈亏和净投入，可记申购、赎回、分红。",
@@ -414,12 +456,15 @@ fun AccountEditScreen(
                     if (vm.kind == AccountKind.INVESTMENT) {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
-                            vm.costInput, { vm.costInput = it },
+                            vm.costInput,
+                            { vm.costInput = it },
                             label = { Text("期初成本") },
+                            prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                             placeholder = { Text("留空则等于期初市值") },
                             supportingText = { Text("这笔钱当初实际投入了多少。填了，盈亏从买入时算起。") },
                             singleLine = true,
                             isError = vm.costInput.isNotBlank() && Money.parse(vm.costInput) == null,
+                            textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
@@ -434,8 +479,10 @@ fun AccountEditScreen(
                     ListRow(
                         title = Dates.dateTime(a.baselineAt),
                         subtitle = buildString {
-                            append((if (vm.isLiability) "欠款 " else "余额 ") + amount(Money.format(vm.baselineDisplay)))
-                            if (a.isInvestment && a.baselineCost != null) append(" · 成本 " + amount(Money.format(if (vm.isLiability) -a.baselineCost else a.baselineCost)))
+                            append((if (vm.isLiability) "欠款 " else "余额 ") + amount(currency.symbol + Money.format(vm.baselineDisplay)))
+                            if (a.isInvestment && a.baselineCost != null) {
+                                append(" · 成本 " + amount(currency.symbol + Money.format(if (vm.isLiability) -a.baselineCost else a.baselineCost)))
+                            }
                         },
                         trailing = { TextButton(onClick = { baselineDialog = true }) { Text("修改") } },
                     )
@@ -457,6 +504,7 @@ fun AccountEditScreen(
                         OutlinedTextField(
                             vm.cardTail, { t -> vm.cardTail = t.filter { it.isDigit() }.take(4) },
                             label = { Text("卡号后四位") }, singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
@@ -560,7 +608,7 @@ fun AccountEditScreen(
             title = { Text("停用账户？") },
             text = {
                 Text(
-                    "余额仍为 ${amount(Money.format(vm.balanceDisplay))}，停用后不计入净资产。" +
+                    "余额仍为 ${amount(currency.symbol + Money.format(vm.balanceDisplay))}，停用后不计入净资产。" +
                         "\n\n如果这笔钱已经转走，请先记一笔转出，否则净资产会凭空少掉这笔钱。",
                 )
             },
@@ -619,6 +667,8 @@ private fun IconPicker(selected: String?, tint: Color, onPick: (String?) -> Unit
 @Composable
 private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
     val a = vm.original ?: return
+    val cs = MaterialTheme.colorScheme
+    val currency = LocalCurrency.current
     var at by rememberSaveable { mutableStateOf(a.baselineAt) }
     var value by rememberSaveable { mutableStateOf(Money.toInput(vm.baselineDisplay)) }
     var cost by rememberSaveable {
@@ -632,7 +682,7 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
                 Text(
                     "期初只能前移。前移后，新期初到旧期初之间的申购、赎回需要补记；原期初记录保留为一条普通记录。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cs.onSurfaceVariant,
                 )
                 DateField(
                     label = "期初时间",
@@ -641,20 +691,26 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
                     maxDate = Dates.localDate(a.baselineAt),
                 )
                 OutlinedTextField(
-                    value, { value = it },
+                    value,
+                    { value = it },
                     label = { Text(if (vm.isLiability) "期初欠款" else "期初金额") },
+                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                     singleLine = true,
                     isError = Money.parse(value) == null,
+                    textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = FieldShape,
                     colors = glassFieldColors(),
                 )
                 if (a.isInvestment) {
                     OutlinedTextField(
-                        cost, { cost = it },
+                        cost,
+                        { cost = it },
                         label = { Text("期初成本") },
+                        prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                         placeholder = { Text("留空则等于期初金额") },
                         singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         shape = FieldShape,
                         colors = glassFieldColors(),

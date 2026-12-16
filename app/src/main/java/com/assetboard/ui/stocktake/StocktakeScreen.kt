@@ -533,7 +533,11 @@ private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
                             .padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                     if (ui.valid && diff != 0L) {
-                        val tone = if (diff > 0) auroraExtra.onAuroraGain else auroraExtra.onAuroraLoss
+                        val tone = when {
+                            hidden -> auroraExtra.onHeroMuted
+                            diff > 0 -> auroraExtra.onAuroraGain
+                            else -> auroraExtra.onAuroraLoss
+                        }
                         Text(
                             amount(Money.format(diff, signed = true)),
                             style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
@@ -742,7 +746,7 @@ private fun GroupSection(
             }
         }
         rows.forEachIndexed { i, r ->
-            if (i > 0) RowDivider(startIndent = 48.dp)
+            if (i > 0) RowDivider(startIndent = 44.dp)
             StockRowItem(r, onInput, fieldModifier(r))
         }
     }
@@ -786,12 +790,16 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                 runCatching { rowFocus.requestFocus() }
                 keyboard?.show()
             }
-            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
     ) {
         val fontScale = LocalDensity.current.fontScale
-        val stacked = maxWidth / fontScale < 285.dp
-        val narrow = maxWidth / fontScale < 330.dp
-        val fieldWidth = if (narrow) 120.dp else 132.dp
+        val stacked = maxWidth < 210.dp || maxWidth / fontScale < 185.dp
+        val compact = maxWidth < 300.dp || maxWidth / fontScale < 280.dp
+        val fieldWidth = if (maxWidth < 300.dp) {
+            (maxWidth * 0.39f).coerceIn(104.dp, 118.dp)
+        } else {
+            (maxWidth * 0.39f).coerceIn(104.dp, 134.dp)
+        }
 
         val identity: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -802,9 +810,9 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                         .clip(RoundedCornerShape(50))
                         .background(accentBarColor),
                 )
-                Spacer(Modifier.width(5.dp))
-                AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 28.dp)
-                Spacer(Modifier.width(9.dp))
+                Spacer(Modifier.width(4.dp))
+                AccountAvatar(r.account, extra.group(r.group?.colorIndex ?: 0), muted = !r.included, size = 26.dp)
+                Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -819,7 +827,7 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (!tag.isNullOrBlank() && !r.changed && !narrow) {
+                        if (!tag.isNullOrBlank() && !r.changed && !compact) {
                             Text(
                                 tag,
                                 style = MaterialTheme.typography.labelSmall,
@@ -852,11 +860,11 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                                 amount(Money.format(d, signed = true)),
                                 style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                                 fontWeight = FontWeight.SemiBold,
-                                color = extra.signed(d),
+                                color = if (hidden) cs.onSurfaceVariant else extra.signed(d),
                                 maxLines = 1,
                             )
                         }
-                    } else if (!r.included && narrow) {
+                    } else if (!r.included && compact) {
                         Text(
                             "不计入",
                             style = MaterialTheme.typography.labelSmall,
@@ -888,7 +896,7 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                 value = r.input,
                 onValueChange = { onInput(r.account.id, it) },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle).copy(
+                textStyle = MaterialTheme.typography.bodyMedium.merge(NumberStyle).copy(
                     fontWeight = FontWeight.SemiBold,
                     color = if (invalid) cs.error else cs.onSurface,
                     textAlign = TextAlign.End,
@@ -900,13 +908,13 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                 modifier = modifier
                     .focusRequester(rowFocus)
                     .then(fieldModifier)
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = 36.dp)
                     .semantics { contentDescription = "${r.account.name}金额" }
                     .onFocusChanged { focused = it.isFocused }
                     .clip(fieldShape)
                     .background(fieldFill)
                     .border(borderWidth, fieldBorder, fieldShape)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 decorationBox = { inner ->
                     Row(
                         Modifier.fillMaxWidth(),
@@ -916,9 +924,9 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                             Text(
                                 currency.symbol,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant.copy(alpha = 0.60f),
+                                color = cs.onSurfaceVariant.copy(alpha = 0.62f),
                                 maxLines = 1,
-                                modifier = Modifier.padding(end = 3.dp),
+                                modifier = Modifier.padding(end = 2.dp),
                             )
                         }
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { inner() }
@@ -934,7 +942,7 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                 editor(Modifier.fillMaxWidth().padding(start = 8.dp))
             } else {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

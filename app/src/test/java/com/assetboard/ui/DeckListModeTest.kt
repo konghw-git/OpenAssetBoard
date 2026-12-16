@@ -2,6 +2,7 @@ package com.assetboard.ui
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,6 +16,7 @@ import com.assetboard.data.ThemeMode
 import com.assetboard.ui.components.CardDeckContent
 import com.assetboard.ui.components.DeckCard
 import com.assetboard.ui.components.UndoEvent
+import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.AssetBoardTheme
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -175,5 +177,43 @@ class DeckListModeTest {
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) { undone }
         assertTrue(undone)
+    }
+
+    /** Data can arrive after the dialog opens; a deck that ends up with more than six still pages. */
+    @Test fun aDeckThatLoadsLateStillOpensAsAPage() {
+        val loaded = mutableStateOf(false)
+        compose.setContent {
+            AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                val cards = if (loaded.value) {
+                    (0 until 7).map { i ->
+                        DeckCard(
+                            key = "t$i",
+                            title = "主题$i",
+                            count = i,
+                            accent = AppTheme.extra.group(i % 4),
+                            footnote = null,
+                            previewEmpty = "里面还没有内容",
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                CardDeckContent(
+                    title = "主题",
+                    cards = cards,
+                    selected = null,
+                    onPick = {},
+                    onDismiss = {},
+                    hint = "左右滑动挑一张主题，点一下筛选",
+                    listHint = "点一行筛选",
+                    createLabel = "新建主题",
+                    onCreate = {},
+                )
+            }
+        }
+        compose.runOnIdle { loaded.value = true }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("点一行筛选")).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 }

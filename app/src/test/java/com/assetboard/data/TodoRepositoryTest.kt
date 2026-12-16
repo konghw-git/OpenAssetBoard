@@ -649,4 +649,28 @@ class TodoRepositoryTest {
             TodoInvariants.checkTodoRefs(row, mapOf(l1 to f.db.todoDao().list(l1)!!, l2 to f.db.todoDao().list(l2)!!), mapOf(s to f.db.todoDao().section(s)!!), emptyMap())
         }
     }
+
+    @Test fun markingImportantAutoPinsTodoToTopAndStillAllowsManualReorder() = f.run {
+        val d = date("2026-10-20")
+        val a = repo.create(TodoDraft("第一条", planDate = d))
+        val b = repo.create(TodoDraft("第二条", planDate = d))
+        val c = repo.create(TodoDraft("第三条", planDate = d))
+        assertEquals(listOf(a, b, c), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
+
+        // Marking the third item important moves it straight to the top.
+        repo.setImportant(c, true)
+        assertEquals(listOf(c, a, b), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
+
+        // Marking another item important moves it above the earlier pinned item.
+        repo.setImportant(b, true)
+        assertEquals(listOf(b, c, a), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
+
+        // Normal new todos still go to the bottom below pinned items.
+        val g = repo.create(TodoDraft("普通新待办", planDate = d))
+        assertEquals(listOf(b, c, a, g), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
+
+        // Manual drag reorder continues to work cleanly even with negative sort orders.
+        repo.reorder(listOf(a, b, c, g))
+        assertEquals(listOf(a, b, c, g), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
+    }
 }

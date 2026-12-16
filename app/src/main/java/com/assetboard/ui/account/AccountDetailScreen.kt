@@ -1,8 +1,16 @@
 package com.assetboard.ui.account
 
 import com.assetboard.domain.AppClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,15 +23,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CallMade
 import androidx.compose.material.icons.filled.CallReceived
@@ -31,26 +41,24 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CreditScore
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,57 +67,67 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.assetboard.ui.components.GlassScaffold
-import com.assetboard.ui.components.glassBarColors
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.FlowKind
+import com.assetboard.domain.BillCategory
 import com.assetboard.domain.Bills
-import com.assetboard.ui.bill.BillSheet
-import com.assetboard.ui.bill.billViewModel
-import com.assetboard.ui.components.GlassSnackbarHost
-import com.assetboard.ui.components.UndoMessages
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Ledger
 import com.assetboard.domain.LedgerData
+import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
 import com.assetboard.domain.SeriesPoint
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.bill.BillSheet
+import com.assetboard.ui.bill.CategoryDot
+import com.assetboard.ui.bill.billViewModel
 import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.ChartPoint
 import com.assetboard.ui.components.ChartRange
 import com.assetboard.ui.components.ChartSeries
+import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.Dot
+import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.LineChart
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.MASKED
 import com.assetboard.ui.components.MoneyText
-import com.assetboard.ui.components.amount
-import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.RangeChips
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.UndoMessages
+import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.appear
+import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
-import com.assetboard.ui.components.scrollIndicator
-import androidx.compose.foundation.lazy.rememberLazyListState
+import com.assetboard.ui.theme.OnAurora
+import kotlinx.coroutines.launch
 
 enum class EntryType { BASELINE, STOCKTAKE, VALUATION, FLOW }
 
@@ -130,6 +148,8 @@ data class TimelineEntry(
     val snapshotId: String? = null,
     /** A 记账 entry, edited on its sheet rather than the flow page. */
     val bill: Boolean = false,
+    /** Bill category visual when [bill] is true. */
+    val billCategory: BillCategory? = null,
 )
 
 data class AccountDetail(
@@ -178,12 +198,13 @@ fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false):
     }
     val flowEntries = l.flowsOf(a.id).map { f ->
         if (f.kind.isBill) {
+            val cat = Bills.category(f)
             return@map TimelineEntry(
                 key = "f" + f.id, at = f.at, type = EntryType.FLOW,
-                title = f.kind.label + " · " + Bills.category(f).label,
+                title = f.kind.label + " · " + cat.label,
                 subtitle = f.note?.takeIf { it.isNotBlank() },
                 amount = l.toDisplay(a.id, Ledger.flowDelta(f, a.id)),
-                delta = null, netEffect = null, flowId = f.id, bill = true,
+                delta = null, netEffect = null, flowId = f.id, bill = true, billCategory = cat,
             )
         }
         val outgoing = f.fromAccountId == a.id
@@ -269,6 +290,8 @@ fun AccountDetailScreen(
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    ErrorDialog(actionError) { actionError = null }
     if (recording) BillSheet(null, billVm, onDismiss = { recording = false }, presetAccount = accountId)
     billEditing?.let { id ->
         val f = ledger?.flows?.firstOrNull { it.id == id }
@@ -279,12 +302,12 @@ fun AccountDetailScreen(
         topBar = {
             TopAppBar(
                 title = { Text(detail?.account?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
-                    IconButton(onClick = onEdit) { Icon(Icons.Default.Tune, "账户设置") }
+                    HeaderAction(Icons.Default.Tune, "账户设置", onEdit)
                     if (detail != null) {
                         Box {
-                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
+                            HeaderAction(Icons.Default.MoreVert, "更多操作", { menuOpen = true })
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text(if (detail.account.isDisabled) "重新启用" else "停用账户") },
@@ -293,6 +316,7 @@ fun AccountDetailScreen(
                                         val nextDisabled = !detail.account.isDisabled
                                         scope.launch(container.gate.bound()) {
                                             runCatching { container.repository.setDisabled(accountId, nextDisabled) }
+                                                .onFailure { actionError = (it as? LedgerException)?.message ?: "更改账户状态失败，请稍后重试" }
                                         }
                                     },
                                 )
@@ -334,21 +358,23 @@ fun AccountDetailScreen(
         val barState = rememberLazyListState()
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).scrollIndicator(barState), state = barState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (interval == null) {
-                item { HeaderCard(d) }
+                item { Box(Modifier.appear(0)) { HeaderCard(d) } }
                 item {
-                    ActionsCard(actionsFor(d)) { a ->
-                        when {
-                            a.bill -> recording = true
-                            a.flowKind == null -> onNewValuation()
-                            else -> onNewFlow(a.flowKind.name)
+                    Box(Modifier.appear(1)) {
+                        ActionsCard(actionsFor(d)) { a ->
+                            when {
+                                a.bill -> recording = true
+                                a.flowKind == null -> onNewValuation()
+                                else -> onNewFlow(a.flowKind.name)
+                            }
                         }
                     }
                 }
-                item { ChartCard(d) }
+                item { Box(Modifier.appear(2)) { ChartCard(d) } }
             }
             item(key = "records-heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -363,6 +389,7 @@ fun AccountDetailScreen(
                         if (!allDates) Text(
                             "${Dates.dateTime(period.first)} 盘点后，至 ${Dates.dateTime(period.last)}",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
                     if (showFilters) SegmentedControl(
@@ -378,15 +405,20 @@ fun AccountDetailScreen(
                     )
                 }
             }
-            items(records, key = { it.key }, contentType = { "account-record" }) { e ->
-                SectionCard(contentPadding = PaddingValues(0.dp)) {
-                    TimelineRow(e) {
-                        when {
-                            e.type == EntryType.BASELINE -> onEdit()
-                            e.bill -> billEditing = e.flowId
-                            e.flowId != null -> onOpenFlow(e.flowId)
-                            e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
-                            e.valuationId != null -> onOpenValuation(e.valuationId)
+            if (records.isNotEmpty()) {
+                item(key = "timeline") {
+                    SectionCard(Modifier.appear(3), contentPadding = PaddingValues(0.dp)) {
+                        records.forEachIndexed { idx, e ->
+                            if (idx > 0) RowDivider(startIndent = 64.dp)
+                            TimelineRow(e) {
+                                when {
+                                    e.type == EntryType.BASELINE -> onEdit()
+                                    e.bill -> billEditing = e.flowId
+                                    e.flowId != null -> onOpenFlow(e.flowId)
+                                    e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
+                                    e.valuationId != null -> onOpenValuation(e.valuationId)
+                                }
+                            }
                         }
                     }
                 }
@@ -404,29 +436,26 @@ fun AccountDetailScreen(
     }
 
     if (confirmDelete && detail != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("彻底删除「${detail.account.name}」？") },
-            text = {
-                Text(
-                    "将删除该账户及其所有估值与单边收支记录；与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户余额不受影响。",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDelete = false
-                        val name = detail.account.name
-                        scope.launch(container.gate.bound()) {
-                            runCatching { container.repository.deleteAccountCascade(accountId) }.onSuccess {
-                                container.announce("已删除账户「${name.take(12)}」")
-                                onDeleted()
-                            }
+        ConfirmDialog(
+            title = "彻底删除「${detail.account.name}」？",
+            text = "将删除该账户及其所有估值与单边收支记录；与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户余额不受影响。",
+            confirmLabel = "彻底删除",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                val name = detail.account.name
+                scope.launch(container.gate.bound()) {
+                    runCatching { container.repository.deleteAccountCascade(accountId) }
+                        .onSuccess {
+                            container.announce("已删除账户「${name.take(12)}」")
+                            onDeleted()
                         }
-                    },
-                ) { Text("彻底删除", color = cs.error) }
+                        .onFailure {
+                            actionError = (it as? LedgerException)?.message ?: "删除账户失败，请稍后重试"
+                        }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+            onDismiss = { confirmDelete = false },
         )
     }
 }
@@ -434,32 +463,85 @@ fun AccountDetailScreen(
 @Composable
 private fun HeaderCard(d: AccountDetail) {
     val extra = AppTheme.extra
+    val aurora = extra.aurora
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val color = extra.group(d.group?.colorIndex ?: 0)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .auroraSurface(MaterialTheme.shapes.extraLarge, aurora)
+            .drawBehind {
+                val glow = Offset(size.width * 0.88f, size.height * 0.14f)
+                val radius = size.width.coerceAtLeast(1f) * 0.72f
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(color.copy(alpha = if (dark) 0.18f else 0.11f), Color.Transparent),
+                        glow,
+                        radius,
+                    ),
+                    radius,
+                    glow,
+                )
+            }
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+    ) {
+        OnAurora { HeaderCardContent(d, color) }
+    }
+}
+
+@Composable
+private fun HeaderCardContent(d: AccountDetail, color: Color) {
+    val extra = AppTheme.extra
+    val aurora = extra.aurora
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val hairline = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101917).copy(alpha = 0.08f)
     var showInfo by rememberSaveable { mutableStateOf(false) }
-    SectionCard(contentPadding = PaddingValues(20.dp)) {
+
+    Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AccountAvatar(d.account, color, size = 48.dp, muted = d.account.isDisabled)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(d.account.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                d.account.purpose?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
+            AccountAvatar(d.account, color, size = 44.dp, muted = d.account.isDisabled)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val tags = buildList {
+                    d.group?.let { add(it.name) }
+                    if (d.account.isDisabled) add("已停用") else if (!d.account.includeInTotal) add("不计入净资产")
+                    d.account.lockedUntil?.let { until ->
+                        val days = Dates.daysBetween(AppClock.millis(), until)
+                        add(if (days > 0) "锁定剩 $days 天" else "已解锁")
+                    }
+                }
+                if (tags.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        tags.forEach { tag ->
+                            Text(
+                                tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.onHeroMuted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(aurora.pane)
+                                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                val sub = listOfNotNull(d.account.purpose, d.account.institution).joinToString(" · ")
+                if (sub.isNotEmpty()) {
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = extra.onHeroMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (d.account.isInvestment && d.pnl != null && d.invested != null) {
-                IconButton(onClick = { showInfo = !showInfo }) { Icon(Icons.Outlined.Info, "口径说明", tint = cs.onSurfaceVariant) }
+                IconButton(onClick = { showInfo = !showInfo }) {
+                    Icon(Icons.Outlined.Info, "口径说明", tint = extra.onHeroMuted)
+                }
             }
         }
-        val details = buildList {
-            d.group?.let { add(it.name) }
-            if (d.account.isDisabled) add("已停用") else if (!d.account.includeInTotal) add("不计入净资产")
-            d.account.lockedUntil?.let { until ->
-                val days = Dates.daysBetween(AppClock.millis(), until)
-                add(if (days > 0) "锁定至 ${Dates.date(until)} · 还剩 $days 天" else "已于 ${Dates.date(until)} 解锁")
-            }
-        }
-        if (details.isNotEmpty()) Text(details.joinToString(" · "), Modifier.padding(top = AppTheme.spacing.sm),
-            style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Text(
             when {
                 d.account.isInvestment -> "当前市值"
@@ -467,30 +549,77 @@ private fun HeaderCard(d: AccountDetail) {
                 else -> "当前余额"
             },
             style = MaterialTheme.typography.labelLarge,
-            color = cs.onSurfaceVariant,
+            color = extra.onHeroMuted,
         )
-        Text(amount(Money.format(d.balance)), style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
-            maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = MaterialTheme.typography.displaySmall.fontSize))
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
+            if (!hidden) {
+                Text(
+                    currency.symbol,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = extra.onHeroMuted,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 5.dp, end = 4.dp),
+                )
+            }
+            Text(
+                amount(Money.format(d.balance)),
+                style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
+                color = extra.onHero,
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 36.sp),
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (d.account.isInvestment && d.pnl != null && d.invested != null) {
             Spacer(Modifier.height(12.dp))
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.xl),
-                verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm)) {
-                Column(Modifier.widthIn(min = 100.dp)) {
-                    Text("累计盈亏", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    MoneyText(d.pnl, style = MaterialTheme.typography.titleLarge, color = if (LocalHideAmounts.current) cs.onSurface else extra.signed(d.pnl), signed = true)
+            Box(Modifier.fillMaxWidth().height(0.65.dp).background(hairline))
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(aurora.pane)
+                        .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text("累计盈亏", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted)
+                    MoneyText(
+                        d.pnl,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (hidden || d.pnl == 0L) extra.onHero else extra.signed(d.pnl),
+                        signed = true,
+                        fontWeight = FontWeight.SemiBold,
+                        showCurrency = true,
+                    )
                 }
-                Column {
-                    Text("净投入", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    MoneyText(d.invested, style = MaterialTheme.typography.titleLarge)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(aurora.pane)
+                        .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text("净投入", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted)
+                    MoneyText(
+                        d.invested,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = extra.onHero,
+                        fontWeight = FontWeight.SemiBold,
+                        showCurrency = true,
+                    )
                 }
             }
-            if (showInfo) {
+            AnimatedVisibility(showInfo, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 Text(
                     "累计盈亏 = 当前市值 − 净投入。净投入 = 期初成本 + 之后的申购 − 赎回 − 现金分红，手续费算作成本。" +
                         "前提是这些流水都记全了：漏记一笔申购，会显示成等额盈利。净投入可能为负，所以这里不显示收益率。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
+                    color = extra.onHeroMuted,
+                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
         }
@@ -500,25 +629,55 @@ private fun HeaderCard(d: AccountDetail) {
 @Composable
 private fun ActionsCard(actions: List<QuickAction>, onClick: (QuickAction) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    SectionCard(contentPadding = PaddingValues(AppTheme.spacing.sm)) {
+    val dark = cs.background.luminance() < 0.5f
+    SectionCard(contentPadding = PaddingValues(10.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = AppTheme.spacing.xs
-            val minWidth = maxOf(56.dp, 56.dp * LocalDensity.current.fontScale)
+            val gap = 8.dp
+            val minWidth = maxOf(58.dp, 58.dp * LocalDensity.current.fontScale)
             val columns = ((maxWidth + gap) / (minWidth + gap)).toInt().coerceIn(1, actions.size)
-            Column(verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 actions.chunked(columns).forEach { group ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         group.forEach { a ->
                             val principal = a == actions.first()
+                            val source = remember { MutableInteractionSource() }
+                            val tileShape = RoundedCornerShape(14.dp)
+                            val bg = when {
+                                principal -> cs.primary.copy(alpha = if (dark) 0.22f else 0.12f)
+                                else -> cs.onSurface.copy(alpha = if (dark) 0.055f else 0.035f)
+                            }
+                            val rim = when {
+                                principal -> cs.primary.copy(alpha = if (dark) 0.42f else 0.28f)
+                                else -> cs.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)
+                            }
                             Column(
-                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                                    .background(if (principal) cs.primaryContainer else Color.Transparent)
-                                    .clickable { onClick(a) }.heightIn(min = 48.dp).padding(vertical = AppTheme.spacing.sm),
+                                Modifier
+                                    .weight(1f)
+                                    .pressScale(source, 0.95f)
+                                    .clip(tileShape)
+                                    .background(bg)
+                                    .border(0.65.dp, rim, tileShape)
+                                    .clickable(interactionSource = source, indication = LocalIndication.current) { onClick(a) }
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 4.dp, vertical = 9.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                             ) {
-                                Icon(a.icon, null, tint = if (principal) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.height(gap))
-                                Text(a.label, style = MaterialTheme.typography.labelMedium, color = if (principal) cs.onPrimaryContainer else cs.onSurface)
+                                Icon(
+                                    a.icon,
+                                    null,
+                                    tint = if (principal) cs.primary else cs.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    a.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (principal) cs.primary else cs.onSurface,
+                                    fontWeight = if (principal) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
@@ -539,18 +698,18 @@ private fun ChartCard(d: AccountDetail) {
     LaunchedEffect(range) { selected = null }
     val points = remember(d.series, range) { range.filter(d.series, { it.at }) }
     val valueColor = extra.group(d.group?.colorIndex ?: 0)
-    SectionCard(contentPadding = PaddingValues(20.dp)) {
+    SectionCard(contentPadding = PaddingValues(18.dp)) {
         val shown = selected?.let { points.getOrNull(it) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (shown != null) Dates.date(shown.at) else if (d.account.isInvestment) "市值与净投入" else "余额变化",
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f),
             )
             if (shown != null) {
                 Column(horizontalAlignment = Alignment.End) {
-                    MoneyText(shown.value, style = MaterialTheme.typography.titleSmall, color = valueColor)
-                    shown.invested?.let { MoneyText(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant) }
+                    MoneyText(shown.value, style = MaterialTheme.typography.titleSmall, color = valueColor, showCurrency = true)
+                    shown.invested?.let { MoneyText(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, showCurrency = true) }
                 }
             }
         }
@@ -578,6 +737,7 @@ private fun ChartCard(d: AccountDetail) {
 private fun TimelineRow(e: TimelineEntry, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
     val (icon, tint) = when (e.type) {
         EntryType.BASELINE -> Icons.Default.Flag to cs.secondary
         EntryType.STOCKTAKE -> Icons.Default.Checklist to cs.primary
@@ -585,14 +745,18 @@ private fun TimelineRow(e: TimelineEntry, onClick: () -> Unit) {
         EntryType.FLOW -> Icons.Default.SwapHoriz to cs.onSurfaceVariant
     }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+        if (e.billCategory != null) {
+            CategoryDot(e.billCategory, 36.dp)
+        } else {
+            Box(Modifier.size(36.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+            }
         }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(e.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(Dates.dateTime(e.at), e.subtitle).joinToString(" · "),
@@ -612,7 +776,7 @@ private fun TimelineRow(e: TimelineEntry, onClick: () -> Unit) {
                     Text(
                         amount(Money.format(e.delta, signed = true)),
                         style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                        color = e.netEffect?.let { extra.signed(it) } ?: Color.Unspecified,
+                        color = if (hidden) cs.onSurfaceVariant else e.netEffect?.let { extra.signed(it) } ?: Color.Unspecified,
                     )
                 }
             }

@@ -250,9 +250,13 @@ class TodoRepository(
         if (t.notes != notes) save(t.copy(notes = notes).bump(seq = false))
     }
 
+    /** Marking a todo important automatically pins it to the top of its views via sortOrder. */
     suspend fun setImportant(id: String, important: Boolean) = tx {
         val t = live(id)
-        if (t.important != important) save(t.copy(important = important).bump(seq = false))
+        if (t.important != important) {
+            val next = if (important) t.copy(important = true, sortOrder = dao.minTodoOrder() - 1) else t.copy(important = false)
+            save(next.bump(seq = false))
+        }
     }
 
     /** Plan date and reminder time; setting a date clears "someday". */
@@ -308,7 +312,7 @@ class TodoRepository(
         ensure(t.kind != TodoKind.COMPLETION) { "完成记录不能移动" }
         if (listId != null) ensure(dao.list(listId)?.deletedAt == null) { "清单不存在" }
         val section = sectionId?.let { dao.section(it) }?.takeIf { it.deletedAt == null && it.listId == listId }
-        save(t.copy(listId = listId, sectionId = section?.id, sortOrder = dao.maxTodoOrder() + 1).bump(seq = false))
+        save(t.copy(listId = listId, sectionId = section?.id, sortOrder = if (t.important) dao.minTodoOrder() - 1 else dao.maxTodoOrder() + 1).bump(seq = false))
     }
 
     /**

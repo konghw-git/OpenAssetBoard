@@ -1,6 +1,9 @@
 package com.assetboard.ui.record
 
 import com.assetboard.domain.AppClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,42 +13,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.assetboard.ui.components.FieldShape
-import com.assetboard.ui.components.glassFieldColors
-import com.assetboard.ui.components.GlassScaffold
-import com.assetboard.ui.components.glassBarColors
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
-import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
 import com.assetboard.ui.ActionViewModel
@@ -53,18 +53,26 @@ import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.CalcKeys
 import com.assetboard.ui.components.ConfirmDialog
-import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.DateField
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.LocalCurrency
+import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.assetboard.ui.components.verticalScrollWithIndicator
 
 class ValuationEditViewModel(
     private val container: AppContainer,
@@ -84,6 +92,10 @@ class ValuationEditViewModel(
     var at by mutableStateOf(AppClock.millis())
     var input by mutableStateOf("")
     var note by mutableStateOf("")
+
+    /** A second tap while the first is still writing would create a duplicate valuation. */
+    var saving by mutableStateOf(false)
+        private set
 
     init {
         viewModelScope.launch {
@@ -116,7 +128,9 @@ class ValuationEditViewModel(
     }
 
     fun save(onDone: () -> Unit) {
-        action(onDone) {
+        if (saving) return
+        saving = true
+        action(onSuccess = onDone, onFailure = { saving = false }) {
             val value = Money.parse(input) ?: throw LedgerException("金额格式不对")
             if (valuationId == null) repo.addValuation(accountId, at, value, note)
             else repo.updateValuation(valuationId, at, value, note)
@@ -137,7 +151,10 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
     ErrorDialog(error) { vm.error.value = null }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
+    val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     val a = vm.account
     val noun = when {
         a?.isInvestment == true -> "市值"
@@ -149,8 +166,20 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
         topBar = {
             TopAppBar(
                 title = { Text(if (valuationId == null) "更新$noun" else "编辑记录") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { TextButton(onClick = { vm.save(onBack) }, enabled = vm.loaded && !vm.isBaseline) { Text("保存") } },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
+                actions = {
+                    val saveSource = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = { vm.save(onBack) },
+                        enabled = vm.loaded && !vm.isBaseline && !vm.saving,
+                        shape = RoundedCornerShape(50),
+                        interactionSource = saveSource,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 36.dp).pressScale(saveSource, 0.96f),
+                    ) {
+                        Text("保存", style = MaterialTheme.typography.labelLarge)
+                    }
+                },
                 colors = glassBarColors(),
             )
         },
@@ -171,7 +200,13 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
             return@GlassScaffold
         }
         Column(
-            Modifier.fillMaxSize().padding(padding).imePadding().verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 16.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .imePadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SectionCard {
@@ -193,6 +228,7 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                     value = vm.input,
                     onValueChange = { vm.input = it },
                     label = { Text(noun) },
+                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.titleLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                     singleLine = true,
                     isError = Money.parse(vm.input) == null,
                     enabled = !vm.isBaseline,
@@ -206,12 +242,28 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                 val implied = vm.implied()
                 val parsed = Money.parse(vm.input)
                 if (implied != null) {
-                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("此前推算 ${amount(Money.format(implied))}", style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant)
+                    val previewShape = RoundedCornerShape(14.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .clip(previewShape)
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.055f else 0.035f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), previewShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "此前推算 ${amount(currency.symbol + Money.format(implied))}",
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (parsed != null && parsed != implied) {
                             val d = parsed - implied
+                            val tone = if (hidden) cs.onSurfaceVariant else extra.signed(if (vm.isLiability) -d else d)
                             Spacer(Modifier.width(8.dp))
-                            Pill(amount(Money.format(d, signed = true)), extra.signed(if (vm.isLiability) -d else d))
+                            Pill(amount(Money.format(d, signed = true)), tone)
                         }
                     }
                 }
@@ -228,7 +280,15 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                     },
                 )
                 Spacer(Modifier.height(4.dp))
-                OutlinedTextField(vm.note, { vm.note = it }, label = { Text("备注") }, enabled = !vm.isBaseline, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
+                OutlinedTextField(
+                    vm.note,
+                    { vm.note = it },
+                    label = { Text("备注") },
+                    enabled = !vm.isBaseline,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                )
             }
             if (valuationId != null && !vm.inStocktake && !vm.isBaseline) {
                 SectionCard {

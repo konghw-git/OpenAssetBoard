@@ -2,7 +2,11 @@ package com.assetboard.ui
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -12,6 +16,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.AppContainer
@@ -24,8 +30,10 @@ import com.assetboard.domain.AppClock
 import com.assetboard.ui.stocktake.StocktakeScreen
 import com.assetboard.ui.stocktake.StocktakeViewModel
 import com.assetboard.ui.theme.AssetBoardTheme
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -133,5 +141,46 @@ class StocktakeEntryTest {
         open(3)
         compose.onNodeWithText("账户2").performClick()
         compose.onNodeWithContentDescription("账户2金额").assertIsFocused()
+    }
+
+    @Test fun accountRowStaysSingleHorizontalRowAtScaledFontOnCompactPhone() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            val group = c.repository.createGroup("现金", false, 0)
+            c.repository.createAccount(AccountDraft(group, "测试账户"), AppClock.millis() - 86_400_000L, 123_45L, null)
+        }
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(
+                LocalContainer provides c,
+                LocalDensity provides Density(density, fontScale = 1.2f),
+            ) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) {
+                    Box(Modifier.width(340.dp)) {
+                        vm = viewModel(key = "stocktake-null") { StocktakeViewModel(c, null) }
+                        StocktakeScreen(null, {})
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) { compose.runOnIdle { ::vm.isInitialized && vm.ui.value.loaded } }
+        val nameBounds = compose.onNodeWithText("测试账户", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val fieldBounds = compose.onNodeWithContentDescription("测试账户金额", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Amount input should sit horizontally to the right of the account name (field.left=${fieldBounds.left}, name.left=${nameBounds.left})",
+            fieldBounds.left > nameBounds.left,
+        )
+        assertTrue(
+            "Amount input and account name should align on the same row (field.y=${fieldBounds.center.y}, name.y=${nameBounds.center.y}, name.h=${nameBounds.height})",
+            abs(fieldBounds.center.y - nameBounds.center.y) < nameBounds.height * 1.5f,
+        )
+    }
+
+    @Test fun calcKeysShowFormattedSum() {
+        open()
+        val field = compose.onAllNodes(hasSetTextAction())[0]
+        field.performClick()
+        field.performTextReplacement("12000+350")
+        compose.onNodeWithText("= 12,350.00").assertExists()
     }
 }

@@ -1,94 +1,140 @@
 package com.assetboard.ui.todo
 
 import com.assetboard.domain.todo.Deadline
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material.icons.outlined.DragHandle
-
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.FormatListBulleted
-import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
-import com.assetboard.data.TimeChange
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.key
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.AppContainer
-import com.assetboard.data.ChecklistItem
 import com.assetboard.data.CalendarChoice
 import com.assetboard.data.CalendarEvent
 import com.assetboard.data.CalendarExporter
 import com.assetboard.data.CalendarLink
+import com.assetboard.data.ChecklistItem
+import com.assetboard.data.TimeChange
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoKind
 import com.assetboard.data.TodoList
@@ -97,30 +143,39 @@ import com.assetboard.data.UndoOutcome
 import com.assetboard.domain.Dates
 import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.domain.todo.IntervalUnit
-import com.assetboard.domain.todo.ReminderState
-import androidx.compose.material.icons.outlined.NotificationsActive
 import com.assetboard.domain.todo.Recurrence
+import com.assetboard.domain.todo.ReminderState
 import com.assetboard.domain.todo.RepeatRule
 import com.assetboard.domain.todo.RepeatType
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.components.AmbientPage
+import com.assetboard.ui.components.CalendarPickerDialog
 import com.assetboard.ui.components.ConfirmDialog
+import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.DustHost
 import com.assetboard.ui.components.DustState
+import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.HeaderAction
+import com.assetboard.ui.components.ListPickerDialog
+import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalDust
+import com.assetboard.ui.components.Pill
+import com.assetboard.ui.components.PrimaryActionButton
+import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
 import com.assetboard.ui.components.dissolvable
-import com.assetboard.ui.components.DatePickDialog
-import com.assetboard.ui.components.CalendarPickerDialog
-import com.assetboard.ui.components.ErrorDialog
-import com.assetboard.ui.components.ListPickerDialog
-import com.assetboard.ui.components.ListRow
-import com.assetboard.ui.components.RowDivider
-import com.assetboard.ui.components.SectionCard
-import com.assetboard.ui.components.SectionHeader
+import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.verticalScrollWithIndicator
+import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,14 +184,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
-import com.assetboard.ui.components.verticalScrollWithIndicator
 
 data class DetailState(
     val todo: Todo?,
@@ -266,8 +319,14 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
 /** The detail as a page of its own: notification taps that land outside the todo tab, tests. */
 @Composable
 fun TodoDetailScreen(todoId: String, onBack: () -> Unit, onOpenTodo: (String) -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        TodoDetailContent(todoId, onClose = onBack, onOpenTodo = onOpenTodo, inSheet = false, modifier = Modifier.statusBarsPadding())
+    AmbientPage {
+        TodoDetailContent(
+            todoId,
+            onClose = onBack,
+            onOpenTodo = onOpenTodo,
+            inSheet = false,
+            modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+        )
     }
 }
 
@@ -304,6 +363,7 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     LaunchedEffect(state.loaded, state.todo) { if (state.loaded && state.todo == null) onClose() }
     val t = state.todo ?: return
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var menu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -392,111 +452,286 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
         onExtract = vm::extractItem,
     )
 
+    val listIndex = state.lists.indexOfFirst { it.id == t.listId }
+    val listColor = if (listIndex >= 0) AppTheme.extra.group(listIndex) else null
+    val listName = if (listIndex >= 0) state.lists[listIndex].name else null
+    val heroAccent = when {
+        t.important && !done -> cs.error
+        listColor != null -> listColor
+        else -> cs.primary
+    }
+    val checklistProgress = if (state.checklist.isNotEmpty()) {
+        state.checklist.count { it.done }.toFloat() / state.checklist.size
+    } else {
+        null
+    }
+
     Box(modifier.fillMaxWidth().checklistDragHost(checklistDrag)) {
         CompositionLocalProvider(LocalDust provides dust, LocalChecklistDrag provides checklistDrag) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = leave) {
-                    Icon(if (inSheet) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack, if (inSheet) "关闭" else "返回")
-                }
-                Text(if (record) "完成记录" else "", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (editable) TextButton(onClick = { vm.save(onClose) }) { Text("保存并返回") }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "更多") }
-                    DropdownMenu(menu, { menu = false }) {
-                        if (t.kind == TodoKind.REPEAT_SOURCE && !ended) DropdownMenuItem(text = { Text("跳过本期") }, onClick = { menu = false; vm.skip() })
-                        DropdownMenuItem(text = { Text("删除", color = cs.error) }, onClick = { menu = false; vm.delete(onClose) })
-                    }
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).checklistViewport(checklistDrag).verticalScrollWithIndicator(detailScroll).padding(horizontal = 16.dp).padding(bottom = 40.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Title and notes
-                SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 12.dp)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        CheckCircle(
-                            checked = done, important = t.important, label = t.title, repeat = t.kind == TodoKind.REPEAT_SOURCE,
-                            enabled = record || (t.kind == TodoKind.ORDINARY && done) || !ended,
-                            onToggle = { if (record || (t.kind == TodoKind.ORDINARY && done)) vm.uncomplete() else if (!ended) vm.complete() },
-                        )
-                        var title by rememberSaveable(t.id) { mutableStateOf(t.title) }
-                        BasicTextField(
-                            value = title,
-                            onValueChange = { title = it.replace("\n", ""); vm.editTitle(title) },
-                            readOnly = !editable,
-                            textStyle = MaterialTheme.typography.titleLarge.copy(
-                                color = if (done) cs.onSurfaceVariant else cs.onSurface,
-                                textDecoration = if (done) TextDecoration.LineThrough else null,
-                            ),
-                            cursorBrush = SolidColor(cs.primary),
-                            modifier = Modifier.weight(1f).padding(top = 9.dp),
-                        )
-                    }
-                    var notes by rememberSaveable(t.id) { mutableStateOf(t.notes) }
-                    Box(Modifier.padding(start = TodoCheckWidth, top = 4.dp)) {
-                        if (notes.isEmpty() && editable) Text("备注", style = MaterialTheme.typography.bodyMedium, color = cs.outline)
-                        BasicTextField(
-                            value = notes,
-                            onValueChange = { notes = it; vm.editNotes(it) },
-                            readOnly = !editable,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
-                            cursorBrush = SolidColor(cs.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, editable, vm)
-
-                if (record) {
-                    RecordCard(t, state.source, onOpenSource = { state.source?.let { onOpenTodo(it.id) } }, onUndo = { vm.uncomplete() })
-                } else {
-                    Schedule(
-                        t, today, editable, onDialog = { dialog = it }, vm = vm,
-                        calendarLink = calendarLink, calendarName = calendar.chosenName(), calendarBusy = calendarBusy,
-                        onCalendar = ::exportToCalendar, onRemoveCalendar = ::removeFromCalendar,
-                    )
-                    SectionCard {
-                        val listName = state.lists.firstOrNull { it.id == t.listId }?.name
-                        ListRow(
-                            title = "清单", leading = { Icon(Icons.Outlined.FormatListBulleted, null, tint = cs.primary) },
-                            trailing = { Text(listName ?: "收件箱", color = cs.onSurfaceVariant) },
-                            onClick = if (editable) ({ dialog = "list" }) else null,
-                        )
-                        val sections = state.sections.filter { it.listId == t.listId }
-                        if (sections.isNotEmpty()) {
-                            RowDivider(58.dp)
-                            ListRow(
-                                title = "分区", leading = { Icon(Icons.Outlined.ViewAgenda, null, tint = cs.primary) },
-                                trailing = { Text(sections.firstOrNull { it.id == t.sectionId }?.name ?: "无分区", color = cs.onSurfaceVariant) },
-                                onClick = if (editable) ({ dialog = "section" }) else null,
-                            )
-                        }
-                        RowDivider(58.dp)
-                        ListRow(
-                            title = "重要", leading = { Icon(Icons.Default.Flag, null, tint = cs.error) },
-                            trailing = { Switch(t.important, { vm.setImportant(it) }, enabled = editable) },
-                            chevron = false,
-                        )
-                    }
-                    if (!ended) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (done) {
-                                OutlinedButton(onClick = { vm.uncomplete() }, modifier = Modifier.weight(1f)) { Text("取消完成") }
-                            } else {
-                                Button(onClick = vm::complete, modifier = Modifier.weight(1f)) { Text(if (t.kind == TodoKind.REPEAT_SOURCE) "标记本期完成" else "标记待办完成") }
-                                if (t.kind == TodoKind.REPEAT_SOURCE) OutlinedButton(onClick = vm::skip, modifier = Modifier.weight(1f)) { Text("跳过本期") }
+            Column(Modifier.fillMaxWidth()) {
+                TodoDetailArtHeader(
+                    record = record,
+                    important = t.important && !done,
+                    repeat = t.kind == TodoKind.REPEAT_SOURCE,
+                    done = done,
+                    accent = heroAccent,
+                    inSheet = inSheet,
+                    editable = editable,
+                    onLeave = leave,
+                    onSaveReturn = { vm.save(onClose) },
+                    menuOpen = menu,
+                    onMenuToggle = { menu = it },
+                    canSkip = t.kind == TodoKind.REPEAT_SOURCE && !ended,
+                    onSkip = { menu = false; vm.skip() },
+                    onDelete = { menu = false; vm.delete(onClose) },
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .checklistViewport(checklistDrag)
+                        .verticalScrollWithIndicator(detailScroll)
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 4.dp, bottom = 40.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Hero Title & Notes Card
+                    SectionCard(contentPadding = PaddingValues(0.dp)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    // Soft top ambient watercolor glow tinted by the todo's semantic accent
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                heroAccent.copy(alpha = if (dark) 0.14f else 0.08f),
+                                                Color.Transparent,
+                                            ),
+                                            startY = 0f,
+                                            endY = 76.dp.toPx(),
+                                        ),
+                                    )
+                                    // Delicate 2.5dp top editorial accent ribbon
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            listOf(
+                                                heroAccent.copy(alpha = 0.85f),
+                                                heroAccent.copy(alpha = 0.40f),
+                                                Color.Transparent,
+                                            ),
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(size.width, 2.5.dp.toPx()),
+                                    )
+                                    // Subtle botanical sparkle doodle in upper-right corner
+                                    val dx = size.width - 22.dp.toPx()
+                                    val dy = 20.dp.toPx()
+                                    val sr = 4.5.dp.toPx()
+                                    val star = Path().apply {
+                                        moveTo(dx, dy - sr)
+                                        quadraticTo(dx, dy, dx + sr, dy)
+                                        quadraticTo(dx, dy, dx, dy + sr)
+                                        quadraticTo(dx, dy, dx - sr, dy)
+                                        quadraticTo(dx, dy, dx, dy - sr)
+                                        close()
+                                    }
+                                    drawPath(star, heroAccent.copy(alpha = if (dark) 0.22f else 0.14f))
+                                    val dotR = 1.6.dp.toPx()
+                                    drawCircle(
+                                        heroAccent.copy(alpha = if (dark) 0.16f else 0.11f),
+                                        radius = dotR,
+                                        center = Offset(dx - 9.dp.toPx(), dy + 6.dp.toPx()),
+                                    )
+                                },
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    CheckCircle(
+                                        checked = done,
+                                        important = t.important,
+                                        label = t.title,
+                                        repeat = t.kind == TodoKind.REPEAT_SOURCE,
+                                        hasReminder = !done && t.remindTime != null,
+                                        strongRemind = t.strongRemind,
+                                        checklistProgress = checklistProgress,
+                                        enabled = record || (t.kind == TodoKind.ORDINARY && done) || !ended,
+                                        onToggle = {
+                                            if (record || (t.kind == TodoKind.ORDINARY && done)) vm.uncomplete()
+                                            else if (!ended) vm.complete()
+                                        },
+                                    )
+                                    var title by rememberSaveable(t.id) { mutableStateOf(t.title) }
+                                    Box(Modifier.weight(1f).padding(top = 8.dp, bottom = 8.dp)) {
+                                        if (title.isEmpty() && editable) {
+                                            Text(
+                                                "待办标题",
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontSize = 21.sp,
+                                                    lineHeight = 28.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    letterSpacing = (-0.3).sp,
+                                                ),
+                                                color = cs.outline,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = title,
+                                            onValueChange = { title = it.replace("\n", ""); vm.editTitle(title) },
+                                            readOnly = !editable,
+                                            textStyle = MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = 21.sp,
+                                                lineHeight = 28.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = (-0.3).sp,
+                                                color = if (done) cs.onSurfaceVariant else cs.onSurface,
+                                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                                            ),
+                                            cursorBrush = SolidColor(cs.primary),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                                RowDivider(startIndent = 52.dp)
+                                var notes by rememberSaveable(t.id) { mutableStateOf(t.notes) }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Box(
+                                        Modifier.width(TodoCheckWidth).padding(top = 3.dp),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.StickyNote2,
+                                            contentDescription = null,
+                                            tint = if (notes.isNotBlank()) heroAccent.copy(alpha = 0.72f) else cs.outline.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Box(Modifier.weight(1f).heightIn(min = 38.dp)) {
+                                        if (notes.isEmpty() && editable) {
+                                            Text(
+                                                "备注",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 22.sp),
+                                                color = cs.outline.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = notes,
+                                            onValueChange = { notes = it; vm.editNotes(it) },
+                                            readOnly = !editable,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 14.5.sp,
+                                                lineHeight = 22.sp,
+                                                color = cs.onSurface,
+                                            ),
+                                            cursorBrush = SolidColor(cs.primary),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        Text("这条重复待办已经结束，只作为完成记录的来源保留。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
-                    Text("创建于 " + Dates.dateTime(t.createdAt), style = MaterialTheme.typography.bodySmall, color = cs.outline, modifier = Modifier.padding(horizontal = 8.dp))
+
+                    if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, editable, vm)
+
+                    if (record) {
+                        RecordCard(t, state.source, onOpenSource = { state.source?.let { onOpenTodo(it.id) } }, onUndo = { vm.uncomplete() })
+                    } else {
+                        Schedule(
+                            t, today, editable, onDialog = { dialog = it }, vm = vm,
+                            calendarLink = calendarLink, calendarName = calendar.chosenName(), calendarBusy = calendarBusy,
+                            onCalendar = ::exportToCalendar, onRemoveCalendar = ::removeFromCalendar,
+                        )
+                        SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                            val folderAccent = listColor ?: cs.primary
+                            ListRow(
+                                title = "清单",
+                                leading = { DetailIconBadge(Icons.Outlined.FormatListBulleted, folderAccent) },
+                                trailing = {
+                                    if (listName != null) {
+                                        ListTagPill(listName, listColor, maxWidth = 148.dp)
+                                    } else {
+                                        DetailValuePill("收件箱", active = false)
+                                    }
+                                },
+                                onClick = if (editable) ({ dialog = "list" }) else null,
+                            )
+                            val sections = state.sections.filter { it.listId == t.listId }
+                            if (sections.isNotEmpty()) {
+                                val secColor = if (dark) Color(0xFFB5A4E3) else Color(0xFF7460A8)
+                                val secName = sections.firstOrNull { it.id == t.sectionId }?.name
+                                RowDivider(60.dp)
+                                ListRow(
+                                    title = "分区",
+                                    leading = { DetailIconBadge(Icons.Outlined.ViewAgenda, secColor) },
+                                    trailing = { DetailValuePill(secName ?: "无分区", active = secName != null, color = secColor) },
+                                    onClick = if (editable) ({ dialog = "section" }) else null,
+                                )
+                            }
+                            RowDivider(60.dp)
+                            ListRow(
+                                title = "重要",
+                                leading = { DetailIconBadge(Icons.Default.Flag, cs.error) },
+                                trailing = { Switch(t.important, { vm.setImportant(it) }, enabled = editable) },
+                                chevron = false,
+                            )
+                        }
+                        if (!ended) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (done) {
+                                    OutlinedButton(
+                                        onClick = { vm.uncomplete() },
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.Undo, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("取消完成")
+                                    }
+                                } else {
+                                    PrimaryActionButton(
+                                        icon = Icons.Rounded.Check,
+                                        text = if (t.kind == TodoKind.REPEAT_SOURCE) "标记本期完成" else "标记待办完成",
+                                        onClick = vm::complete,
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                    )
+                                    if (t.kind == TodoKind.REPEAT_SOURCE) {
+                                        OutlinedButton(
+                                            onClick = vm::skip,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.height(48.dp),
+                                        ) { Text("跳过本期") }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "这条重复待办已经结束，只作为完成记录的来源保留。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                        Text(
+                            "创建于 " + Dates.dateTime(t.createdAt),
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = cs.outline,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        )
+                    }
                 }
             }
-        }
         }
         DustHost(dust)
         GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
@@ -583,6 +818,334 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     }
 }
 
+/**
+ * Editorial art top bar for the Todo Detail page: glass navigation action, custom hand-drawn
+ * quill-sparkle doodle emblem + ink-washed serif wordmark, sleek emerald "保存并返回" capsule CTA,
+ * and glass overflow menu.
+ */
+@Composable
+private fun TodoDetailArtHeader(
+    record: Boolean,
+    important: Boolean,
+    repeat: Boolean,
+    done: Boolean,
+    accent: Color,
+    inSheet: Boolean,
+    editable: Boolean,
+    onLeave: () -> Unit,
+    onSaveReturn: () -> Unit,
+    menuOpen: Boolean,
+    onMenuToggle: (Boolean) -> Unit,
+    canSkip: Boolean,
+    onSkip: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val titleBrush = remember(dark) {
+        if (dark) {
+            Brush.verticalGradient(listOf(Color(0xFFF4FAF7), Color(0xFF9EE0CB)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFF0E2B24), Color(0xFF1B5E4E), Color(0xFF2D7A66)))
+        }
+    }
+    val sparkColor = if (dark) AppTheme.extra.gilded.spark else cs.secondary
+    val inkColor = cs.primary
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HeaderAction(
+            icon = if (inSheet) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+            description = if (inSheet) "关闭" else "返回",
+            onClick = onLeave,
+        )
+        Row(
+            Modifier.weight(1f).padding(start = 4.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DetailDoodleEmblem(
+                important = important,
+                repeat = repeat,
+                done = done,
+                record = record,
+                accent = accent,
+                dark = dark,
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.Top, modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = if (record) "完成记录" else "待办详情",
+                    style = TextStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                        brush = titleBrush,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .semantics { heading() }
+                        .drawBehind {
+                            val w = size.width
+                            val h = size.height
+                            val strokeH = 4.dp.toPx()
+                            val baseY = h - 1.dp.toPx()
+                            val brushPath = Path().apply {
+                                moveTo(-1.dp.toPx(), baseY)
+                                quadraticTo(w * 0.45f, baseY - strokeH * 0.55f, w + 3.dp.toPx(), baseY - strokeH * 0.8f)
+                                quadraticTo(w * 0.48f, baseY + strokeH * 0.35f, -1.dp.toPx(), baseY + strokeH * 0.25f)
+                                close()
+                            }
+                            drawPath(
+                                path = brushPath,
+                                brush = Brush.horizontalGradient(
+                                    0f to inkColor.copy(alpha = if (dark) 0.24f else 0.19f),
+                                    0.65f to inkColor.copy(alpha = if (dark) 0.12f else 0.09f),
+                                    1f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = w + 3.dp.toPx(),
+                                ),
+                            )
+                        },
+                )
+                Canvas(Modifier.padding(start = 1.5.dp, top = 2.dp).size(5.dp)) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val r = 1.9.dp.toPx()
+                    val star = Path().apply {
+                        moveTo(cx, cy - r)
+                        quadraticTo(cx, cy, cx + r, cy)
+                        quadraticTo(cx, cy, cx, cy + r)
+                        quadraticTo(cx, cy, cx - r, cy)
+                        quadraticTo(cx, cy, cx, cy - r)
+                        close()
+                    }
+                    drawPath(star, sparkColor)
+                }
+            }
+        }
+        if (editable) {
+            SaveReturnPill(onClick = onSaveReturn)
+        }
+        Box {
+            HeaderAction(Icons.Default.MoreVert, "更多", onClick = { onMenuToggle(true) })
+            DropdownMenu(menuOpen, { onMenuToggle(false) }, shape = RoundedCornerShape(18.dp)) {
+                if (canSkip) {
+                    DropdownMenuItem(
+                        text = { Text("跳过本期") },
+                        leadingIcon = { Icon(Icons.Outlined.SkipNext, null) },
+                        onClick = onSkip,
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("删除", color = cs.error) },
+                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                    onClick = onDelete,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hand-drawn 30dp editorial doodle emblem for the Todo Detail header: watercolor wash halo,
+ * sketched mini note page with an ascending checkmark flourish and warm gold 4-point sparkle.
+ */
+@Composable
+private fun DetailDoodleEmblem(
+    important: Boolean,
+    repeat: Boolean,
+    done: Boolean,
+    record: Boolean,
+    accent: Color,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val washColors = remember(accent, dark) {
+        listOf(
+            accent.copy(alpha = if (dark) 0.28f else 0.16f),
+            accent.copy(alpha = if (dark) 0.12f else 0.06f),
+        )
+    }
+    val gold = Color(0xFFE7C273)
+    Box(
+        modifier
+            .size(30.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(washColors))
+            .border(0.75.dp, accent.copy(alpha = if (dark) 0.42f else 0.24f), shape),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            // Soft warm gold watercolor wash tucked in upper-right
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(gold.copy(alpha = if (dark) 0.26f else 0.30f), Color.Transparent),
+                    center = Offset(w * 0.78f, h * 0.24f),
+                    radius = w * 0.44f,
+                ),
+                radius = w * 0.44f,
+                center = Offset(w * 0.78f, h * 0.24f),
+            )
+            // Sketched mini card frame
+            val pad = w * 0.22f
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(pad, pad + h * 0.04f),
+                size = Size(w - pad * 2f, h - pad * 2f),
+                cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
+                style = Stroke(width = 1.45.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            // Hand-drawn checkmark or quill flourish inside
+            val stroke = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            if (done || record) {
+                val check = Path().apply {
+                    moveTo(w * 0.35f, h * 0.54f)
+                    lineTo(w * 0.47f, h * 0.65f)
+                    lineTo(w * 0.68f, h * 0.40f)
+                }
+                drawPath(check, accent, style = stroke)
+            } else if (important) {
+                // Crisp exclamation spark
+                drawLine(accent, Offset(w * 0.50f, h * 0.38f), Offset(w * 0.50f, h * 0.57f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(accent, radius = 1.15.dp.toPx(), center = Offset(w * 0.50f, h * 0.68f))
+            } else if (repeat) {
+                // Miniature curved cycle arc
+                drawArc(
+                    color = accent,
+                    startAngle = -140f,
+                    sweepAngle = 250f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.34f, h * 0.38f),
+                    size = Size(w * 0.32f, h * 0.32f),
+                    style = Stroke(width = 1.55.dp.toPx(), cap = StrokeCap.Round),
+                )
+            } else {
+                // Two editorial sketch lines + ascending pen stroke
+                drawLine(accent.copy(alpha = 0.85f), Offset(w * 0.34f, h * 0.48f), Offset(w * 0.60f, h * 0.48f), strokeWidth = 1.35.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(accent.copy(alpha = 0.58f), Offset(w * 0.34f, h * 0.62f), Offset(w * 0.52f, h * 0.62f), strokeWidth = 1.35.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(accent, Offset(w * 0.57f, h * 0.64f), Offset(w * 0.72f, h * 0.40f), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
+            }
+            // Tiny 4-point gold sparkle at top-right
+            val sx = w * 0.80f
+            val sy = h * 0.20f
+            val sr = 2.4.dp.toPx()
+            val star = Path().apply {
+                moveTo(sx, sy - sr)
+                quadraticTo(sx, sy, sx + sr, sy)
+                quadraticTo(sx, sy, sx, sy + sr)
+                quadraticTo(sx, sy, sx - sr, sy)
+                quadraticTo(sx, sy, sx, sy - sr)
+                close()
+            }
+            drawPath(star, gold)
+        }
+    }
+}
+
+/** Sleek emerald capsule CTA button in the Todo Detail top bar. */
+@Composable
+private fun SaveReturnPill(onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val source = remember { MutableInteractionSource() }
+    val fill = remember(dark) {
+        if (dark) {
+            Brush.linearGradient(listOf(Color(0xFF8BD7C0), Color(0xFF63C4A7)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFF1B5E4E), Color(0xFF287964)))
+        }
+    }
+    val fg = if (dark) Color(0xFF00362C) else Color(0xFFF5FAF6)
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .height(34.dp)
+                .pressScale(source, 0.95f)
+                .clip(RoundedCornerShape(50))
+                .background(fill)
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "保存并返回",
+                style = MaterialTheme.typography.labelLarge,
+                color = fg,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/** Soft-tinted 32dp rounded squircle icon badge for detail rows. */
+@Composable
+private fun DetailIconBadge(icon: ImageVector, color: Color) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier
+            .size(32.dp)
+            .clip(shape)
+            .background(color.copy(alpha = if (dark) 0.20f else 0.12f))
+            .border(0.6.dp, color.copy(alpha = if (dark) 0.28f else 0.18f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** Crisp right-side value capsule for set schedule/organization fields. */
+@Composable
+private fun DetailValuePill(
+    text: String,
+    active: Boolean,
+    color: Color = MaterialTheme.colorScheme.primary,
+    tabular: Boolean = false,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val style = if (tabular) MaterialTheme.typography.labelMedium.merge(NumberStyle) else MaterialTheme.typography.labelMedium
+    if (!active) {
+        Text(
+            text = text,
+            style = style,
+            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = if (dark) 0.20f else 0.11f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = style,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun Schedule(
     t: Todo,
@@ -597,17 +1160,42 @@ private fun Schedule(
     onRemoveCalendar: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val plan = TodoViews.parse(t.planDate)
     val deadline = TodoViews.parse(t.deadline)
-    SectionCard {
-        SectionHeader("安排")
+    val blue = if (dark) Color(0xFF7CB6F5) else Color(0xFF2D6CB4)
+    val amber = if (dark) Color(0xFFF2C16B) else Color(0xFFC27B1A)
+    val terracotta = if (dark) Color(0xFFF0927D) else Color(0xFFC6563D)
+    val indigo = if (dark) Color(0xFFB39EE8) else Color(0xFF6A52B3)
+    val slate = if (dark) Color(0xFF9FB0BC) else Color(0xFF5A6D7A)
+    val teal = if (dark) Color(0xFF68D1C4) else Color(0xFF1F8278)
+
+    SectionCard(contentPadding = PaddingValues(top = 10.dp, bottom = 4.dp)) {
+        Text(
+            "安排",
+            style = MaterialTheme.typography.titleSmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
         ListRow(
             title = "计划日",
-            leading = { Icon(Icons.Outlined.CalendarMonth, null, tint = cs.primary) },
-            trailing = { Text(when { t.someday -> "以后再说"; plan != null -> dayTitle(plan, today); else -> "未安排" }, color = cs.onSurfaceVariant) },
+            leading = { DetailIconBadge(Icons.Outlined.CalendarMonth, cs.primary) },
+            trailing = {
+                val label = when {
+                    t.someday -> "以后再说"
+                    plan != null -> dayTitle(plan, today)
+                    else -> "未安排"
+                }
+                DetailValuePill(
+                    text = label,
+                    active = plan != null || t.someday,
+                    color = if (t.someday) slate else cs.primary,
+                    tabular = plan != null,
+                )
+            },
             onClick = if (editable) ({ onDialog("plan") }) else null,
         )
-        RowDivider(58.dp)
+        RowDivider(60.dp)
         ListRow(
             title = "时间",
             subtitle = when {
@@ -615,44 +1203,64 @@ private fun Schedule(
                 t.remindTime != null && t.remindBefore > 0 -> ReminderState.advanceLabel(t.remindBefore) + "提醒"
                 else -> "到点提醒"
             },
-            leading = { Icon(Icons.Outlined.Schedule, null, tint = cs.primary) },
-            trailing = { Text(t.remindTime ?: "不定时", color = cs.onSurfaceVariant) },
+            leading = { DetailIconBadge(Icons.Outlined.Schedule, blue) },
+            trailing = { DetailValuePill(t.remindTime ?: "不定时", active = t.remindTime != null, color = blue, tabular = true) },
             onClick = if (editable && !t.someday) ({ onDialog("remind") }) else null,
         )
         if (t.remindTime != null) {
-            RowDivider(58.dp)
+            RowDivider(60.dp)
             ListRow(
                 title = "提前提醒",
-                leading = { Icon(Icons.Outlined.NotificationsActive, null, tint = cs.primary) },
-                trailing = { Text(ReminderState.advanceLabel(t.remindBefore), color = cs.onSurfaceVariant) },
+                leading = { DetailIconBadge(Icons.Outlined.NotificationsActive, amber) },
+                trailing = { DetailValuePill(ReminderState.advanceLabel(t.remindBefore), active = t.remindBefore > 0, color = amber, tabular = true) },
                 onClick = if (editable) ({ onDialog("advance") }) else null,
             )
-            RowDivider(58.dp)
+            RowDivider(60.dp)
             ListRow(
                 title = "强提醒",
                 subtitle = "到点全屏响铃，锁屏也会亮，最长 5 分钟",
-                leading = { Icon(Icons.Outlined.Alarm, null, tint = cs.primary) },
+                leading = { DetailIconBadge(Icons.Outlined.Alarm, cs.error) },
                 trailing = { Switch(t.strongRemind, { vm.setStrong(it) }, enabled = editable) },
                 chevron = false,
             )
         }
-        RowDivider(58.dp)
+        RowDivider(60.dp)
+        val deadlineUrgent = deadline != null && (deadline.isBefore(today) || (plan != null && deadline.isBefore(plan)))
+        val deadlineNear = deadline != null && !deadlineUrgent && !deadline.isAfter(today.plusDays(2))
+        val deadlineTint = when {
+            deadlineUrgent -> cs.error
+            deadlineNear -> amber
+            else -> terracotta
+        }
         ListRow(
             title = "截止日",
             subtitleMaxLines = 4,
             subtitle = deadline?.let { Deadline.label(it, rememberDeadlineNow()) }?.let { label ->
                 if (plan != null && deadline.isBefore(plan)) "$label\n截止日早于计划日" else label
             },
-            leading = { Icon(Icons.Outlined.Event, null, tint = cs.primary) },
+            leading = { DetailIconBadge(Icons.Outlined.Event, deadlineTint) },
             trailing = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (deadline == null) Text("无", color = cs.onSurfaceVariant)
-                    if (deadline != null && editable) IconButton(onClick = { vm.setDeadline(null) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "清除截止日", Modifier.size(16.dp)) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (deadline == null) {
+                        DetailValuePill("无", active = false)
+                    } else {
+                        DetailValuePill(
+                            text = "${deadline.monthValue}月${deadline.dayOfMonth}日",
+                            active = true,
+                            color = deadlineTint,
+                            tabular = true,
+                        )
+                        if (editable) {
+                            IconButton(onClick = { vm.setDeadline(null) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Close, "清除截止日", Modifier.size(16.dp), tint = cs.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             },
             onClick = if (editable) ({ onDialog("deadline") }) else null,
         )
-        RowDivider(58.dp)
+        RowDivider(60.dp)
         val rule = RepeatRule.decodeOrNull(t.repeatRule)
         val progress = rule?.count?.let { n -> "第 ${(t.occurrenceCount - rule.countBase + 1).coerceAtMost(n)} / $n 次" }
         ListRow(
@@ -663,21 +1271,27 @@ private fun Schedule(
                 plan == null && t.kind == TodoKind.ORDINARY -> "先设置计划日，才能重复"
                 else -> progress
             }).joinToString("\n").ifEmpty { null },
-            leading = { Icon(Icons.Outlined.Repeat, null, tint = cs.primary) },
-            trailing = { Text(rule?.let { Recurrence.describe(it.copy(untilDate = null)) } ?: "不重复", color = cs.onSurfaceVariant) },
+            leading = { DetailIconBadge(Icons.Outlined.Repeat, indigo) },
+            trailing = {
+                DetailValuePill(
+                    text = rule?.let { Recurrence.describe(it.copy(untilDate = null)) } ?: "不重复",
+                    active = rule != null,
+                    color = indigo,
+                )
+            },
             onClick = if (editable && plan != null && t.completedAt == null) ({ onDialog("repeat") }) else null,
         )
         if (t.kind == TodoKind.ORDINARY && t.completedAt == null) {
-            RowDivider(58.dp)
+            RowDivider(60.dp)
             ListRow(
                 title = "以后再说",
-                leading = { Icon(Icons.Outlined.Archive, null, tint = cs.primary) },
+                leading = { DetailIconBadge(Icons.Outlined.Archive, slate) },
                 trailing = { Switch(t.someday, { vm.setSomeday(it) }, enabled = editable) },
                 chevron = false,
             )
         }
         if (plan != null && !t.someday) {
-            RowDivider(58.dp)
+            RowDivider(60.dp)
             ListRow(
                 title = if (calendarLink == null) "写入系统日历" else "系统日历",
                 subtitle = when {
@@ -685,12 +1299,12 @@ private fun Schedule(
                     calendarLink != null -> "已写入" + (calendarName?.let { "「$it」" } ?: "手机日历") + "，改过安排后再点一下更新"
                     else -> "加到手机的每日计划：有时间就是日程，没时间就是全天"
                 },
-                leading = { Icon(Icons.Outlined.EventAvailable, null, tint = cs.primary) },
+                leading = { DetailIconBadge(Icons.Outlined.EventAvailable, teal) },
                 trailing = {
                     if (calendarLink != null) {
                         TextButton(onClick = onRemoveCalendar) { Text("移除", color = cs.error) }
                     } else {
-                        Text(if (calendarBusy) "写入中" else "写入", color = cs.primary)
+                        DetailValuePill(if (calendarBusy) "写入中" else "写入", active = true, color = teal)
                     }
                 },
                 onClick = if (editable && !calendarBusy) onCalendar else null,
@@ -704,15 +1318,21 @@ private fun Schedule(
 private fun AdvanceDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("提前提醒") },
+        title = { Text("提前提醒", style = MaterialTheme.typography.titleLarge) },
         text = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReminderState.ADVANCE_CHOICES.forEach { m ->
-                    FilterChip(selected = m == current, onClick = { onPick(m) }, label = { Text(ReminderState.advanceLabel(m)) })
+                    SelectionPill(
+                        label = ReminderState.advanceLabel(m),
+                        selected = m == current,
+                        onClick = { onPick(m) },
+                        tabular = true,
+                    )
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -722,69 +1342,172 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, editable: Bool
     val dust = LocalDust.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    SectionCard(Modifier.checklistTarget(todoId)) {
-        SectionHeader("检查项" + if (items.isNotEmpty()) "  ${items.count { it.done }}/${items.size}" else "")
-        // While an item is dragged, the list shows where it would land.
-        LocalChecklistDrag.current.preview(todoId, items).forEach { item ->
-            key(item.id) {
-            Row(Modifier.fillMaxWidth().checklistRow(item, handle = false).slideToPlace().dissolvable(checklistKey(item.id)).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CheckCircle(item.done, false, item.text, onToggle = { vm.toggleItem(item.id) }, enabled = editable)
-                var text by remember(item.id) { mutableStateOf(item.text) }
-                var focused by remember(item.id) { mutableStateOf(false) }
-                // Emptied, the row falls back to the words the database has: a blank item would
-                // read as lost while completing still copied the old text.
-                val commitText = {
-                    if (text.isBlank()) text = item.text else if (text != item.text) vm.editItem(item.id, text)
-                }
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it.replace("\n", ""); vm.editItem(item.id, text) },
-                    readOnly = !editable,
-                    textStyle = todoTitleStyle.copy(
-                        fontWeight = FontWeight.Normal,
-                        color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
-                        textDecoration = if (item.done) TextDecoration.LineThrough else null,
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commitText() }),
-                    cursorBrush = SolidColor(cs.primary),
-                    modifier = Modifier.weight(1f).onFocusChanged { f ->
-                        if (focused && !f.isFocused) commitText()
-                        focused = f.isFocused
-                    },
-                )
-                if (editable) {
-                    // Quiet controls, so the items' words carry the row.
-                    Icon(Icons.Outlined.DragHandle, "拖动检查项：${item.text}", Modifier.size(32.dp).checklistHandle(item.id).padding(4.dp), tint = cs.outline.copy(alpha = 0.6f))
-                    IconButton(
-                        onClick = {
-                            // The item alone turns to dust, as a swiped todo does.
-                            scope.launch {
-                                dust?.dissolve(listOf(checklistKey(item.id)), cell = with(density) { 2.5.dp.toPx() })
-                                vm.deleteItem(item.id)
-                            }
-                        },
-                        modifier = Modifier.size(36.dp),
-                    ) { Icon(Icons.Default.Close, "删除检查项", Modifier.size(15.dp), tint = cs.outline.copy(alpha = 0.6f)) }
+    val shown = LocalChecklistDrag.current.preview(todoId, items)
+    val doneCount = items.count { it.done }
+    val progress by animateFloatAsState(
+        if (items.isEmpty()) 0f else doneCount.toFloat() / items.size,
+        tween(320),
+        label = "detailChecklistProgress",
+    )
+
+    SectionCard(Modifier.checklistTarget(todoId), contentPadding = PaddingValues(top = 12.dp, bottom = 6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DetailIconBadge(Icons.Outlined.Checklist, cs.primary)
+            Spacer(Modifier.width(10.dp))
+            Text("检查项", style = MaterialTheme.typography.titleSmall, color = cs.onSurface, modifier = Modifier.weight(1f))
+            if (items.isNotEmpty()) {
+                Pill("$doneCount / ${items.size}", cs.primary)
+            }
+        }
+        if (items.isNotEmpty()) {
+            val trackShape = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(3.5.dp)
+                    .clip(trackShape)
+                    .background(cs.outlineVariant.copy(alpha = 0.45f)),
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .clip(trackShape)
+                            .background(Brush.horizontalGradient(listOf(cs.primary, cs.primary.copy(alpha = 0.72f)))),
+                    )
                 }
             }
+        } else {
+            Spacer(Modifier.height(6.dp))
+        }
+        // While an item is dragged, the list shows where it would land.
+        shown.forEachIndexed { index, item ->
+            key(item.id) {
+                if (index > 0) RowDivider(startIndent = 52.dp)
+                val connectAbove = index > 0
+                val connectBelow = index < shown.lastIndex || editable
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .checklistRow(item, handle = false)
+                        .slideToPlace()
+                        .dissolvable(checklistKey(item.id))
+                        .padding(start = 4.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DetailCheckNode(
+                        checked = item.done,
+                        label = item.text,
+                        connectAbove = connectAbove,
+                        connectBelow = connectBelow,
+                        enabled = editable,
+                        onToggle = { vm.toggleItem(item.id) },
+                    )
+                    var text by remember(item.id) { mutableStateOf(item.text) }
+                    var focused by remember(item.id) { mutableStateOf(false) }
+                    // Emptied, the row falls back to the words the database has: a blank item would
+                    // read as lost while completing still copied the old text.
+                    val commitText = {
+                        if (text.isBlank()) text = item.text else if (text != item.text) vm.editItem(item.id, text)
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it.replace("\n", ""); vm.editItem(item.id, text) },
+                        readOnly = !editable,
+                        textStyle = checkItemStyle.copy(
+                            color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
+                            textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commitText() }),
+                        cursorBrush = SolidColor(cs.primary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 11.dp)
+                            .onFocusChanged { f ->
+                                if (focused && !f.isFocused) commitText()
+                                focused = f.isFocused
+                            },
+                    )
+                    if (editable) {
+                        // Quiet controls, so the items' words carry the row.
+                        Icon(
+                            Icons.Outlined.DragHandle,
+                            "拖动检查项：${item.text}",
+                            Modifier.size(34.dp).checklistHandle(item.id).padding(5.dp),
+                            tint = cs.outline.copy(alpha = 0.55f),
+                        )
+                        IconButton(
+                            onClick = {
+                                // The item alone turns to dust, as a swiped todo does.
+                                scope.launch {
+                                    dust?.dissolve(listOf(checklistKey(item.id)), cell = with(density) { 2.5.dp.toPx() })
+                                    vm.deleteItem(item.id)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.Close, "删除检查项", Modifier.size(15.dp), tint = cs.outline.copy(alpha = 0.55f))
+                        }
+                    }
+                }
             }
         }
         if (editable) {
+            if (shown.isNotEmpty()) RowDivider(startIndent = 52.dp)
             val draft = vm.newItem
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                // A plus where the check circles stand, so a new item lands in their column.
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(22.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
+            val threadColor = cs.outline.copy(alpha = 0.30f)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 4.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .width(44.dp)
+                        .fillMaxHeight()
+                        .heightIn(min = 44.dp)
+                        .drawBehind {
+                            if (shown.isNotEmpty()) {
+                                val x = size.width / 2f
+                                val mid = size.height / 2f
+                                val r = 10.dp.toPx()
+                                val gap = 3.dp.toPx()
+                                drawLine(
+                                    threadColor,
+                                    Offset(x, 0f),
+                                    Offset(x, (mid - r - gap).coerceAtLeast(0f)),
+                                    strokeWidth = 1.4.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(cs.primary.copy(alpha = 0.13f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(14.dp))
                     }
                 }
-                Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                    if (draft.isEmpty()) Text("添加检查项", color = cs.outline, style = todoTitleStyle.copy(fontWeight = FontWeight.Normal))
+                Box(Modifier.weight(1f).padding(vertical = 11.dp)) {
+                    if (draft.isEmpty()) Text("添加检查项", color = cs.outline, style = checkItemStyle)
                     BasicTextField(
                         value = draft,
                         onValueChange = { vm.newItem = it.replace("\n", "") },
-                        textStyle = todoTitleStyle.copy(fontWeight = FontWeight.Normal, color = cs.onSurface),
+                        textStyle = checkItemStyle.copy(color = cs.onSurface),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { vm.addItem() }),
                         cursorBrush = SolidColor(cs.primary),
@@ -796,24 +1519,86 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, editable: Bool
     }
 }
 
+/** Compact 15dp check node on a whisper-soft vertical thread rail inside the detail checklist card. */
+@Composable
+private fun DetailCheckNode(
+    checked: Boolean,
+    label: String,
+    connectAbove: Boolean,
+    connectBelow: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val scale by animateFloatAsState(if (checked) 1f else 0.90f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "detailNode")
+    val fill by animateColorAsState(if (checked) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f), tween(200), label = "detailNodeFill")
+    val aboveColor by animateColorAsState(if (checked) cs.primary.copy(alpha = 0.45f) else cs.outline.copy(alpha = 0.30f), tween(240), label = "detailThread")
+    val belowColor = cs.outline.copy(alpha = 0.30f)
+    val source = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .width(44.dp)
+            .fillMaxHeight()
+            .heightIn(min = 44.dp)
+            .drawBehind {
+                val x = size.width / 2f
+                val mid = size.height / 2f
+                val r = 7.5.dp.toPx()
+                val gap = 3.dp.toPx()
+                val w = 1.4.dp.toPx()
+                if (connectAbove) {
+                    drawLine(aboveColor, Offset(x, 0f), Offset(x, (mid - r - gap).coerceAtLeast(0f)), strokeWidth = w, cap = StrokeCap.Round)
+                }
+                if (connectBelow) {
+                    drawLine(belowColor, Offset(x, (mid + r + gap).coerceAtMost(size.height)), Offset(x, size.height), strokeWidth = w, cap = StrokeCap.Round)
+                }
+            }
+            .semantics { contentDescription = label }
+            .toggleable(checked, enabled = enabled, interactionSource = source, indication = LocalIndication.current, role = Role.Checkbox) { onToggle() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(15.dp)
+                .scale(scale)
+                .clip(CheckNodeShape)
+                .background(fill)
+                .border(if (checked) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedVisibility(checked, enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(), exit = fadeOut()) {
+                Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+            }
+        }
+    }
+}
+
 @Composable
 private fun RecordCard(t: Todo, source: Todo?, onOpenSource: () -> Unit, onUndo: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
-        Text("完成于 " + Dates.dateTime(t.completedAt!!), style = MaterialTheme.typography.titleSmall)
-        t.planDate?.let { Text("本期计划日 $it", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
+    SectionCard(contentPadding = PaddingValues(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DetailIconBadge(Icons.Outlined.TaskAlt, cs.primary)
+            Column(Modifier.weight(1f)) {
+                Text("完成于 " + Dates.dateTime(t.completedAt!!), style = MaterialTheme.typography.titleSmall.merge(NumberStyle))
+                t.planDate?.let { Text("本期计划日 $it", style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant) }
+            }
+        }
         Spacer(Modifier.height(10.dp))
         Text(
             when {
                 source == null -> "来源的重复待办已被永久删除。"
                 else -> "来自重复待办「${source.title}」。"
             },
-            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onUndo) { Text("撤销这一期") }
-            if (source != null && source.deletedAt == null) TextButton(onClick = onOpenSource) { Text("查看重复待办") }
+            OutlinedButton(onClick = onUndo, shape = RoundedCornerShape(50)) { Text("撤销这一期") }
+            if (source != null && source.deletedAt == null) {
+                TextButton(onClick = onOpenSource) { Text("查看重复待办") }
+            }
         }
     }
 }
@@ -851,65 +1636,81 @@ fun RepeatDialog(current: RepeatRule?, plan: LocalDate, occurrenceCount: Int, on
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("重复") },
+        title = { Text("重复", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RepeatType.entries.forEach { rt -> FilterChip(selected = type == rt, onClick = { type = rt }, label = { Text(rt.label) }) }
+            Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RepeatType.entries.forEach { rt ->
+                        SelectionPill(rt.label, selected = type == rt, onClick = { type = rt })
+                    }
                 }
                 when (type) {
                     RepeatType.DAILY -> NumberLine("每", interval, "天") { interval = it }
-                    RepeatType.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RepeatType.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         (1..7).forEach { d ->
-                            FilterChip(
+                            SelectionPill(
+                                label = Recurrence.WEEK_NAMES[d - 1],
                                 selected = d in weekdays,
                                 onClick = { weekdays = if (d in weekdays) weekdays - d else weekdays + d },
-                                label = { Text(Recurrence.WEEK_NAMES[d - 1]) },
                             )
                         }
                     }
                     RepeatType.MONTHLY_DAY -> NumberLine("每月", day, "号（小月落到月末）") { day = it }
                     RepeatType.MONTHLY_LAST -> Text("每月的最后一天", style = MaterialTheme.typography.bodyMedium)
-                    RepeatType.YEARLY -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    RepeatType.YEARLY -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         NumberLine("每年", month, "月", Modifier.weight(1f)) { month = it }
                         NumberLine("", day, "日", Modifier.weight(1f)) { day = it }
                     }
                     RepeatType.WORKDAY -> Text("按法定节假日和调休判断，缺少某年数据时按周一到周五。", style = MaterialTheme.typography.bodyMedium)
-                    RepeatType.AFTER_COMPLETION -> Column {
+                    RepeatType.AFTER_COMPLETION -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         NumberLine("完成后", interval, "") { interval = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IntervalUnit.entries.forEach { u -> FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u.label) }) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IntervalUnit.entries.forEach { u ->
+                                SelectionPill(u.label, selected = unit == u, onClick = { unit = u })
+                            }
                         }
                     }
                     RepeatType.LUNAR_YEARLY -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("农历")
+                        Text("农历", style = MaterialTheme.typography.bodyMedium)
                         Box {
-                            OutlinedButton(onClick = { menu = "m" }) { Text(ChineseCalendar.lunarMonthName(lunarMonth)) }
-                            DropdownMenu(menu == "m", { menu = null }) {
+                            OutlinedButton(onClick = { menu = "m" }, shape = RoundedCornerShape(12.dp)) { Text(ChineseCalendar.lunarMonthName(lunarMonth)) }
+                            DropdownMenu(menu == "m", { menu = null }, shape = RoundedCornerShape(18.dp)) {
                                 (1..12).forEach { m -> DropdownMenuItem(text = { Text(ChineseCalendar.lunarMonthName(m)) }, onClick = { lunarMonth = m; menu = null }) }
                             }
                         }
                         Box {
-                            OutlinedButton(onClick = { menu = "d" }) { Text(ChineseCalendar.lunarDayName(lunarDay)) }
-                            DropdownMenu(menu == "d", { menu = null }) {
+                            OutlinedButton(onClick = { menu = "d" }, shape = RoundedCornerShape(12.dp)) { Text(ChineseCalendar.lunarDayName(lunarDay)) }
+                            DropdownMenu(menu == "d", { menu = null }, shape = RoundedCornerShape(18.dp)) {
                                 (1..30).forEach { d -> DropdownMenuItem(text = { Text(ChineseCalendar.lunarDayName(d)) }, onClick = { lunarDay = d; menu = null }) }
                             }
                         }
                     }
                 }
-                Text("结束", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = end == "none", onClick = { end = "none" }, label = { Text("不结束") })
-                    FilterChip(selected = end == "until", onClick = { end = "until"; picking = true }, label = { Text(if (end == "until") Deadline.label(LocalDate.parse(until), rememberDeadlineNow()) else "截止某日") })
-                    FilterChip(selected = end == "count", onClick = { end = "count" }, label = { Text("共 N 次") })
+                Text("结束", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectionPill("不结束", selected = end == "none", onClick = { end = "none" })
+                    SelectionPill(
+                        if (end == "until") Deadline.label(LocalDate.parse(until), rememberDeadlineNow()) else "截止某日",
+                        selected = end == "until",
+                        onClick = { end = "until"; picking = true },
+                    )
+                    SelectionPill("共 N 次", selected = end == "count", onClick = { end = "count" })
                 }
                 if (end == "count") {
                     NumberLine("共", count, "次（完成和跳过都算）") { count = it }
-                    current?.let { Text("从设置重复时开始计数，目前已执行 ${Recurrence.executed(it, occurrenceCount)} 次", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    current?.let {
+                        Text(
+                            "从设置重复时开始计数，目前已执行 ${Recurrence.executed(it, occurrenceCount)} 次",
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(build()) }) { Text("保存") } },
+        confirmButton = {
+            Button(onClick = { onSave(build()) }, shape = RoundedCornerShape(50)) { Text("保存") }
+        },
         dismissButton = {
             Row {
                 if (current != null) TextButton(onClick = { onSave(null) }) { Text("不再重复", color = MaterialTheme.colorScheme.error) }
@@ -925,11 +1726,14 @@ fun RepeatDialog(current: RepeatRule?, plan: LocalDate, occurrenceCount: Int, on
 @Composable
 private fun NumberLine(prefix: String, value: String, suffix: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (prefix.isNotEmpty()) Text(prefix, modifier = Modifier.padding(end = 8.dp))
+        if (prefix.isNotEmpty()) Text(prefix, modifier = Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
             value = value,
             onValueChange = { v -> onChange(v.filter(Char::isDigit).take(4)) },
             singleLine = true,
+            shape = FieldShape,
+            colors = glassFieldColors(),
+            textStyle = LocalTextStyle.current.merge(NumberStyle),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.width(80.dp),
         )

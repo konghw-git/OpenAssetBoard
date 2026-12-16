@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.geometry.Offset
@@ -49,7 +51,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.YearMonth
 
-/** 记一笔 from the sheet: keys, category, 保存 and 再记. The pull that opens it is in ScreenshotTest. */
+/** 记一笔 from the sheet: keys, category, 保存, 再记, and the overview pull that opens it. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], application = Application::class, qualifiers = "w400dp-h880dp-xxhdpi")
@@ -288,5 +290,29 @@ class BillSheetTest {
         compose.waitUntil(5_000) { bills(c).size == 2 }
         assertEquals(listOf(FlowKind.EXPENSE to 12_00L, FlowKind.INCOME to 8_000_00L), bills(c).sortedBy { it.amount }.map { it.kind to it.amount })
         assertEquals(1_000_00L - 12_00L + 8_000_00L, runBlocking { c.repository.loadOnce() }.currentBalance(wallet))
+    }
+
+    /** Pulling the assets list down past its top is 记一笔; the hint says so while armed. 新建账户 stays in the header. */
+    @Test fun overviewPullRecordsABill() {
+        val c = container()
+        var added = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { OverviewScreen({}, {}, {}, {}, {}, { added++ }) }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNode(hasScrollAction()).performTouchInput { down(center); moveBy(Offset(0f, 40f)); repeat(6) { moveBy(Offset(0f, 100f)) } }
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("松手记一笔").assertExists()
+        compose.onNode(hasScrollAction()).performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("再记").assertExists()
+        compose.onNodeWithText("交通").performClick().assertIsSelected()
+        press("2", "8")
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNode(hasContentDescription("金额") and hasText("28")).assertExists()
+        assertEquals("pull opened the new account page $added times", 0, added)
     }
 }

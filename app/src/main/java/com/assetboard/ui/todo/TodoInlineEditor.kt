@@ -2,21 +2,24 @@ package com.assetboard.ui.todo
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -37,21 +40,30 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.assetboard.data.ChecklistItem
 import com.assetboard.data.InlineItem
 import com.assetboard.data.Todo
+import com.assetboard.data.TodoKind
+import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.pressScale
 import java.util.UUID
 
 /**
@@ -145,26 +157,32 @@ fun TodoInlineEditor(
         pending = made.last().key
     }
 
+    val checklistProgress = if (lines.isNotEmpty()) lines.count { it.done }.toFloat() / lines.size else null
+    val threadColor = cs.outline.copy(alpha = 0.34f)
+    val doneThreadColor = cs.primary.copy(alpha = 0.50f)
+
     Column(
         modifier
             .fillMaxWidth()
-            .glass(shape, glass, cs.primary.copy(alpha = 0.06f), elevation = 10.dp)
+            .glass(shape, glass, cs.primary.copy(alpha = 0.05f), elevation = 10.dp)
             .clip(shape)
-            .border(1.5.dp, cs.primary.copy(alpha = 0.45f), shape)
+            .border(1.4.dp, cs.primary.copy(alpha = 0.48f), shape)
             .animateContentSize()
-            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-            // The box as it stands; ticking it waits until the edit is over.
-            Box(Modifier.size(TodoCheckWidth), contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .clip(CheckSquircleShape)
-                        .background(if (todo.important) cs.error.copy(alpha = 0.10f) else cs.surfaceContainerHighest.copy(alpha = 0.35f))
-                        .border(1.8.dp, if (todo.important) cs.error else cs.outline, CheckSquircleShape),
-                )
-            }
+            // The real semantic check control, read-only while editing in place.
+            CheckCircle(
+                checked = false,
+                important = todo.important,
+                label = todo.title,
+                onToggle = {},
+                repeat = todo.kind == TodoKind.REPEAT_SOURCE,
+                enabled = false,
+                hasReminder = todo.remindTime != null,
+                strongRemind = todo.strongRemind,
+                checklistProgress = checklistProgress,
+            )
             val titleStyle = todoTitleStyle.copy(color = cs.onSurface)
             Box(Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp)) {
                 if (blankTitle && title.text.isEmpty()) Text("给新待办起个标题", style = titleStyle, color = cs.outline)
@@ -188,24 +206,60 @@ fun TodoInlineEditor(
         }
         lines.forEachIndexed { i, line ->
             key(line.key) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = (TodoCheckWidth - 14.dp) / 2), verticalAlignment = Alignment.CenterVertically) {
+                if (i > 0) RowDivider(startIndent = TodoCheckWidth)
+                val isLast = i == lines.lastIndex
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Box(
                         Modifier
-                            .size(14.dp)
-                            .clip(CheckNodeShape)
-                            .background(if (line.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f))
-                            .border(if (line.done) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
+                            .width(TodoCheckWidth)
+                            .fillMaxHeight()
+                            .drawBehind {
+                                val x = size.width / 2f
+                                val mid = size.height / 2f
+                                val r = 7.dp.toPx()
+                                val gap = 3.dp.toPx()
+                                val w = 1.4.dp.toPx()
+                                val topStart = if (i == 0) -6.dp.toPx() else 0f
+                                drawLine(
+                                    if (line.done) doneThreadColor else threadColor,
+                                    Offset(x, topStart),
+                                    Offset(x, (mid - r - gap).coerceAtLeast(topStart)),
+                                    strokeWidth = w,
+                                    cap = StrokeCap.Round,
+                                )
+                                if (!isLast) {
+                                    drawLine(
+                                        threadColor,
+                                        Offset(x, (mid + r + gap).coerceAtMost(size.height)),
+                                        Offset(x, size.height),
+                                        strokeWidth = w,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (line.done) Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+                        Box(
+                            Modifier
+                                .size(14.dp)
+                                .clip(CheckNodeShape)
+                                .background(if (line.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f))
+                                .border(if (line.done) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (line.done) Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+                        }
                     }
-                    Spacer(Modifier.width((TodoCheckWidth - 14.dp) / 2))
-                    // Straight on the card, as the items read when not being edited; a hairline under the text marks the field.
-                    val rule = cs.outlineVariant
                     Box(
-                        Modifier.weight(1f)
-                            .drawBehind { drawLine(rule, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), strokeWidth = 1.dp.toPx()) }
-                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                        Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 9.dp),
                     ) {
                         if (line.value.text.length <= 1) Text("检查项", style = checkItemStyle, color = cs.outline)
                         BasicTextField(
@@ -222,13 +276,46 @@ fun TodoInlineEditor(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 if (lines.isEmpty()) "回车添加检查项" else "回车添加 · 空项回车结束 · 行首退格删除",
-                style = MaterialTheme.typography.labelSmall, color = cs.outline, modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.weight(1f),
             )
-            if (onUndo != null) androidx.compose.material3.TextButton(onClick = onUndo) { Text("撤销") }
-            androidx.compose.material3.TextButton(onClick = onDone) { Text("保存") }
+            if (onUndo != null) {
+                val undoSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .heightIn(min = 34.dp)
+                        .pressScale(undoSource, 0.95f)
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.surfaceContainerHigh)
+                        .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
+                        .clickable(interactionSource = undoSource, indication = LocalIndication.current, role = Role.Button, onClick = onUndo)
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("撤销", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                }
+            }
+            val saveSource = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .heightIn(min = 34.dp)
+                    .pressScale(saveSource, 0.95f)
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.primary)
+                    .clickable(interactionSource = saveSource, indication = LocalIndication.current, role = Role.Button, onClick = onDone)
+                    .padding(horizontal = 15.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("保存", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
+            }
         }
     }
 }

@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import com.assetboard.ui.components.GlassSheet
@@ -171,15 +172,20 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
+import com.assetboard.data.FoodDraft
+import com.assetboard.data.MeasurementDraft
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Ledger
 import com.assetboard.domain.LedgerData
 import com.assetboard.domain.Money
 import com.assetboard.domain.Liquidity
 import com.assetboard.domain.NetWorthPoint
+import com.assetboard.domain.NetWorthTrend
 import com.assetboard.domain.health.Energy
 import com.assetboard.domain.health.Health
+import com.assetboard.ui.health.FoodEditSheet
 import com.assetboard.ui.health.FoodState
+import com.assetboard.ui.health.HealthEditSheet
 import com.assetboard.ui.health.HealthState
 import com.assetboard.ui.health.gradeColor
 import com.assetboard.ui.ActionViewModel
@@ -261,6 +267,7 @@ data class OverviewState(
     val changeSinceLast: Long?,
     val hasAccounts: Boolean,
     val liquidity: Liquidity,
+    val comparisons: List<NetWorthTrend.PeriodComparison> = emptyList(),
 )
 
 fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
@@ -297,6 +304,7 @@ fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
         changeSinceLast = history.lastOrNull()?.let { totals.netWorth - it.netWorth },
         hasAccounts = l.accounts.isNotEmpty(),
         liquidity = l.liquidity(now),
+        comparisons = NetWorthTrend.liveComparisons(l, now),
     )
 }
 
@@ -367,6 +375,27 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
         _events.tryEmit(UndoEvent("「${r.account.name.take(12)}」$noun 改为 $shown") { repo.deleteValuation(id) })
     }
 
+    fun saveFood(draft: FoodDraft, onDone: () -> Unit) = action(onSuccess = onDone) {
+        val savedId = container.food.save(draft)
+        val shown = if (container.settings.hideAmounts.value) {
+            MASKED
+        } else {
+            "${Energy.kcal(Energy.scaled(draft.energyCal, draft.per, draft.amount))} kcal"
+        }
+        val label = draft.name?.trim()?.takeIf { it.isNotEmpty() }?.let { "「${it.take(12)}」 " }.orEmpty()
+        _events.tryEmit(UndoEvent("已记一笔饮食 · $label$shown") { container.food.delete(savedId) })
+    }
+
+    fun saveHealth(draft: MeasurementDraft, overwrite: Boolean, onDone: () -> Unit) = action(onSuccess = onDone) {
+        val savedId = container.health.save(draft, overwrite)
+        val shown = if (container.settings.hideAmounts.value) MASKED else "${Health.kg(draft.weightG)} kg"
+        if (overwrite) {
+            _events.tryEmit(UndoEvent("已更新体重 $shown", undo = null))
+        } else {
+            _events.tryEmit(UndoEvent("已记录体重 $shown") { container.health.delete(savedId) })
+        }
+    }
+
     fun undo(e: UndoEvent) {
         val u = e.undo ?: return
         action { u() }
@@ -405,6 +434,8 @@ fun OverviewScreen(
     val billVm = billViewModel("overview")
     val ledger by vm.ledger.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
+    val foodState by vm.food.collectAsStateWithLifecycle()
+    val healthState by vm.health.collectAsStateWithLifecycle()
     val goal by vm.goal.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
@@ -420,6 +451,8 @@ fun OverviewScreen(
     // 记一笔: a new bill (true), or the bill being edited from the card.
     var recording by rememberSaveable { mutableStateOf(false) }
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickFoodOpen by rememberSaveable { mutableStateOf(false) }
+    var quickHealthOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(billRequested) {
         if (billRequested) {
             billEditing = null
@@ -433,8 +466,30 @@ fun OverviewScreen(
         val f = ledger?.flows?.firstOrNull { it.id == id }
         if (f == null) billEditing = null else BillSheet(f, billVm, onDismiss = { billEditing = null })
     }
+    if (quickFoodOpen) {
+        FoodEditSheet(
+            existing = null,
+            date = AppClock.today(),
+            recent = foodState?.recent.orEmpty(),
+            onDismiss = { quickFoodOpen = false },
+            onSave = { draft -> vm.saveFood(draft) { quickFoodOpen = false } },
+            onDelete = {},
+        )
+    }
+    if (quickHealthOpen) {
+        HealthEditSheet(
+            existing = null,
+            records = healthState?.records.orEmpty(),
+            profile = healthState?.profile,
+            onDismiss = { quickHealthOpen = false },
+            onSave = { draft, overwrite -> vm.saveHealth(draft, overwrite) { quickHealthOpen = false } },
+            onDelete = {},
+        )
+    }
     // Pull and the header shortcut open the same bill editor.
-    val pull = rememberPullToCreate(enabled = editing == null && !recording && billEditing == null) { swipe.closeAll(); editing = null; recording = true }
+    val pull = rememberPullToCreate(
+        enabled = editing == null && !recording && billEditing == null && !quickFoodOpen && !quickHealthOpen,
+    ) { swipe.closeAll(); editing = null; recording = true }
     val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
     val rows = RowActions(
         swipe = swipe,
@@ -451,8 +506,21 @@ fun OverviewScreen(
     state?.takeIf { goalOpen }?.let { s ->
         GoalDialog(goal, s.totals.netWorth, onDismiss = { goalOpen = false }) { goalOpen = false; vm.setGoal(it) }
     }
+    var selectedPeriodKey by rememberSaveable { mutableStateOf(NetWorthTrend.ComparePeriod.YESTERDAY.key) }
     var changeOpen by rememberSaveable { mutableStateOf(false) }
-    if (changeOpen) ledger?.let { LiveChangeSheet(it, onOpenAccount, onDismiss = { changeOpen = false }) }
+    if (changeOpen) {
+        ledger?.let {
+            LiveChangeSheet(
+                ledger = it,
+                initialPeriodKey = selectedPeriodKey,
+                onOpenAccount = { id ->
+                    changeOpen = false
+                    onOpenAccount(id)
+                },
+                onDismiss = { changeOpen = false },
+            )
+        }
+    }
     var currencyOpen by rememberSaveable { mutableStateOf(false) }
     val activeCurrency by container.settings.currency.collectAsStateWithLifecycle()
     if (currencyOpen) {
@@ -482,10 +550,11 @@ fun OverviewScreen(
     }
     val hero: @Composable (OverviewState) -> Unit = { s ->
         Hero(
-            s, goal, onStocktake,
+            s, goal, selectedPeriodKey, onStocktake,
             onGoal = { goalOpen = true },
             onCash = { cashOpen = true },
             onChange = { changeOpen = true },
+            onSelectPeriod = { selectedPeriodKey = it },
             onCurrency = { currencyOpen = true },
         )
     }
@@ -559,7 +628,16 @@ fun OverviewScreen(
                             ) {
                                 AdaptiveBentoColumns(horizontalGap = 14.dp, verticalGap = 12.dp) {
                                     Box(Modifier.appear(0)) { hero(s) }
-                                    Box(Modifier.appear(1)) { Tiles(vm, onFood, onHealth) }
+                                    Box(Modifier.appear(1)) {
+                                        Tiles(
+                                            food = foodState,
+                                            health = healthState,
+                                            onFood = { onFood(false) },
+                                            onQuickFood = { quickFoodOpen = true },
+                                            onHealth = { onHealth(false) },
+                                            onQuickHealth = { quickHealthOpen = true },
+                                        )
+                                    }
                                     ledger?.let { l -> Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } }
                                     if (s.history.isNotEmpty()) Box(Modifier.appear(3)) { TrendCard(s, onTrend) }
                                     Box(Modifier.appear(4)) {
@@ -583,7 +661,18 @@ fun OverviewScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 item(key = "hero") { Box(Modifier.appear(0)) { hero(s) } }
-                                item(key = "tiles") { Box(Modifier.appear(1)) { Tiles(vm, onFood, onHealth) } }
+                                item(key = "tiles") {
+                                    Box(Modifier.appear(1)) {
+                                        Tiles(
+                                            food = foodState,
+                                            health = healthState,
+                                            onFood = { onFood(false) },
+                                            onQuickFood = { quickFoodOpen = true },
+                                            onHealth = { onHealth(false) },
+                                            onQuickHealth = { quickHealthOpen = true },
+                                        )
+                                    }
+                                }
                                 ledger?.let { l -> item(key = "bills") { Box(Modifier.appear(2)) { BillCard(l, onBills, onRecord = { recording = true }, onEdit = { billEditing = it.id }) } } }
                                 accountSections(
                                     s, groupIcons, onOpenAccount, onAddAccount, onGroups,
@@ -792,15 +881,17 @@ private fun LazyListScope.accountSections(
 private fun Hero(
     s: OverviewState,
     goal: Long?,
+    selectedPeriodKey: String,
     onStocktake: () -> Unit,
     onGoal: () -> Unit,
     onCash: () -> Unit,
     onChange: () -> Unit,
+    onSelectPeriod: (String) -> Unit,
     onCurrency: () -> Unit,
 ) {
     val aurora = AppTheme.extra.aurora
     Box(Modifier.fillMaxWidth().auroraSurface(MaterialTheme.shapes.extraLarge, aurora).padding(horizontal = 18.dp, vertical = 14.dp)) {
-        OnAurora { HeroContent(s, goal, onStocktake, onGoal, onCash, onChange, onCurrency) }
+        OnAurora { HeroContent(s, goal, selectedPeriodKey, onStocktake, onGoal, onCash, onChange, onSelectPeriod, onCurrency) }
     }
 }
 
@@ -808,10 +899,12 @@ private fun Hero(
 private fun HeroContent(
     s: OverviewState,
     goal: Long?,
+    selectedPeriodKey: String,
     onStocktake: () -> Unit,
     onGoal: () -> Unit,
     onCash: () -> Unit,
     onChange: () -> Unit,
+    onSelectPeriod: (String) -> Unit,
     onCurrency: () -> Unit,
 ) {
     val extra = AppTheme.extra
@@ -890,9 +983,17 @@ private fun HeroContent(
                 maxLines = 1,
             )
         }
-        s.changeSinceLast?.let { c ->
+        if (s.comparisons.isNotEmpty()) {
+            val active = s.comparisons.firstOrNull { it.period.key == selectedPeriodKey } ?: s.comparisons.first()
+            val c = active.effect
             val hidden = LocalHideAmounts.current
             val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
+            val prefix = if (active.period == NetWorthTrend.ComparePeriod.YESTERDAY && !active.exactAnchor) {
+                "较 ${Dates.short(active.change.baseline.snapshot.at)} "
+            } else {
+                "${active.period.label} "
+            }
+            val ratioText = if (!hidden) active.changeRatio?.let { NetWorthTrend.formatRatio(it, c) } else null
             val changeSource = remember { MutableInteractionSource() }
             Row(
                 Modifier
@@ -901,7 +1002,7 @@ private fun HeroContent(
                     .clip(RoundedCornerShape(50))
                     .background(aurora.pane)
                     .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
-                    .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看盘点后账户变化", onClick = onChange)
+                    .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看资产变化对比", onClick = onChange)
                     .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -909,9 +1010,90 @@ private fun HeroContent(
                     Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(3.dp))
                 }
-                Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-                Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                Text(prefix, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                Text(
+                    amount(Money.format(c, signed = true)),
+                    color = tone,
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (ratioText != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        ratioText,
+                        color = tone.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
+            }
+            if (s.comparisons.size > 1) {
+                FlowRow(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    s.comparisons.forEach { comp ->
+                        val isSelected = comp.period.key == active.period.key
+                        val chipShape = RoundedCornerShape(50)
+                        val chipBg = if (isSelected) {
+                            extra.onHeroAccent.copy(alpha = if (dark) 0.22f else 0.14f)
+                        } else {
+                            aurora.pane.copy(alpha = aurora.pane.alpha * 0.65f)
+                        }
+                        val chipBorder = if (isSelected) {
+                            extra.onHeroAccent.copy(alpha = if (dark) 0.55f else 0.42f)
+                        } else {
+                            aurora.paneRim.copy(alpha = 0.65f)
+                        }
+                        Text(
+                            text = comp.period.shortLabel,
+                            color = if (isSelected) extra.onHeroAccent else extra.onHeroMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(chipShape)
+                                .background(chipBg)
+                                .border(if (isSelected) 0.9.dp else 0.6.dp, chipBorder, chipShape)
+                                .clickable(role = androidx.compose.ui.semantics.Role.Tab) { onSelectPeriod(comp.period.key) }
+                                .semantics { selected = isSelected }
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            s.changeSinceLast?.let { c ->
+                val hidden = LocalHideAmounts.current
+                val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
+                val changeSource = remember { MutableInteractionSource() }
+                Row(
+                    Modifier
+                        .padding(top = 6.dp)
+                        .pressScale(changeSource, 0.97f)
+                        .clip(RoundedCornerShape(50))
+                        .background(aurora.pane)
+                        .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
+                        .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看盘点后账户变化", onClick = onChange)
+                        .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!hidden && c != 0L) {
+                        Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(3.dp))
+                    }
+                    Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+                    Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1816,13 +1998,18 @@ private fun DisabledCard(
 
 /** Today's food and the latest weigh-in, side by side right under the net worth hero. */
 @Composable
-private fun Tiles(vm: OverviewViewModel, onFood: (record: Boolean) -> Unit, onHealth: (record: Boolean) -> Unit) {
-    val food = vm.food.collectAsStateWithLifecycle().value
-    val health = vm.health.collectAsStateWithLifecycle().value
+private fun Tiles(
+    food: FoodState?,
+    health: HealthState?,
+    onFood: () -> Unit,
+    onQuickFood: () -> Unit,
+    onHealth: () -> Unit,
+    onQuickHealth: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val tile = Modifier.weight(1f).fillMaxHeight()
-        if (food != null) FoodTile(food, onFood, tile) else Spacer(tile)
-        if (health != null) HealthTile(health, onHealth, tile) else Spacer(tile)
+        if (food != null) FoodTile(food, onOpen = onFood, onQuickAdd = onQuickFood, modifier = tile) else Spacer(tile)
+        if (health != null) HealthTile(health, onOpen = onHealth, onQuickAdd = onQuickHealth, modifier = tile) else Spacer(tile)
     }
 }
 
@@ -1851,18 +2038,58 @@ private fun Tile(
                     drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), c, r), r, c)
                 }
                 .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
         ) {
-            Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 action?.invoke()
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(3.dp))
             content()
+        }
+    }
+}
+
+@Composable
+private fun TileQuickAddButton(
+    accent: Color,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(28.dp)
+                .pressScale(source, 0.90f)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.15f))
+                .border(0.65.dp, accent.copy(alpha = 0.28f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Default.Add, description, tint = accent, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1879,44 +2106,52 @@ private fun TileNumber(value: String, sizeFor: String, prefix: String? = null, s
         sizeFor.length <= 12 -> MaterialTheme.typography.titleMedium
         else -> MaterialTheme.typography.titleSmall
     }.merge(NumberStyle)
-    Row(Modifier.fillMaxWidth()) {
-        prefix?.let { Text(it, style = MaterialTheme.typography.titleSmall, modifier = Modifier.alignByBaseline().padding(end = 2.dp)) }
-        Text(value, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.alignByBaseline())
-        suffix?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline().padding(start = 3.dp)) }
-        Spacer(Modifier.weight(1f))
-        note?.let { Text(it, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.alignByBaseline()) }
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp)) {
+        prefix?.let { Text(it, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.alignByBaseline().padding(end = 2.dp)) }
+        Text(value, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.alignByBaseline())
+        suffix?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 1, modifier = Modifier.alignByBaseline().padding(start = 3.dp)) }
+        if (note != null) {
+            Spacer(Modifier.width(4.dp))
+            Text(
+                note,
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f).alignByBaseline(),
+            )
+        }
     }
 }
 
 /**
  * Today's food: what was eaten counting up, the deficit against today's resting rate, and the last
- * seven days as small bars under it. The + records straight away.
+ * seven days as small bars under it. The + opens quick recording in place.
  */
 @Composable
-private fun FoodTile(f: FoodState, onFood: (record: Boolean) -> Unit, modifier: Modifier) {
+private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val today = AppClock.today()
     val week = remember(f, today) { (6 downTo 0).map { f.day(today.minusDays(it.toLong())) } }
     val day = week.last()
     Tile(
-        cs.secondary, Icons.Outlined.Restaurant, "饮食", { onFood(false) }, modifier,
-        action = {
-            Box(
-                Modifier.size(26.dp).clip(CircleShape).background(cs.secondary.copy(alpha = 0.14f)).clickable { onFood(true) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.Add, "记一笔饮食", tint = cs.secondary, modifier = Modifier.size(16.dp))
-            }
-        },
+        cs.secondary, Icons.Outlined.Restaurant, "饮食", onOpen, modifier,
+        action = { TileQuickAddButton(cs.secondary, "记一笔饮食", onQuickAdd) },
     ) {
         if (f.entries.isEmpty()) {
-            Text("记录今日热量", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+            Text("记录今日热量", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 4.dp))
+            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp, end = 4.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.
         TileNumber(amount(Energy.kcal(animatedCents(day.intakeCal))), sizeFor = Energy.kcal(day.intakeCal), suffix = "kcal")
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 3.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+        ) {
             val deficit = day.deficitCal
             if (day.entries.isNotEmpty() && deficit != null) {
                 Pill(if (deficit >= 0) "缺口 ${amount(Energy.kcal(deficit))}" else "超出 ${amount(Energy.kcal(-deficit))}", cs.secondary)
@@ -1931,7 +2166,7 @@ private fun FoodTile(f: FoodState, onFood: (record: Boolean) -> Unit, modifier: 
             )
         }
         Spacer(Modifier.heightIn(min = 6.dp).weight(1f))
-        FoodWeek(week, cs.secondary, Modifier.fillMaxWidth().height(18.dp))
+        FoodWeek(week, cs.secondary, Modifier.fillMaxWidth().padding(end = 4.dp).height(18.dp))
     }
 }
 
@@ -1969,26 +2204,19 @@ private fun FoodWeek(week: List<Energy.Day>, color: Color, modifier: Modifier) {
 
 /**
  * Health as one more asset: the latest weight counting up, the change since the previous
- * weigh-in, BMI with its grade, and the last 30 records drawn in. The + records straight away.
+ * weigh-in, BMI with its grade, and the last 30 records drawn in. The + opens quick recording in place.
  */
 @Composable
-private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modifier: Modifier) {
+private fun HealthTile(h: HealthState, onOpen: () -> Unit, onQuickAdd: () -> Unit, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val latest = h.latest
     Tile(
-        cs.tertiary, Icons.Outlined.MonitorWeight, "健康", { onHealth(false) }, modifier,
-        action = {
-            Box(
-                Modifier.size(26.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.14f)).clickable { onHealth(true) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.Add, "记录体重", tint = cs.tertiary, modifier = Modifier.size(16.dp))
-            }
-        },
+        cs.tertiary, Icons.Outlined.MonitorWeight, "健康", onOpen, modifier,
+        action = { TileQuickAddButton(cs.tertiary, "记录体重", onQuickAdd) },
     ) {
         if (latest == null) {
-            Text("记录今日体重", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("追踪体重与 BMI", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+            Text("记录今日体重", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 4.dp))
+            Text("追踪体重与 BMI", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp, end = 4.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.
@@ -1996,7 +2224,12 @@ private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modi
             amount(Health.kg(animatedCents(latest.weightG))), sizeFor = Health.kg(latest.weightG), suffix = "kg",
             note = h.previous?.let { amount(Health.kgDelta(latest.weightG - it.weightG)) },
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 3.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+        ) {
             h.profile?.let { Health.bmi(latest.weightG, it.heightMm) }?.let { bmi ->
                 val g = Health.bmiGrade(bmi)
                 Pill("BMI ${amount(Health.bmiText(bmi))} ${g.label}", gradeColor(g))
@@ -2009,11 +2242,11 @@ private fun HealthTile(h: HealthState, onHealth: (record: Boolean) -> Unit, modi
         Spacer(Modifier.heightIn(min = 6.dp).weight(1f))
         val recent = h.records.takeLast(30).map { it.weightG }
         if (recent.size >= 2) {
-            Sparkline(recent, cs.tertiary, Modifier.fillMaxWidth().height(18.dp), animate = true)
+            Sparkline(recent, cs.tertiary, Modifier.fillMaxWidth().padding(end = 4.dp).height(18.dp), animate = true)
         } else {
             // One weigh-in is not a line yet: a dashed level ending in today's dot.
             val line = cs.tertiary
-            Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+            Canvas(Modifier.fillMaxWidth().padding(end = 4.dp).height(18.dp)) {
                 val y = size.height / 2
                 val r = 3.dp.toPx()
                 drawLine(

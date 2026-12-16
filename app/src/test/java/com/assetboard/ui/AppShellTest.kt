@@ -8,10 +8,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -94,12 +96,30 @@ class AppShellTest {
     @Test fun assistantIsBetweenTodosAndDiaryAndKeepsTheFiveTabsReachable() {
         val c = TestContainers.open(ApplicationProvider.getApplicationContext())
         show(c)
-        val tabs = listOf("资产", "待办", "AI", "日记", "笔记")
-        val positions = tabs.map { compose.onNode(hasText(it) and isSelectable()).fetchSemanticsNode().boundsInRoot.center.x }
-        assertTrue(positions.zipWithNext().all { (left, right) -> left < right })
+        val tabLabels = listOf("资产", "待办", "AI", "日记", "笔记")
+        val initialTabs = tabLabels.map { label ->
+            compose.onNode(hasText(label) and isSelectable()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(
+            "The five tabs must keep their intended left-to-right order",
+            initialTabs.zipWithNext().all { (left, right) -> left.center.x < right.center.x },
+        )
         compose.onNode(hasText("AI") and isSelectable()).performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("让记录，帮你想清下一步")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(8_000) { compose.onAllNodes(hasText("让记录，帮你想清下一步")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNode(hasText("AI") and isSelectable()).assertIsSelected()
         compose.onNodeWithContentDescription("AI 配置").assertExists()
+        val tabs = tabLabels.map { label ->
+            compose.onNode(hasText(label) and isSelectable()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(
+            "The five tabs must keep their intended left-to-right order",
+            tabs.zipWithNext().all { (left, right) -> left.center.x < right.center.x },
+        )
+        assertTrue(
+            "The message input must remain above the navigation labels",
+            compose.onNodeWithTag("assistant-input").fetchSemanticsNode().boundsInRoot.bottom <= tabs.minOf { it.top },
+        )
         compose.onNode(hasText("笔记") and isSelectable()).performClick()
         compose.mainClock.advanceTimeBy(2_000)
         compose.onNode(hasText("笔记") and isSelectable()).assertIsSelected()

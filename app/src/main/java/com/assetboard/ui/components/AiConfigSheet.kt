@@ -1,7 +1,10 @@
 package com.assetboard.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -17,10 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -44,6 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -54,6 +64,7 @@ import com.assetboard.data.ai.AiGateway
 import com.assetboard.ui.LocalContainer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -92,11 +103,19 @@ fun AiConfigSheet(
     val account by container.account.state.collectAsStateWithLifecycle()
     val networkOn by settings.networkEnabled.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val aiTint = if (dark) Color(0xFF9AA8FF) else Color(0xFF5B6CE2)
 
     var apiKey by rememberSaveable { mutableStateOf(settings.aiApiKey.value) }
     var baseUrl by rememberSaveable { mutableStateOf(settings.aiBaseUrl.value.ifBlank { SettingsStore.DEFAULT_AI_BASE_URL }) }
     var model by rememberSaveable { mutableStateOf(settings.aiModel.value.ifBlank { SettingsStore.DEFAULT_AI_MODEL }) }
     var showKey by rememberSaveable { mutableStateOf(false) }
+
+    val trimmedUrl = baseUrl.trim()
+    val urlInvalid = trimmedUrl.isNotEmpty() &&
+        !trimmedUrl.startsWith("http://", ignoreCase = true) &&
+        !trimmedUrl.startsWith("https://", ignoreCase = true)
+    val saveInteraction = remember { MutableInteractionSource() }
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(
@@ -110,20 +129,37 @@ fun AiConfigSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(aiTint.copy(alpha = if (dark) 0.20f else 0.12f))
+                        .border(0.5.dp, aiTint.copy(alpha = if (dark) 0.34f else 0.22f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, null, tint = aiTint, modifier = Modifier.size(19.dp))
+                }
+                Spacer(Modifier.width(10.dp))
                 Text("AI 助手配置", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, "关闭")
+                }
             }
 
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(cs.primary.copy(alpha = 0.10f))
+                    .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.09f))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.CloudDone, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                Icon(
+                    if (account.signedIn) Icons.Outlined.CloudDone else Icons.Outlined.Devices,
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(16.dp),
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (account.signedIn) {
@@ -142,7 +178,7 @@ fun AiConfigSheet(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 AI_PROVIDER_PRESETS.forEach { preset ->
-                    val selected = baseUrl.trim().trimEnd('/') == preset.baseUrl && model.trim() == preset.model
+                    val selected = trimmedUrl.trimEnd('/') == preset.baseUrl && model.trim() == preset.model
                     FilterChip(
                         selected = selected,
                         onClick = {
@@ -161,6 +197,7 @@ fun AiConfigSheet(
                 placeholder = { Text("sk-…") },
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (apiKey.isNotEmpty()) {
@@ -187,6 +224,11 @@ fun AiConfigSheet(
                 label = { Text("接口地址（OpenAI 兼容）") },
                 placeholder = { Text(SettingsStore.DEFAULT_AI_BASE_URL) },
                 singleLine = true,
+                isError = urlInvalid,
+                supportingText = if (urlInvalid) {
+                    { Text("接口地址需以 http:// 或 https:// 开头") }
+                } else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
                 shape = FieldShape,
                 colors = glassFieldColors(),
@@ -198,6 +240,7 @@ fun AiConfigSheet(
                 label = { Text("模型名称") },
                 placeholder = { Text(SettingsStore.DEFAULT_AI_MODEL) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
                 shape = FieldShape,
                 colors = glassFieldColors(),
@@ -205,27 +248,36 @@ fun AiConfigSheet(
 
             // Each draft owns its request and result. Editing a field disposes both.
             key(apiKey, baseUrl, model, networkOn) {
-                ConnectionProbe(container.ai, AiEndpoint(apiKey, baseUrl, model), networkOn)
+                ConnectionProbe(container.ai, AiEndpoint(apiKey, baseUrl, model), networkOn, urlInvalid)
             }
 
             Spacer(Modifier.height(2.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
                     Text("取消")
                 }
                 Button(
                     onClick = {
                         settings.setAiConfig(
-                            apiKey, baseUrl.trim().ifEmpty { SettingsStore.DEFAULT_AI_BASE_URL },
+                            apiKey,
+                            trimmedUrl.ifEmpty { SettingsStore.DEFAULT_AI_BASE_URL },
                             model.trim().ifEmpty { SettingsStore.DEFAULT_AI_MODEL },
                         )
                         onSaved()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(2f),
+                    enabled = !urlInvalid,
+                    shape = RoundedCornerShape(50),
+                    interactionSource = saveInteraction,
+                    modifier = Modifier
+                        .weight(2f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(saveInteraction, 0.97f),
                 ) {
-                    Text("保存配置")
+                    Text("保存配置", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -233,10 +285,12 @@ fun AiConfigSheet(
 }
 
 @Composable
-private fun ConnectionProbe(ai: AiGateway, endpoint: AiEndpoint, networkOn: Boolean) {
+private fun ConnectionProbe(ai: AiGateway, endpoint: AiEndpoint, networkOn: Boolean, urlInvalid: Boolean) {
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     var probe by remember { mutableStateOf(ProbeState()) }
+    var probeJob by remember { mutableStateOf<Job?>(null) }
+
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             when {
@@ -251,15 +305,27 @@ private fun ConnectionProbe(ai: AiGateway, endpoint: AiEndpoint, networkOn: Bool
                 probe.ok == false -> Text(probe.detail ?: "无法连接", style = MaterialTheme.typography.bodySmall, color = cs.error)
                 else -> Text(
                     if (networkOn) "支持阿里云百炼、DeepSeek、硅基流动等兼容接口" else "已关闭联网，开启后可测试与使用 AI",
-                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
                 )
             }
         }
-        if (!probe.running) {
+        if (probe.running) {
+            TextButton(
+                onClick = {
+                    probeJob?.cancel()
+                    probeJob = null
+                    probe = ProbeState()
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("取消测试", color = cs.onSurfaceVariant)
+            }
+        } else {
             TextButton(
                 onClick = {
                     probe = ProbeState(running = true)
-                    scope.launch {
+                    probeJob = scope.launch {
                         probe = try {
                             val reply = ai.testConnection(endpoint) { partial ->
                                 withContext(Dispatchers.Main) {
@@ -271,10 +337,12 @@ private fun ConnectionProbe(ai: AiGateway, endpoint: AiEndpoint, networkOn: Bool
                             throw e
                         } catch (e: Exception) {
                             ProbeState(ok = false, detail = e.message ?: "连接失败")
+                        } finally {
+                            probeJob = null
                         }
                     }
                 },
-                enabled = networkOn && endpoint.apiKey.isNotBlank(),
+                enabled = networkOn && endpoint.apiKey.isNotBlank() && !urlInvalid,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             ) {
                 Text(if (probe.ok == null) "测试连接" else "重新测试")

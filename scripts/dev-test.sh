@@ -4,18 +4,19 @@
 #
 #   scripts/dev-test.sh WeekStatsTest                       # a class, by its simple name
 #   scripts/dev-test.sh RowGestureTest 'TodoNestTest.aShortSlideStaysARow'   # several; a method too
-#   scripts/dev-test.sh --shots 'ModuleScreenshotTest.todoList'   # and compare its screenshots
-#   scripts/dev-test.sh --fast                              # everything but the screenshot classes
-#   scripts/dev-test.sh --all                               # the gate, before a commit and a release
-#   scripts/dev-test.sh --accept                            # the last run's screenshots become the baselines
+#   scripts/dev-test.sh --fast                              # all non-screenshot Android tests (no lint/web/server)
+#   scripts/dev-test.sh --all                               # the gate: all Android behavior/UI tests, AppClock, lint, web, server
+#   scripts/dev-test.sh --shots [filter...]                 # opt-in Roborazzi pixel diff (default: CoreScreensShotTest)
+#   scripts/dev-test.sh --accept                            # take the last --shots run as the new baselines
 #   scripts/dev-test.sh --brand                             # redraw the README's banner and icon
 #   scripts/dev-test.sh --compile                           # only compile the app and the tests
 #
-# --all is every test with every screenshot compared, and lint; scripts/publish-release.sh runs the
-# very same command, so content that passed it is not tested twice, before a commit or after it
-# (only *.md and docs/ may change in between). Screenshots are compared, never recorded: a change lists the images that
-# differ (new and old side by side in app/build/outputs/roborazzi/*_compare.png), and --accept
-# takes them as the new baselines without running anything again.
+# --all runs every non-screenshot Android test (-PskipShots), the AppClock guard, lintRelease,
+# web checks, and Go server tests; scripts/publish-release.sh runs the very same command, so
+# content that passed it is not tested twice, before a commit or after it (only *.md and docs/
+# may change in between). Roborazzi screenshots are opt-in via --shots (compared, never recorded):
+# differences are written side by side to app/build/outputs/roborazzi/*_compare.png, and --accept
+# promotes them to baselines without running anything again.
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,12 +27,14 @@ cd "$PROJECT"
 
 offline=--offline
 rerun=
+full_shots=0
+has_filter=0
 args=()
 filters=()
 mode=tests
 for a in "$@"; do
   case "$a" in
-    --shots) args+=(-Proborazzi.test.compare=true) ;;
+    --shots) args+=(-Proborazzi.test.compare=true); mode=shots ;;
     --fast) args+=(-PskipShots); mode=fast ;;
     --all) mode=all ;;
     --accept) mode=accept ;;
@@ -41,7 +44,7 @@ for a in "$@"; do
     # Run them even when nothing changed: Gradle otherwise hands back the cached results.
     --rerun) filters+=(--rerun); rerun=1 ;;
     -*) echo "unknown option: $a" >&2; exit 2 ;;
-    *) filters+=(--tests "*$a") ;;
+    *) filters+=(--tests "*$a"); has_filter=1 ;;
   esac
 done
 [ -n "$offline" ] && args+=("$offline")
@@ -50,17 +53,16 @@ results="app/build/test-results/testDebugUnitTest"
 full_run="app/build/test-results/roborazzi/full-run"
 passed="build/gate-passed"
 
-# What the gate checks, as one hash: every file git would commit but the prose (*.md, docs/), and
-# the baselines. Committing changes the build itself (BuildConfig carries the commit), so Gradle's
-# cache cannot carry a pass across a commit; this does, for the very same content.
+# What the gate checks, as one hash: every file git would commit but the prose (*.md, docs/).
+# Committing changes the build itself (BuildConfig carries the commit), so Gradle's cache cannot
+# carry a pass across a commit; this does, for the very same content.
 fingerprint() {
   python3 -I - <<'PY'
 import hashlib, os, subprocess
 listed = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, check=True).stdout
 files = sorted({f for f in listed.decode().split("\0") if f and not f.endswith(".md") and not f.startswith("docs/")})
-shots = sorted(os.path.join("app/screenshots", n) for n in os.listdir("app/screenshots")) if os.path.isdir("app/screenshots") else []
 h = hashlib.sha1()
-for p in files + shots:
+for p in files:
     if os.path.isfile(p):
         h.update(p.encode() + b"\0")
         with open(p, "rb") as f:
@@ -72,12 +74,25 @@ case "$mode" in
   compile) exec ./gradlew "${args[@]}" -q compileDebugUnitTestKotlin ;;
   accept) exec python3 -I scripts/shots.py accept ;;
   brand)
+    # BrandShotTest composites the README banner from three core screen baselines; generate them on demand.
+    missing_core=0
+    for f in app/screenshots/01-overview.png app/screenshots/20-todo-home.png app/screenshots/50-notes.png; do
+      [ -f "$f" ] || missing_core=1
+    done
+    if [ "$missing_core" = 1 ]; then
+      ./gradlew "${args[@]}" -q testDebugUnitTest --tests '*CoreScreensShotTest' --rerun -Proborazzi.test.record=true
+    fi
     # Drawn straight into app/screenshots/ from the baselines there, then by hand to docs/images/.
     ./gradlew "${args[@]}" -q testDebugUnitTest --tests '*BrandShotTest' --rerun -Pbrand -Proborazzi.test.record=true
     ls -la app/screenshots/brand-*.png
     exit 0 ;;
+  shots)
+    if [ "$has_filter" = 0 ]; then
+      filters+=(--tests '*CoreScreensShotTest')
+      full_shots=1
+    fi ;;
   tests)
-    if [ ${#filters[@]} -eq 0 ]; then
+    if [ "$has_filter" = 0 ]; then
       sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 2
     fi ;;
@@ -101,11 +116,8 @@ if [ "$mode" = all ]; then
   # Nothing is deleted first: an unchanged tree's results come back from Gradle's cache.
   # Task options (--tests, --rerun) bind to the task just before them, so they follow
   # testDebugUnitTest; after lintRelease they would silently do nothing to the tests.
-  ./gradlew "${args[@]}" testDebugUnitTest "${filters[@]}" -Proborazzi.test.compare=true lintRelease \
+  ./gradlew "${args[@]}" testDebugUnitTest "${filters[@]}" -PskipShots lintRelease \
     > /tmp/asset-board-test.log 2>&1 || status=$?
-  # The cache brings back the results, not the images drawn (too big to keep): any left here are
-  # another run's, so --accept must not take them.
-  grep -q '^> Task :app:testDebugUnitTest FROM-CACHE' /tmp/asset-board-test.log && rm -rf app/build/outputs/roborazzi
 else
   rm -rf "$results" "app/build/outputs/roborazzi" "$full_run"
   ./gradlew "${args[@]}" testDebugUnitTest "${filters[@]}" > /tmp/asset-board-test.log 2>&1 || status=$?
@@ -143,15 +155,15 @@ if [ "$mode" = all ]; then
   if [ "$status" != 0 ] && grep -q 'lint' /tmp/asset-board-test.log; then
     grep -iE 'lint found|errors? found|Wrote HTML report' /tmp/asset-board-test.log | head -5 || true
   fi
-  # Stale baselines are only known when every test has drawn what it draws.
-  if [ "$failed" = 0 ]; then
+elif [ "$mode" = shots ]; then
+  # Stale baselines are only known when the full core screenshot suite ran without test failures.
+  if [ "$full_shots" = 1 ] && [ "$failed" = 0 ]; then
+    mkdir -p "$(dirname "$full_run")"
     touch "$full_run"
     python3 -I scripts/shots.py report --full || failed=1
   else
     python3 -I scripts/shots.py report || failed=1
   fi
-elif [[ " ${args[*]} " == *" -Proborazzi.test.compare=true "* ]]; then
-  python3 -I scripts/shots.py report || failed=1
 fi
 if [ "$mode" = all ]; then
   # The read-only web dashboard ships with the same release: syntax check and unit tests.

@@ -50,9 +50,9 @@
 
 ## 界面改动如何验收
 
-1. 先运行 `scripts/dev-test.sh --compile`，再跑相关行为测试。输入、焦点、撤销、双击保存和隐藏金额通过语义或数据断言验证。
-2. 对受影响页面运行相关截图测试。例如 `scripts/dev-test.sh --shots OverviewPresentationScreenshotTest` 覆盖 320 dp 宽、1.3 倍字号下的大额数字与浅深主题。涉及首次建账时再跑 `WelcomeLandscapeTest` 的横屏大字号用例。按改动补看长中文、极值和空数据，打开键盘后再检查一次主操作。
-3. 查看 `app/build/outputs/roborazzi/*_actual.png` 的实际画面，着重看首屏顺序、数字是否完整、浮层是否遮住内容。截图差异按贡献指南复核并确认后再接纳。最后运行 `scripts/dev-test.sh --all`。[窄屏测试](../app/src/test/java/com/assetboard/ui/OverviewPresentationScreenshotTest.kt) · [项目验证流程](../.github/CONTRIBUTING.md)
+1. 先运行 `scripts/dev-test.sh --compile`，再跑相关 Compose 行为、布局与对比度测试。例如 `scripts/dev-test.sh OverviewPresentationTest` 覆盖 320 dp 宽、1.3 倍字号下的大额数字排版、对比度与隐藏金额；输入、焦点、撤销、双击保存与横屏建账（`WelcomeLandscapeTest`）均通过语义、坐标或数据断言验证。
+2. 通过 `./gradlew installDebug` 或 WSL Android Studio `Run` + Live Edit 在本地 `Gain_Pixel_API36` 模拟器实时验收，重点检查首屏信息顺序、长中文/极值/空数据、浅深主题、动效手感、浮层是否遮住内容，以及打开键盘后主操作是否可达。
+3. 需要核对核心页像素基线时，按需运行 `scripts/dev-test.sh --shots` 检查 `app/build/outputs/roborazzi/*_actual.png` / `*_compare.png`，确认有意改动后再用 `scripts/dev-test.sh --accept` 接纳。最后运行 `scripts/dev-test.sh --all` 通过自动化交付门禁。[窄屏与呈现测试](../app/src/test/java/com/assetboard/ui/OverviewPresentationTest.kt) · [项目验证流程](../.github/CONTRIBUTING.md)
 
 ## 设计方法参考
 

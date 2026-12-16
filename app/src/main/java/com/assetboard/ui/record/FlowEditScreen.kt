@@ -1,48 +1,58 @@
 package com.assetboard.ui.record
 
 import com.assetboard.domain.AppClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.assetboard.ui.components.FieldShape
-import com.assetboard.ui.components.glassFieldColors
-import com.assetboard.ui.components.GlassScaffold
-import com.assetboard.ui.components.glassBarColors
 import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.FeeOn
@@ -54,22 +64,30 @@ import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
-import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.CalcKeys
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DateField
+import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
+import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.SectionCard
-import com.assetboard.ui.components.SelectField
+import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.assetboard.ui.components.verticalScrollWithIndicator
 
 class FlowEditViewModel(
     private val container: AppContainer,
@@ -204,19 +222,33 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
+    val currency = LocalCurrency.current
     val groupColor: (Account) -> Int = { a -> container.repository.ledger.value?.groupById?.get(a.groupId)?.colorIndex ?: 0 }
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingKind by rememberSaveable { mutableStateOf(false) }
-    var amountFocused by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var amountFocused by remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
 
     GlassScaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (vm.isNew) "记一笔" + vm.kind.label else "编辑流水") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                actions = { TextButton(onClick = { vm.save(onBack) }, enabled = vm.loaded && !vm.saving) { Text("保存") } },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
+                actions = {
+                    val saveSource = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = { vm.save(onBack) },
+                        enabled = vm.loaded && !vm.saving,
+                        shape = RoundedCornerShape(50),
+                        interactionSource = saveSource,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 36.dp).pressScale(saveSource, 0.96f),
+                    ) {
+                        Text("保存", style = MaterialTheme.typography.labelLarge)
+                    }
+                },
                 colors = glassBarColors(),
             )
         },
@@ -230,19 +262,38 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SectionCard {
-                ListRow(title = "流水类型", trailing = { Text(vm.kind.label, style = MaterialTheme.typography.bodyLarge, color = cs.primary) },
-                    onClick = { pickingKind = true })
+                ListRow(
+                    title = "流水类型",
+                    trailing = { Text(vm.kind.label, style = MaterialTheme.typography.bodyLarge, color = cs.primary, fontWeight = FontWeight.SemiBold) },
+                    onClick = { pickingKind = true },
+                )
             }
             SectionCard(contentPadding = PaddingValues(20.dp)) {
-                SelectField("转出", vm.account(vm.fromId)?.name ?: "外部（app 之外）", onClick = { picking = "from" })
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    IconButton(onClick = vm::swap) { Icon(Icons.Default.SwapVert, "交换转出和转入") }
+                val fromAccount = vm.account(vm.fromId)
+                val toAccount = vm.account(vm.toId)
+                AccountSelectField(
+                    label = "转出",
+                    account = fromAccount,
+                    tint = fromAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
+                    onClick = { picking = "from" },
+                )
+                Box(Modifier.fillMaxWidth().padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = vm::swap) {
+                        Icon(Icons.Default.SwapVert, "交换转出和转入", tint = cs.primary)
+                    }
                 }
-                SelectField("转入", vm.account(vm.toId)?.name ?: "外部（app 之外）", onClick = { picking = "to" })
-                Spacer(Modifier.height(12.dp))
+                AccountSelectField(
+                    label = "转入",
+                    account = toAccount,
+                    tint = toAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
+                    onClick = { picking = "to" },
+                )
+                Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
-                    vm.amountInput, { vm.amountInput = it },
+                    vm.amountInput,
+                    { vm.amountInput = it },
                     label = { Text("金额（转出方付出）") },
+                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.titleLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                     singleLine = true,
                     isError = vm.amountInput.isNotEmpty() && Money.parse(vm.amountInput) == null,
                     textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
@@ -254,11 +305,14 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
                 if (amountFocused) CalcKeys(vm.amountInput, { vm.amountInput = it }, Modifier.padding(top = AppTheme.spacing.sm))
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
-                    vm.feeInput, { vm.feeInput = it },
+                    vm.feeInput,
+                    { vm.feeInput = it },
                     label = { Text("手续费") },
+                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
                     placeholder = { Text("0") },
                     singleLine = true,
                     isError = vm.feeInput.isNotEmpty() && Money.parse(vm.feeInput) == null,
+                    textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                     shape = FieldShape,
@@ -268,7 +322,7 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
                 if (fee > 0) {
                     Spacer(Modifier.height(10.dp))
                     Text("手续费算谁的成本", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     SegmentedControl(listOf(FeeOn.FROM, FeeOn.TO), vm.feeOn, { if (it == FeeOn.FROM) "转出方" else "转入方" }, { vm.feeOn = it })
                     Text(
                         "只影响投资账户的累计盈亏：申购费算基金的，赎回费也算基金的。",
@@ -277,18 +331,33 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-                val amount = Money.parse(vm.amountInput)
-                if (amount != null && amount > 0) {
+                val parsedAmount = Money.parse(vm.amountInput)
+                if (parsedAmount != null && parsedAmount > 0) {
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        buildString {
-                            vm.account(vm.fromId)?.let { append("${it.name} −${Money.format(amount)}") }
-                            if (vm.fromId != null && vm.toId != null) append("　→　")
-                            vm.account(vm.toId)?.let { append("${it.name} +${Money.format(amount - fee)}") }
-                        },
-                        style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
-                        color = cs.primary,
-                    )
+                    val fromPart = fromAccount?.let { "${it.name} −${amount(currency.symbol + Money.format(parsedAmount))}" }
+                    val toPart = toAccount?.let { "${it.name} +${amount(currency.symbol + Money.format(parsedAmount - fee))}" }
+                    val previewText = listOfNotNull(fromPart, toPart).joinToString("  →  ")
+                    if (previewText.isNotEmpty()) {
+                        val previewShape = RoundedCornerShape(14.dp)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(previewShape)
+                                .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.08f))
+                                .border(0.75.dp, cs.primary.copy(alpha = if (dark) 0.34f else 0.22f), previewShape)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Dot(cs.primary, 7.dp)
+                            Text(
+                                previewText,
+                                style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                                color = cs.primary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
             SectionCard(contentPadding = PaddingValues(20.dp)) {
@@ -344,4 +413,36 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
             onDismiss = { confirmDelete = false },
         )
     }
+}
+
+@Composable
+private fun AccountSelectField(label: String, account: Account?, tint: Color, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val well = glassFieldColors()
+    OutlinedTextField(
+        value = account?.name ?: "外部（app 之外）",
+        onValueChange = {},
+        readOnly = true,
+        enabled = false,
+        shape = FieldShape,
+        label = { Text(label) },
+        leadingIcon = {
+            if (account != null) {
+                AccountAvatar(account, tint, size = 28.dp, muted = account.isDisabled)
+            } else {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(cs.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Public, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+            }
+        },
+        trailingIcon = { Icon(Icons.Default.UnfoldMore, null) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = well.copy(
+            disabledTextColor = cs.onSurface,
+            disabledLabelColor = cs.onSurfaceVariant,
+            disabledLeadingIconColor = cs.onSurfaceVariant,
+            disabledTrailingIconColor = cs.onSurfaceVariant,
+        ),
+    )
 }

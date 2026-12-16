@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
@@ -38,12 +39,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,14 +84,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -97,10 +107,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.zIndex
 import com.assetboard.data.DeckMode
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.Gilded
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -176,8 +189,20 @@ fun CardDeckDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val view = LocalView.current
+        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { w ->
+                w.setDimAmount(0f)
+                w.isNavigationBarContrastEnforced = false
+                WindowCompat.getInsetsController(w, view).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+        }
         CardDeckContent(
             title = title, cards = cards, selected = selected, onPick = onPick, onDismiss = onDismiss,
             hint = hint, listHint = listHint, openVerb = openVerb, createLabel = createLabel, onCreate = onCreate,
@@ -253,33 +278,38 @@ fun CardDeckContent(
             modifier
                 .fillMaxSize()
                 .ambient(ambient)
-                .drawBehind {
-                    // A soft vignette over the colour fields, and a thin brass rule with a diamond
-                    // at each corner: the deck's one keepsake of its gilded days.
-                    val w = size.width
-                    val h = size.height
-                    drawRect(
-                        Brush.radialGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = if (ambient.dark) 0.40f else 0.10f)),
-                            center = Offset(w * 0.5f, h * 0.5f), radius = maxOf(w, h) * 0.75f,
-                        ),
-                    )
-                    val inset = 9.dp.toPx()
-                    val radius = CornerRadius(20.dp.toPx())
-                    drawRoundRect(
-                        g.rim[1].copy(alpha = 0.30f),
-                        topLeft = Offset(inset, inset),
-                        size = Size(w - inset * 2, h - inset * 2),
-                        cornerRadius = radius,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-                    )
-                    listOf(
-                        Offset(inset + 1.dp.toPx(), inset + 1.dp.toPx()),
-                        Offset(w - inset - 1.dp.toPx(), inset + 1.dp.toPx()),
-                        Offset(inset + 1.dp.toPx(), h - inset - 1.dp.toPx()),
-                        Offset(w - inset - 1.dp.toPx(), h - inset - 1.dp.toPx()),
-                    ).forEach { drawDiamond(it, 2.4.dp.toPx(), g.spark.copy(alpha = 0.6f)) }
-                },
+                .then(
+                    if (effectiveListMode) {
+                        Modifier
+                    } else {
+                        Modifier.drawBehind {
+                            // Carousel mode keeps its subtle vignette and gilded rim keepsake.
+                            val w = size.width
+                            val h = size.height
+                            drawRect(
+                                Brush.radialGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = if (ambient.dark) 0.40f else 0.10f)),
+                                    center = Offset(w * 0.5f, h * 0.5f), radius = maxOf(w, h) * 0.75f,
+                                ),
+                            )
+                            val inset = 9.dp.toPx()
+                            val radius = CornerRadius(20.dp.toPx())
+                            drawRoundRect(
+                                g.rim[1].copy(alpha = 0.30f),
+                                topLeft = Offset(inset, inset),
+                                size = Size(w - inset * 2, h - inset * 2),
+                                cornerRadius = radius,
+                                style = Stroke(1.dp.toPx()),
+                            )
+                            listOf(
+                                Offset(inset + 1.dp.toPx(), inset + 1.dp.toPx()),
+                                Offset(w - inset - 1.dp.toPx(), inset + 1.dp.toPx()),
+                                Offset(inset + 1.dp.toPx(), h - inset - 1.dp.toPx()),
+                                Offset(w - inset - 1.dp.toPx(), h - inset - 1.dp.toPx()),
+                            ).forEach { drawDiamond(it, 2.4.dp.toPx(), g.spark.copy(alpha = 0.6f)) }
+                        }
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -289,49 +319,77 @@ fun CardDeckContent(
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, style = MaterialTheme.typography.headlineSmall, color = cs.onSurface, letterSpacing = 2.sp)
-                            Spacer(Modifier.width(10.dp))
-                            OrnamentRule(g)
-                            if (cards.isNotEmpty()) {
+                if (effectiveListMode) {
+                    DeckListHeader(
+                        title = title,
+                        count = cards.size,
+                        listOnly = listOnly,
+                        subtitle = if (cards.isEmpty()) emptyText else listHint,
+                        dark = ambient.dark,
+                        onSwitchCarousel = if (cards.isNotEmpty() && !listOnly) {
+                            {
+                                listMode = false
+                                onModeChange?.invoke(DeckMode.CAROUSEL)
+                            }
+                        } else null,
+                        onDismiss = onDismiss,
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(title, style = MaterialTheme.typography.headlineSmall, color = cs.onSurface, letterSpacing = 2.sp)
                                 Spacer(Modifier.width(10.dp))
-                                Text(
-                                    if (listOnly) "共 ${cards.size} 个" else "共 ${cards.size} 张",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
+                                OrnamentRule(g)
+                                if (cards.isNotEmpty()) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        "共 ${cards.size} 张",
+                                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                if (cards.isEmpty()) emptyText else hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        if (cards.isNotEmpty() && !listOnly) {
+                            IconButton(onClick = {
+                                listMode = !listMode
+                                onModeChange?.invoke(if (listMode) DeckMode.LIST else DeckMode.CAROUSEL)
+                            }) {
+                                Icon(
+                                    if (listMode) Icons.Outlined.ViewCarousel else Icons.Outlined.GridView,
+                                    if (listMode) "环绕展示" else "列表展示", tint = cs.onSurfaceVariant,
                                 )
                             }
                         }
-                        Text(
-                            when {
-                                cards.isEmpty() -> emptyText
-                                effectiveListMode -> listHint
-                                else -> hint
-                            },
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp),
-                        )
+                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant) }
                     }
-                    if (cards.isNotEmpty() && !listOnly) {
-                        IconButton(onClick = {
-                            listMode = !listMode
-                            onModeChange?.invoke(if (listMode) DeckMode.LIST else DeckMode.CAROUSEL)
-                        }) {
-                            Icon(
-                                if (listMode) Icons.Outlined.ViewCarousel else Icons.Outlined.GridView,
-                                if (listMode) "环绕展示" else "列表展示", tint = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant) }
                 }
                 if (cards.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text(emptyText, style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary.copy(alpha = 0.08f))
+                                    .border(0.75.dp, cs.primary.copy(alpha = 0.16f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                DeckFolderBadge(accent = cs.primary, selected = false, dark = ambient.dark, size = 40.dp)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(emptyText, style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
+                        }
                     }
                 } else if (effectiveListMode) {
                     DeckListPane(
@@ -343,7 +401,6 @@ fun CardDeckContent(
                         onDelete = onDelete,
                         onReorder = onReorder,
                         reveal = reveal,
-                        g = g,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 } else {
@@ -359,8 +416,8 @@ fun CardDeckContent(
                     )
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onCreate != null && createLabel != null) {
@@ -369,21 +426,45 @@ fun CardDeckContent(
                                 name, { name = it.take(40) },
                                 placeholder = { Text("名字", color = cs.onSurfaceVariant) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = FieldShape,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { createNow() }),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = cs.onSurface, unfocusedTextColor = cs.onSurface, cursorColor = cs.primary,
-                                    focusedBorderColor = g.rim[2], unfocusedBorderColor = g.rim[1].copy(alpha = 0.45f),
-                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                ),
+                                colors = if (effectiveListMode) {
+                                    glassFieldColors()
+                                } else {
+                                    OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = cs.onSurface, unfocusedTextColor = cs.onSurface, cursorColor = cs.primary,
+                                        focusedBorderColor = g.rim[2], unfocusedBorderColor = g.rim[1].copy(alpha = 0.45f),
+                                        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    )
+                                },
                                 modifier = Modifier.weight(1f).focusRequester(createFocus),
                             )
-                            TextButton(
-                                onClick = { createNow() }, enabled = name.isNotBlank(),
-                                colors = ButtonDefaults.textButtonColors(contentColor = cs.onSurface, disabledContentColor = cs.onSurfaceVariant.copy(alpha = 0.45f)),
-                            ) { Text("创建") }
-                            TextButton(onClick = { naming = false; name = "" }, colors = ButtonDefaults.textButtonColors(contentColor = cs.onSurfaceVariant)) { Text("取消") }
+                            if (effectiveListMode) {
+                                Button(
+                                    onClick = { createNow() },
+                                    enabled = name.isNotBlank(),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) { Text("创建") }
+                                TextButton(onClick = { naming = false; name = "" }) { Text("取消") }
+                            } else {
+                                TextButton(
+                                    onClick = { createNow() }, enabled = name.isNotBlank(),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = cs.onSurface, disabledContentColor = cs.onSurfaceVariant.copy(alpha = 0.45f)),
+                                ) { Text("创建") }
+                                TextButton(onClick = { naming = false; name = "" }, colors = ButtonDefaults.textButtonColors(contentColor = cs.onSurfaceVariant)) { Text("取消") }
+                            }
+                        } else if (effectiveListMode) {
+                            Button(
+                                onClick = { naming = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(createLabel, style = MaterialTheme.typography.labelLarge)
+                            }
                         } else {
                             OutlinedButton(
                                 onClick = { naming = true }, modifier = Modifier.weight(1f),
@@ -403,6 +484,250 @@ fun CardDeckContent(
                     Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 78.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Editorial v1.6 Liquid Glass header for list mode: bespoke folder-sparkle doodle emblem,
+ * serif gradient wordmark with subtle brush flourish, emerald count pill, glass HeaderActions,
+ * and clean gesture guidance caption.
+ */
+@Composable
+private fun DeckListHeader(
+    title: String,
+    count: Int,
+    listOnly: Boolean,
+    subtitle: String,
+    dark: Boolean,
+    onSwitchCarousel: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val titleBrush = remember(dark) {
+        if (dark) {
+            Brush.verticalGradient(listOf(Color(0xFFF4FAF7), Color(0xFF9EE0CB)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFF0E2B24), Color(0xFF1B5E4E), Color(0xFF2D7A66)))
+        }
+    }
+    val inkColor = cs.primary
+    val sparkColor = if (dark) AppTheme.extra.gilded.spark else cs.secondary
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DeckListEmblem(dark = dark)
+            Spacer(Modifier.width(10.dp))
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = title,
+                        style = TextStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp,
+                            brush = titleBrush,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .semantics { heading() }
+                            .drawBehind {
+                                val w = size.width
+                                val h = size.height
+                                val strokeH = 4.5.dp.toPx()
+                                val baseY = h - 1.5.dp.toPx()
+                                val path = Path().apply {
+                                    moveTo(-1.dp.toPx(), baseY)
+                                    quadraticTo(w * 0.45f, baseY - strokeH * 0.55f, w + 3.dp.toPx(), baseY - strokeH * 0.85f)
+                                    quadraticTo(w * 0.48f, baseY + strokeH * 0.35f, -1.dp.toPx(), baseY + strokeH * 0.25f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = path,
+                                    brush = Brush.horizontalGradient(
+                                        0f to inkColor.copy(alpha = if (dark) 0.25f else 0.20f),
+                                        0.65f to inkColor.copy(alpha = if (dark) 0.13f else 0.10f),
+                                        1f to Color.Transparent,
+                                        startX = 0f,
+                                        endX = w + 3.dp.toPx(),
+                                    ),
+                                )
+                            },
+                    )
+                    Canvas(Modifier.padding(start = 2.dp, top = 3.dp).size(5.5.dp)) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val r = 2.dp.toPx()
+                        val star = Path().apply {
+                            moveTo(cx, cy - r)
+                            quadraticTo(cx, cy, cx + r, cy)
+                            quadraticTo(cx, cy, cx, cy + r)
+                            quadraticTo(cx, cy, cx - r, cy)
+                            quadraticTo(cx, cy, cx, cy - r)
+                            close()
+                        }
+                        drawPath(star, sparkColor)
+                    }
+                }
+                if (count > 0) {
+                    Pill(if (listOnly) "共 $count 个" else "共 $count 张", cs.primary)
+                }
+            }
+            if (onSwitchCarousel != null) {
+                HeaderAction(Icons.Outlined.ViewCarousel, "环绕展示", onSwitchCarousel)
+            }
+            HeaderAction(Icons.Default.Close, "关闭", onDismiss)
+        }
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, end = 10.dp),
+        )
+    }
+}
+
+/** 32dp hand-drawn emerald folder-sparkle emblem paired with the Lists header wordmark. */
+@Composable
+private fun DeckListEmblem(dark: Boolean) {
+    val shape = RoundedCornerShape(10.dp)
+    val bgColors = remember(dark) {
+        if (dark) listOf(Color(0xFF1F4E42), Color(0xFF14352C))
+        else listOf(Color(0xFF1B5E4E), Color(0xFF2D856F))
+    }
+    val gold = Color(0xFFE7C273)
+    val ink = if (dark) Color(0xFFF2FAF7) else Color(0xFFFFFDF7)
+    Box(
+        Modifier
+            .size(32.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(bgColors))
+            .border(0.7.dp, if (dark) Color(0xFF8BD7C0).copy(alpha = 0.42f) else Color(0x38FFFFFF), shape),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            drawRect(
+                Brush.verticalGradient(
+                    listOf(Color(if (dark) 0x1EFFFFFF else 0x34FFFFFF), Color(0x00FFFFFF)),
+                    startY = 0f,
+                    endY = h * 0.48f,
+                ),
+            )
+            // Back slanted gold index tab
+            val backTab = Path().apply {
+                moveTo(w * 0.40f, h * 0.42f)
+                lineTo(w * 0.46f, h * 0.27f)
+                quadraticTo(w * 0.48f, h * 0.23f, w * 0.53f, h * 0.23f)
+                lineTo(w * 0.72f, h * 0.23f)
+                quadraticTo(w * 0.78f, h * 0.23f, w * 0.78f, h * 0.29f)
+                lineTo(w * 0.78f, h * 0.42f)
+                close()
+            }
+            drawPath(backTab, gold.copy(alpha = 0.92f))
+            // Front folder card
+            val l = w * 0.20f
+            val r = w * 0.80f
+            val tabT = h * 0.30f
+            val bodyT = h * 0.41f
+            val b = h * 0.78f
+            val cr = 2.dp.toPx()
+            val front = Path().apply {
+                moveTo(l, tabT + cr)
+                quadraticTo(l, tabT, l + cr, tabT)
+                lineTo(w * 0.43f, tabT)
+                quadraticTo(w * 0.48f, tabT, w * 0.52f, bodyT)
+                lineTo(r - cr, bodyT)
+                quadraticTo(r, bodyT, r, bodyT + cr)
+                lineTo(r, b - cr)
+                quadraticTo(r, b, r - cr, b)
+                lineTo(l + cr, b)
+                quadraticTo(l, b, l, b - cr)
+                close()
+            }
+            drawPath(front, Color.White.copy(alpha = 0.14f))
+            drawPath(front, ink, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawLine(ink.copy(alpha = 0.88f), Offset(w * 0.34f, h * 0.56f), Offset(w * 0.66f, h * 0.56f), strokeWidth = 1.25.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(ink.copy(alpha = 0.65f), Offset(w * 0.34f, h * 0.67f), Offset(w * 0.55f, h * 0.67f), strokeWidth = 1.25.dp.toPx(), cap = StrokeCap.Round)
+            // Small gold 4-point star at upper-right
+            val sx = w * 0.81f
+            val sy = h * 0.20f
+            val sr = 2.2.dp.toPx()
+            val star = Path().apply {
+                moveTo(sx, sy - sr)
+                quadraticTo(sx, sy, sx + sr, sy)
+                quadraticTo(sx, sy, sx, sy + sr)
+                quadraticTo(sx, sy, sx - sr, sy)
+                quadraticTo(sx, sy, sx, sy - sr)
+                close()
+            }
+            drawPath(star, gold)
+        }
+    }
+}
+
+/** Tinted folder icon badge matching the todo tab's ListsFolderBadge visual identity. */
+@Composable
+private fun DeckFolderBadge(accent: Color, selected: Boolean, dark: Boolean, size: Dp = 36.dp) {
+    val cs = MaterialTheme.colorScheme
+    val tileShape = RoundedCornerShape(if (size >= 38.dp) 12.dp else 11.dp)
+    Box(
+        Modifier
+            .size(size)
+            .clip(tileShape)
+            .background(
+                Brush.linearGradient(
+                    if (selected) {
+                        listOf(accent.copy(alpha = if (dark) 0.34f else 0.24f), accent.copy(alpha = if (dark) 0.18f else 0.12f))
+                    } else {
+                        listOf(accent.copy(alpha = if (dark) 0.22f else 0.14f), accent.copy(alpha = if (dark) 0.10f else 0.06f))
+                    },
+                ),
+            )
+            .border(0.75.dp, accent.copy(alpha = if (selected) 0.52f else if (dark) 0.32f else 0.24f), tileShape),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = this.size.width
+            val h = this.size.height
+            val backTab = Path().apply {
+                moveTo(w * 0.39f, h * 0.39f)
+                lineTo(w * 0.45f, h * 0.23f)
+                quadraticTo(w * 0.47f, h * 0.19f, w * 0.52f, h * 0.19f)
+                lineTo(w * 0.73f, h * 0.19f)
+                quadraticTo(w * 0.79f, h * 0.19f, w * 0.79f, h * 0.25f)
+                lineTo(w * 0.79f, h * 0.40f)
+                close()
+            }
+            drawPath(backTab, accent.copy(alpha = if (dark) 0.82f else 0.72f))
+            val l = w * 0.19f
+            val r = w * 0.81f
+            val tabT = h * 0.26f
+            val bodyT = h * 0.37f
+            val b = h * 0.80f
+            val cr = (w * 0.08f).coerceAtLeast(1.8.dp.toPx())
+            val front = Path().apply {
+                moveTo(l, tabT + cr)
+                quadraticTo(l, tabT, l + cr, tabT)
+                lineTo(w * 0.44f - cr * 0.45f, tabT)
+                quadraticTo(w * 0.44f + cr * 0.35f, tabT, w * 0.50f, bodyT)
+                lineTo(r - cr, bodyT)
+                quadraticTo(r, bodyT, r, bodyT + cr)
+                lineTo(r, b - cr)
+                quadraticTo(r, b, r - cr, b)
+                lineTo(l + cr, b)
+                quadraticTo(l, b, l, b - cr)
+                close()
+            }
+            drawPath(front, cs.surface.copy(alpha = if (dark) 0.78f else 0.92f))
+            drawPath(front, accent, style = Stroke(1.45.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            val lineStroke = 1.25.dp.toPx()
+            drawLine(accent.copy(alpha = 0.88f), Offset(w * 0.33f, h * 0.54f), Offset(w * 0.67f, h * 0.54f), strokeWidth = lineStroke, cap = StrokeCap.Round)
+            drawLine(accent.copy(alpha = 0.56f), Offset(w * 0.33f, h * 0.67f), Offset(w * 0.56f, h * 0.67f), strokeWidth = lineStroke, cap = StrokeCap.Round)
         }
     }
 }
@@ -736,7 +1061,6 @@ private fun DeckListPane(
     onDelete: ((String) -> Unit)?,
     onReorder: ((List<String>) -> Unit)?,
     reveal: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
-    g: Gilded,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -793,7 +1117,8 @@ private fun DeckListPane(
                         card = card,
                         selected = key == selected,
                         onClick = { if (!reorder.ownsClick(key)) onPick(key) },
-                        g = g,
+                        renameLabel = renameLabel,
+                        onEdit = if (card.manageable && onRename != null) ({ onRename(key) }) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("deck:$key")
@@ -805,52 +1130,51 @@ private fun DeckListPane(
     }
 }
 
-/** One entry row of the one-tap mode: soft colour badge, title, subtitle/progress, and count pill. */
+/** One entry row of the one-tap mode: tinted folder badge, title, deadline/meta, preview, progress, count pill & optional edit action. */
 @Composable
-private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, g: Gilded, modifier: Modifier = Modifier) {
+private fun DeckListRow(
+    card: DeckCard,
+    selected: Boolean,
+    onClick: () -> Unit,
+    renameLabel: String,
+    onEdit: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val source = remember { MutableInteractionSource() }
     val outer = RoundedCornerShape(18.dp)
-    val badgeShape = RoundedCornerShape(10.dp)
     val subtitle = card.footnote?.takeIf { it.isNotBlank() } ?: card.countLabel?.takeIf { it.isNotBlank() }
+    val subtitleColor = when {
+        subtitle == null -> cs.onSurfaceVariant
+        "已超期" in subtitle -> cs.error
+        "截止" in subtitle -> if (dark) Color(0xFFF0927D) else Color(0xFFC6563D)
+        else -> cs.onSurfaceVariant
+    }
     val progress = card.progress?.takeIf { it >= 0f }?.coerceIn(0f, 1f)
     Row(
         modifier
             .pressScale(source, 0.98f)
             .glass(
                 outer, glass,
-                tint = if (selected) cs.primary.copy(alpha = 0.10f) else Color.Unspecified,
-                elevation = if (selected) 14.dp else 8.dp,
+                tint = if (selected) cs.primary.copy(alpha = if (dark) 0.14f else 0.08f) else Color.Unspecified,
+                elevation = if (selected) 12.dp else 6.dp,
             )
             .clip(outer)
             .then(
-                if (selected) Modifier.border(1.2.dp, cs.primary.copy(alpha = 0.45f), outer) else Modifier,
+                if (selected) Modifier.border(1.25.dp, cs.primary.copy(alpha = 0.50f), outer) else Modifier,
             )
             .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(start = 13.dp, end = if (onEdit != null) 6.dp else 13.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(badgeShape)
-                .background(card.accent.copy(alpha = 0.14f))
-                .border(1.dp, card.accent.copy(alpha = 0.25f), badgeShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(RoundedCornerShape(3.5.dp))
-                    .background(card.accent),
-            )
-        }
+        DeckFolderBadge(accent = card.accent, selected = selected, dark = dark)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 card.title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = cs.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -858,9 +1182,21 @@ private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, 
             if (subtitle != null) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (card.preview.isNotEmpty()) {
+                Text(
+                    card.preview.take(2).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
             if (progress != null) {
@@ -871,7 +1207,7 @@ private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, 
                         .fillMaxWidth()
                         .height(3.5.dp)
                         .clip(trackShape)
-                        .background(cs.outlineVariant.copy(alpha = 0.55f)),
+                        .background(cs.outlineVariant.copy(alpha = 0.45f)),
                 ) {
                     if (progress > 0f) {
                         Box(
@@ -879,31 +1215,31 @@ private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, 
                                 .fillMaxWidth(progress)
                                 .fillMaxHeight()
                                 .clip(trackShape)
-                                .background(card.accent),
+                                .background(Brush.horizontalGradient(listOf(card.accent, card.accent.copy(alpha = 0.72f)))),
                         )
                     }
                 }
             }
         }
         val count = card.count
-        val hasTrailing = (count != null && (count > 0 || (count == 0 && !selected))) || selected
-        if (hasTrailing) {
-            Spacer(Modifier.width(10.dp))
+        val hasCount = count != null && (count > 0 || (count == 0 && !selected))
+        if (hasCount || selected || onEdit != null) {
+            Spacer(Modifier.width(8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (count != null && count > 0) {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .background(card.accent.copy(alpha = 0.12f))
+                            .background(card.accent.copy(alpha = if (dark) 0.22f else 0.12f))
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             count.toString(),
-                            style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                             color = card.accent,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -912,19 +1248,30 @@ private fun DeckListRow(card: DeckCard, selected: Boolean, onClick: () -> Unit, 
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .background(cs.onSurfaceVariant.copy(alpha = 0.08f))
+                            .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.09f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             "已清",
                             style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
+                            color = cs.primary,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
                 }
                 if (selected) {
                     Icon(Icons.Filled.Check, "已选", tint = cs.primary, modifier = Modifier.size(18.dp))
+                }
+                if (onEdit != null) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = "$renameLabel ${card.title}",
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.AppContainer
@@ -27,7 +28,9 @@ import com.assetboard.data.InlineItem
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoDraft
+import com.assetboard.domain.AppClock
 import com.assetboard.ui.theme.AssetBoardTheme
+import com.assetboard.ui.todo.MARK
 import com.assetboard.ui.todo.TodoHomeScreen
 import com.assetboard.ui.todo.TodoInlineEditor
 import kotlinx.coroutines.runBlocking
@@ -40,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
+import java.time.LocalTime
 
 /** Enter in the in-place editor, then leaving it, must keep every existing checklist item. */
 @RunWith(RobolectricTestRunner::class)
@@ -125,5 +129,44 @@ class InlineEditorEnterTest {
         compose.waitForIdle()
         val texts = runBlocking { c.db.todoDao().checklistOf(id).sortedBy { it.sortOrder }.map { it.text } }
         assertEquals(listOf("买蛋", "买奶"), texts)
+    }
+
+    @Test fun titleTapEditsInPlaceAndAddsChecklistItem() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        val today = AppClock.today()
+        runBlocking(c.gate.bound()) {
+            val t = c.todos
+            val ppt = t.create(TodoDraft("准备组会 PPT", planDate = today, remindTime = LocalTime.of(14, 0)))
+            t.addChecklistItem(ppt, "实验结果表")
+            t.toggleChecklist(t.addChecklistItem(ppt, "消融实验图"))
+            t.addChecklistItem(ppt, "下一步计划")
+            t.create(TodoDraft("交水电费", planDate = today, important = true))
+            t.create(TodoDraft("给导师发周报", planDate = today))
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { TodoHomeScreen({}, {}, initialView = "today") }
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("准备组会 PPT")).fetchSemanticsNodes().isNotEmpty() }
+        // On the title itself: the card's middle is its checklist, which ticks.
+        compose.onNodeWithText("准备组会 PPT", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("保存").assertExists()
+        // Enter at the end of the last item: a new, empty one under it.
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[3].performTextReplacement(MARK + "下一步计划\n")
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        fields[4].performTextReplacement(MARK + "问导师的问题")
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(5_000) {
+            runBlocking { c.todos.loadOnce().checklist.any { it.text == "问导师的问题" } }
+        }
     }
 }

@@ -1,7 +1,9 @@
 package com.assetboard.domain
 
-import com.assetboard.data.AccountGroup
 import com.assetboard.data.Account
+import com.assetboard.data.AccountGroup
+import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -96,6 +98,130 @@ object NetWorthTrend {
     }
 
     data class StocktakeReceipt(val point: NetWorthPoint, val change: BalanceChange?)
+
+    enum class ComparePeriod(val key: String, val label: String, val shortLabel: String) {
+        YESTERDAY("yesterday", "较昨日", "昨日"),
+        WEEK("week", "较上周", "上周"),
+        MONTH("month", "较上月", "上月"),
+        QUARTER("quarter", "较近3月", "近3月"),
+        YEAR("year", "较去年", "近1年"),
+        ALL("all", "较首次", "首次"),
+    }
+
+    data class PeriodComparison(
+        val period: ComparePeriod,
+        val change: BalanceChange,
+        /** True when baseline matches the period's calendar target cleanly (for YESTERDAY, literally yesterday; for longer periods, on or before cutoff). */
+        val exactAnchor: Boolean,
+    ) {
+        val effect: Long get() = change.effect
+        val changeRatio: Double? get() =
+            if (change.baseline.netWorth <= 0L) null else effect.toDouble() / change.baseline.netWorth
+    }
+
+    /** Formats a signed percentage ratio cleanly without ever showing "-0.0%". */
+    fun formatRatio(ratio: Double, effect: Long): String {
+        if (effect == 0L) return "0.0%"
+        val absPct = abs(ratio * 100.0)
+        val sign = if (effect > 0L) "+" else "-"
+        return when {
+            absPct < 0.01 -> "${sign}<0.01%"
+            absPct < 10.0 -> String.format(Locale.US, "%s%.2f%%", sign, absPct)
+            else -> String.format(Locale.US, "%s%.1f%%", sign, absPct)
+        }
+    }
+
+    /**
+     * Multi-period comparisons anchored to prior calendar days, skipping same-day stocktakes so
+     * multiple intra-day stocktakes never wash out daily or longer-horizon changes. Every returned
+     * entry points to a distinct historical anchor snapshot.
+     */
+    private fun comparisonsFor(
+        ledger: LedgerData,
+        seriesBefore: List<NetWorthPoint>,
+        targetDate: LocalDate,
+        end: Map<String, Long>,
+    ): List<PeriodComparison> {
+        val priorDays = seriesBefore
+            .filter { Dates.localDate(it.snapshot.at).isBefore(targetDate) }
+            .groupBy { Dates.localDate(it.snapshot.at) }
+            .values
+            .map { it.last() }
+            .sortedBy { it.snapshot.at }
+        if (priorDays.isEmpty()) return emptyList()
+
+        val usedSnapshotIds = mutableSetOf<String>()
+        val result = mutableListOf<PeriodComparison>()
+
+        fun addIfDistinct(period: ComparePeriod, anchor: NetWorthPoint?, exact: Boolean) {
+            if (anchor == null) return
+            if (!usedSnapshotIds.add(anchor.snapshot.id)) return
+            result += PeriodComparison(period, compare(ledger, anchor, end), exact)
+        }
+
+        val yesterdayTarget = targetDate.minusDays(1)
+        val yesterdayAnchor = priorDays.last()
+        addIfDistinct(
+            ComparePeriod.YESTERDAY,
+            yesterdayAnchor,
+            Dates.localDate(yesterdayAnchor.snapshot.at) == yesterdayTarget,
+        )
+
+        val weekCutoff = targetDate.minusDays(7)
+        addIfDistinct(
+            ComparePeriod.WEEK,
+            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(weekCutoff) },
+            exact = true,
+        )
+
+        val monthCutoff = targetDate.minusMonths(1)
+        addIfDistinct(
+            ComparePeriod.MONTH,
+            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(monthCutoff) },
+            exact = true,
+        )
+
+        val quarterCutoff = targetDate.minusMonths(3)
+        addIfDistinct(
+            ComparePeriod.QUARTER,
+            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(quarterCutoff) },
+            exact = true,
+        )
+
+        val yearCutoff = targetDate.minusYears(1)
+        addIfDistinct(
+            ComparePeriod.YEAR,
+            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(yearCutoff) },
+            exact = true,
+        )
+
+        addIfDistinct(
+            ComparePeriod.ALL,
+            priorDays.first(),
+            exact = true,
+        )
+
+        return result
+    }
+
+    /** Compare current counted balances against distinct prior-day anchors (yesterday, week, month, etc.). */
+    fun liveComparisons(ledger: LedgerData, now: Long = AppClock.millis()): List<PeriodComparison> {
+        val series = ledger.netWorthSeries()
+        val end = ledger.countedAccounts().associate { it.id to ledger.currentBalance(it.id) }
+        return comparisonsFor(ledger, series, Dates.localDate(now), end)
+    }
+
+    /** Latest closing stocktake on a calendar day strictly before [date], or null if none exists. */
+    fun priorDayBaseline(series: List<NetWorthPoint>, date: LocalDate): NetWorthPoint? =
+        series.lastOrNull { Dates.localDate(it.snapshot.at).isBefore(date) }
+
+    /** Compare a saved stocktake snapshot against distinct prior-day anchors before its own date. */
+    fun snapshotComparisons(ledger: LedgerData, snapshotId: String): List<PeriodComparison> {
+        val series = ledger.netWorthSeries()
+        val point = series.firstOrNull { it.snapshot.id == snapshotId } ?: return emptyList()
+        val before = series.filter { it.snapshot.at < point.snapshot.at }
+        return comparisonsFor(ledger, before, Dates.localDate(point.snapshot.at), includedAt(ledger, snapshotId))
+    }
 
     /** A backfilled or edited stocktake is compared to its own predecessor in the saved series. */
     fun stocktakeReceipt(ledger: LedgerData, snapshotId: String): StocktakeReceipt? {

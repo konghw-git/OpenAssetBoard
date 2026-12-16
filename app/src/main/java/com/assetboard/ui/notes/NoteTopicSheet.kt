@@ -2,13 +2,16 @@ package com.assetboard.ui.notes
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
@@ -36,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,11 +60,14 @@ import com.assetboard.data.NoteTopic
 import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.Flow
 
 /** How many topics before the sheet offers a search field. */
@@ -102,8 +108,12 @@ fun TopicSheet(
                     query, { query = it },
                     placeholder = { Text("找主题") },
                     leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    trailingIcon = if (query.isEmpty()) null else ({
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清空", modifier = Modifier.size(18.dp)) }
+                    }),
                     singleLine = true,
                     shape = RoundedCornerShape(50),
+                    colors = glassFieldColors(),
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 )
             }
@@ -138,7 +148,9 @@ fun TopicSheet(
             }
             OutlinedButton(
                 onClick = { naming = q },
-                modifier = Modifier.fillMaxWidth().height(48.dp).padding(bottom = 0.dp),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.42f)),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -176,6 +188,7 @@ private fun TopicCell(c: TopicCellData, selected: Boolean, modifier: Modifier, o
             .then(if (selected) Modifier.shadow(4.dp, shape, spotColor = c.color) else Modifier)
             .clip(shape)
             .background(bg)
+            .then(if (!selected) Modifier.border(0.75.dp, c.color.copy(alpha = 0.16f), shape) else Modifier)
             .clickable(interactionSource = source, indication = null, onClick = onClick)
             .padding(start = 10.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -188,7 +201,11 @@ private fun TopicCell(c: TopicCellData, selected: Boolean, modifier: Modifier, o
         )
         if (c.count != null) {
             Spacer(Modifier.width(4.dp))
-            Text(c.count.toString(), style = MaterialTheme.typography.labelMedium, color = if (selected) onColor.copy(alpha = 0.8f) else cs.onSurfaceVariant)
+            Text(
+                c.count.toString(),
+                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                color = if (selected) onColor.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+            )
         }
     }
 }
@@ -259,87 +276,86 @@ fun TopicManageSheet(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 12.dp),
                         )
                     } else {
-                        Surface(
-                            color = cs.surfaceContainerLow,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                order.forEachIndexed { index, topic ->
-                                    if (index > 0) RowDivider(startIndent = 34.dp)
-                                    val dotColor = AppTheme.extra.group(index)
-                                    val count = counts[topic.id] ?: 0
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 56.dp)
-                                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                        SectionCard(contentPadding = PaddingValues(0.dp)) {
+                            order.forEachIndexed { index, topic ->
+                                if (index > 0) RowDivider(startIndent = 44.dp)
+                                val dotColor = AppTheme.extra.group(index)
+                                val count = counts[topic.id] ?: 0
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier.size(20.dp).clip(CircleShape).background(dotColor.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                topic.name,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = cs.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                "$count 篇笔记",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = cs.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (order.size > 1) {
-                                            IconButton(
-                                                onClick = { move(topic.id, -1) },
-                                                enabled = index > 0,
-                                                modifier = Modifier.size(40.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.KeyboardArrowUp,
-                                                    contentDescription = "上移 ${topic.name}",
-                                                    tint = if (index > 0) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { move(topic.id, 1) },
-                                                enabled = index < order.lastIndex,
-                                                modifier = Modifier.size(40.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "下移 ${topic.name}",
-                                                    tint = if (index < order.lastIndex) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            }
-                                        }
+                                        Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            topic.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "$count 篇笔记",
+                                            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (order.size > 1) {
                                         IconButton(
-                                            onClick = { renamingId = topic.id },
+                                            onClick = { move(topic.id, -1) },
+                                            enabled = index > 0,
                                             modifier = Modifier.size(40.dp),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.Edit,
-                                                contentDescription = "重命名 ${topic.name}",
-                                                tint = cs.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
+                                                Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "上移 ${topic.name}",
+                                                tint = if (index > 0) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
+                                                modifier = Modifier.size(20.dp),
                                             )
                                         }
                                         IconButton(
-                                            onClick = { onDelete(topic.id) },
+                                            onClick = { move(topic.id, 1) },
+                                            enabled = index < order.lastIndex,
                                             modifier = Modifier.size(40.dp),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.Delete,
-                                                contentDescription = "删除 ${topic.name}",
-                                                tint = cs.error,
-                                                modifier = Modifier.size(18.dp),
+                                                Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "下移 ${topic.name}",
+                                                tint = if (index < order.lastIndex) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
+                                                modifier = Modifier.size(20.dp),
                                             )
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = { renamingId = topic.id },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Edit,
+                                            contentDescription = "重命名 ${topic.name}",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDelete(topic.id) },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = "删除 ${topic.name}",
+                                            tint = cs.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                 }
                             }
@@ -348,6 +364,8 @@ fun TopicManageSheet(
                 }
                 OutlinedButton(
                     onClick = { creating = true },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.42f)),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))

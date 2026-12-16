@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,10 +17,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -640,14 +643,47 @@ fun NoteOutlineSheet(
                 }
             }
             if (onOrganize != null || onSummarize != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("整理结构或一键提炼核心要点与待办。", style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    if (onSummarize != null) {
-                        TextButton(onClick = onSummarize, enabled = doc.text.isNotBlank() && !aiBusy) { Text("AI提炼要点") }
+                val aiShape = RoundedCornerShape(16.dp)
+                val canRun = doc.text.isNotBlank() && !aiBusy
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .clip(aiShape)
+                        .background(cs.primary.copy(alpha = 0.065f))
+                        .border(0.75.dp, cs.primary.copy(alpha = 0.16f), aiShape)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Outlined.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                        Text(
+                            "整理结构或一键提炼核心要点与待办。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    if (onOrganize != null) {
-                        TextButton(onClick = onOrganize, enabled = doc.text.isNotBlank() && !aiBusy) { Text("AI整理大纲") }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onSummarize != null) {
+                            OutlineAiPill(
+                                icon = Icons.Outlined.AutoAwesome,
+                                label = "AI提炼要点",
+                                enabled = canRun,
+                                onClick = onSummarize,
+                            )
+                        }
+                        if (onOrganize != null) {
+                            OutlineAiPill(
+                                icon = Icons.Outlined.AutoFixHigh,
+                                label = "AI整理大纲",
+                                enabled = canRun,
+                                onClick = onOrganize,
+                            )
+                        }
                     }
                 }
             }
@@ -690,6 +726,34 @@ fun NoteOutlineSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OutlineAiPill(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    val tint = if (enabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f)
+    Row(
+        Modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(if (enabled) cs.primaryContainer.copy(alpha = 0.85f) else cs.surfaceContainerHigh)
+            .border(0.75.dp, if (enabled) cs.primary.copy(alpha = 0.28f) else cs.outlineVariant, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = source,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (enabled) cs.onPrimaryContainer else tint, maxLines = 1)
     }
 }
 

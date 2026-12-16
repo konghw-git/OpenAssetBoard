@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,11 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
@@ -33,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,10 +46,13 @@ import com.assetboard.data.NoteText
 import com.assetboard.data.NoteTopic
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.EntrySearch
+import com.assetboard.ui.components.HeaderAction
+import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.highlight
-import com.assetboard.ui.components.snippet
 import com.assetboard.ui.components.scrollIndicator
-import androidx.compose.foundation.lazy.rememberLazyListState
+import com.assetboard.ui.components.snippet
 
 /** Full-text search over all live notes, pinned and recent first, with the hits highlighted. */
 @Composable
@@ -80,39 +87,61 @@ fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, o
     val shown = remember(notes, q) { if (q.isBlank()) notes else notes.filter { it.body.contains(q.trim(), ignoreCase = true) } }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回勾选") }
+            HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回勾选", onBack)
+            Spacer(Modifier.width(4.dp))
             Text("追加到哪篇笔记？", style = MaterialTheme.typography.titleLarge)
         }
         OutlinedTextField(
             q, { q = it }, singleLine = true, placeholder = { Text("搜索笔记") },
-            leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = RoundedCornerShape(50),
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = if (q.isEmpty()) null else ({
+                IconButton(onClick = { q = "" }) { Icon(Icons.Default.Close, "清空", modifier = Modifier.size(18.dp)) }
+            }),
+            shape = RoundedCornerShape(50),
+            colors = glassFieldColors(),
             textStyle = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
         )
         if (shown.isEmpty()) {
             Text(
                 if (notes.isEmpty()) "还没有笔记，先存为新笔记吧" else "没有找到",
                 color = cs.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
             )
-        }
-        val barState = rememberLazyListState()
-        LazyColumn(Modifier.heightIn(max = 440.dp).scrollIndicator(barState), state = barState) {
-            items(shown, key = { it.id }) { n ->
-                val topic = topics.firstOrNull { it.id == n.topicId }
-                Row(
-                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable { onPick(n) }.padding(horizontal = 10.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(topicColor(topics, topic?.id)))
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(n.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOf(topic?.name ?: "未归类", whenLabel(n.updatedAt)).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                        )
+        } else {
+            val barState = rememberLazyListState()
+            SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                LazyColumn(Modifier.heightIn(max = 420.dp).scrollIndicator(barState), state = barState) {
+                    itemsIndexed(shown, key = { _, n -> n.id }) { index, n ->
+                        if (index > 0) RowDivider(startIndent = 44.dp)
+                        val topic = topics.firstOrNull { it.id == n.topicId }
+                        val dotColor = topicColor(topics, topic?.id)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(n) }
+                                .heightIn(min = 54.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(18.dp).clip(CircleShape).background(dotColor.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    listOf(topic?.name ?: "未归类", whenLabel(n.updatedAt)).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                                )
+                            }
+                            if (n.pinned) {
+                                Icon(Icons.Filled.PushPin, "已置顶", tint = cs.secondary, modifier = Modifier.size(15.dp))
+                            }
+                        }
                     }
-                    if (n.pinned) Icon(Icons.Filled.PushPin, "已置顶", tint = cs.secondary, modifier = Modifier.size(15.dp))
                 }
             }
         }

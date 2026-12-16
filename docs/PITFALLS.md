@@ -13,11 +13,11 @@
 | :--- | :--- |
 | `domain/` 纯计算逻辑 | `scripts/dev-test.sh <DomainTest>`（纯 JVM，约 8 秒） |
 | `data/` 仓储 / 备份 / 同步 / 迁移 | `scripts/dev-test.sh <DataTest>`（Robolectric，约 12 秒）；改 Schema 必跑 `MigrationTest`、`BackupFixtureTest`、`RestoreTest` |
-| `ui/` 页面 / 手势 / 视觉 / 主题 | 先跑对应行为测试（断言位置、焦点、数据），再跑 `scripts/dev-test.sh --shots '<ShotTest>'` 检查 `app/build/outputs/roborazzi/*_actual.png` / `*_compare.png` |
+| `ui/` 页面 / 手势 / 视觉 / 主题 | 先跑对应 Compose 行为/布局测试（如 `OverviewPresentationTest`、`AppShellTest`、`RowGestureTest`、`WidgetRenderTest`），再经 `./gradlew installDebug` 或 Android Studio `Run` + Live Edit 在本地 `Gain_Pixel_API36` 模拟器亲自验收；需要像素基线对比时按需跑 `scripts/dev-test.sh --shots` |
 | 中央 AI 助手 | `AssistantHistoryTest`、`AssistantToolsTest`、`NativeAssistantGatewayTest`、`AssistantAgentTest`、`AssistantScreenTest`、`AssistantMarkdownTest`；涉及提示词或工具协议变更时按需跑 `ASSETBOARD_LIVE_AI=1 bash scripts/dev-test.sh --rerun AssistantLiveTest` |
 | `web/` 只读资产看板 | `cd web && npm run check && npm test`（`npm run check` 覆盖 `public/app.js` 语法，不可跳过） |
 | `server/` Go 同步服务 | `cd server && go test ./...` |
-| 提交 / 发版前全检 | `scripts/dev-test.sh --all`（一次覆盖 Android 全测、全量截图比对、`AppClock` 守卫、`lintRelease`、`web` 语法与单测、`server` `go test`） |
+| 提交 / 发版前全检 | `scripts/dev-test.sh --all`（一次覆盖 Android 全量逻辑/仓储/UI 行为与布局测试、`AppClock` 守卫、`lintRelease`、`web` 语法与单测、`server` `go test`，已解耦 Roborazzi 像素比对） |
 
 ---
 
@@ -61,6 +61,9 @@
   - `us-vps:/opt/assetboard-web/node` 是预置的 Node.js 运行时二进制；更新线上站点时**只替换 `package.json`、`server.mjs` 与 `public/`**，切勿清空目录或删改 `node`。
 - **`P09` 跨 WSL / Windows 编辑的换行符与权限**：
   - `.gitattributes` 已统一要求全部文本文件使用 LF（仅 `*.bat` 为 CRLF）；经 Windows 或 `\\wsl.localhost\…` 编辑过 `scripts/*.sh` 或 `scripts/*.py` 后，需确认 LF 换行并保留 `chmod +x`，否则直接执行会报 `/usr/bin/env: 'python3\r'` 或权限错误，`CHANGELOG.md` 的 `\r` 也会污染 GitHub Release Notes。
-- **`P10` 截图基线与正式发布门禁**：
-  - 截图差异对比在 `app/build/outputs/roborazzi/<name>_compare.png`；`FROM-CACHE` 的测试不会重绘图片，需用 `scripts/dev-test.sh --all --rerun` 后再 `--accept`；
+- **`P10` 本地模拟器、JDK 与发布门禁**：
+  - WSLg 下在 Android Studio 内嵌 `Running Devices` 面板运行 `Gain_Pixel_API36`（避免独立窗口黑屏或缩放错位），配合 Compose Live Edit 实时验收；
+  - Android Studio Gradle JDK 必须锁死 `JAVA_HOME`（JDK 21，`~/.local/jdk/jdk-21.0.13.1+2`），**切勿**接受 IDE 建议升级或生成 `gradle/gradle-daemon-jvm.properties`（会触发在线下载 JDK 25 并拖垮离线门禁）；
+  - 4K HiDPI 缩放由 `~/.config/Google/AndroidStudio2026.2.3/studio64.vmoptions` 的 `-Dsun.java2d.uiScale=1.75` 控制；`~/.config/env/wsl-toolchain.sh` 将 `$ANDROID_HOME/platform-tools` 与 `$ANDROID_HOME/emulator` 后置在 `PATH`（避免 `platform-tools` 里的旧版 `sqlite3` 遮蔽 `/usr/bin/sqlite3`）；
+  - Roborazzi 像素比对按需通过 `scripts/dev-test.sh --shots` 运行，差异图在 `app/build/outputs/roborazzi/<name>_compare.png`；`FROM-CACHE` 的测试不会重绘图片，需用 `scripts/dev-test.sh --shots --rerun` 后再 `--accept`（全量 `--shots` 还会识别并清理过期基准图）；
   - `scripts/publish-release.sh` 在打 tag 前检查工作区干净、`versionCode` 严格递增、`CHANGELOG.md` 存在对应版本小节、过 `--all` 门禁，并在构建后校验 APK 签名证书 SHA-256 指纹；Mira Git 网关下会自动走网关推送，无需手工绕过。

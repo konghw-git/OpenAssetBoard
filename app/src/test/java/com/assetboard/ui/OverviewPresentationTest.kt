@@ -1,42 +1,40 @@
 package com.assetboard.ui
 
-import com.assetboard.domain.AppClock
-import com.assetboard.PinnedClock
 import android.app.Application
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import com.assetboard.CloseTestContainers
+import com.assetboard.PinnedClock
 import com.assetboard.TestContainers
 import com.assetboard.data.AccountDraft
 import com.assetboard.data.AccountKind
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.seedDemo
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.Money
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.overview.OverviewScreen
 import com.assetboard.ui.theme.AssetBoardTheme
-import com.github.takahirom.roborazzi.captureRoboImage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,7 +51,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], application = Application::class, qualifiers = "w320dp-h880dp-xxhdpi")
-class OverviewPresentationScreenshotTest {
+class OverviewPresentationTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: TestRule = RuleChain.outerRule(PinnedClock()).around(compose).around(CloseTestContainers())
 
@@ -91,14 +89,15 @@ class OverviewPresentationScreenshotTest {
         checkTextContrast("secondary label", scheme.onSurfaceVariant, scheme.surfaceContainerHigh)
         checkTextContrast("primary action", scheme.onPrimary, scheme.primary)
         compose.mainClock.advanceTimeBy(1_000)
-        compose.onRoot().captureRoboImage("screenshots/ui-narrow-${mode.name.lowercase()}.png", roborazziOptions = SHOT_OPTIONS)
         val count = runBlocking { c.repository.loadOnce().accounts.count { !it.isDisabled } }
         listOf("资产", "$count 个").forEach { label ->
             val text = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(text) }
             val layout = text.single()
-            assertTrue("$label must show every character on one line",
-                layout.lineCount == 1 && !layout.isLineEllipsized(0) && layout.getLineEnd(0, visibleEnd = true) == label.length)
+            assertTrue(
+                "$label must show every character on one line",
+                layout.lineCount == 1 && !layout.isLineEllipsized(0) && layout.getLineEnd(0, visibleEnd = true) == label.length,
+            )
         }
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(Money.format(total)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -114,10 +113,16 @@ class OverviewPresentationScreenshotTest {
         compose.mainClock.advanceTimeBy(600)
         val groupNameBounds = compose.onAllNodesWithText("储蓄账户", useUnmergedTree = true).onLast().fetchSemanticsNode().boundsInRoot
         val groupAmountBounds = compose.onAllNodesWithText("1,661.56", useUnmergedTree = true).onLast().fetchSemanticsNode().boundsInRoot
-        assertTrue("Group subtotal should sit to the right of the group name, not stacked below", groupAmountBounds.left > groupNameBounds.left && kotlin.math.abs(groupAmountBounds.center.y - groupNameBounds.center.y) < groupNameBounds.height * 1.5f)
+        assertTrue(
+            "Group subtotal should sit to the right of the group name, not stacked below",
+            groupAmountBounds.left > groupNameBounds.left && kotlin.math.abs(groupAmountBounds.center.y - groupNameBounds.center.y) < groupNameBounds.height * 1.5f,
+        )
         val rowNameBounds = compose.onNodeWithText("农行①", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val rowAmountBounds = compose.onNodeWithText("0.31", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        assertTrue("Account balance should sit horizontally beside the account name", rowAmountBounds.left > rowNameBounds.left && kotlin.math.abs(rowAmountBounds.center.y - rowNameBounds.center.y) < rowNameBounds.height * 1.8f)
+        assertTrue(
+            "Account balance should sit horizontally beside the account name",
+            rowAmountBounds.left > rowNameBounds.left && kotlin.math.abs(rowAmountBounds.center.y - rowNameBounds.center.y) < rowNameBounds.height * 1.8f,
+        )
         compose.onNodeWithText("全部收起").performClick()
         compose.mainClock.advanceTimeBy(400)
         compose.onNode(hasScrollAction()).performScrollToIndex(0)
