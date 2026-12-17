@@ -202,7 +202,7 @@ class TodoSelectionAndActionsTest {
         compose.onAllNodes(hasText("准备做什么？")).assertCountEquals(1)
     }
 
-    /** Long press and drag: the lower row of a band moves above the upper one, and stays there. */
+    /** Press and drag on the top-right handle: the lower row of a band moves above the upper one, and stays there. */
     @Test fun todoDragReordersToday() {
         val c = container()
         seedTodayDemo(c)
@@ -214,14 +214,14 @@ class TodoSelectionAndActionsTest {
         val gap = top(lower) - top(upper)
         // While a row is held the list keeps watching its edges every frame: step the clock by hand.
         compose.mainClock.autoAdvance = false
-        val row = compose.onNodeWithText(lower, useUnmergedTree = true)
-        row.performTouchInput { down(center) }
-        compose.mainClock.advanceTimeBy(800)
-        row.performTouchInput { moveBy(Offset(0f, -gap / 2)) }
+        val handle = compose.onNodeWithContentDescription("拖动排序：$lower", useUnmergedTree = true)
+        handle.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(32)
+        handle.performTouchInput { moveBy(Offset(0f, -gap / 2)) }
         compose.mainClock.advanceTimeBy(100)
-        row.performTouchInput { moveBy(Offset(0f, -gap / 2 - 20f)) }
+        handle.performTouchInput { moveBy(Offset(0f, -gap / 2 - 20f)) }
         compose.mainClock.advanceTimeBy(300)
-        row.performTouchInput { up() }
+        handle.performTouchInput { up() }
         compose.mainClock.advanceTimeBy(100)
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) {
@@ -284,11 +284,11 @@ class TodoSelectionAndActionsTest {
         compose.onNodeWithText("订机票").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("已选 2 条").assertExists()
-        // Picked up by the first of the two, dragged down past the other two rows.
+        // Picked up by the first of the two via its top-right drag handle, dragged down past the other two rows.
         compose.mainClock.autoAdvance = false
-        val grip = compose.onNodeWithText("回邮件", useUnmergedTree = true)
+        val grip = compose.onNodeWithContentDescription("拖动排序：回邮件", useUnmergedTree = true)
         grip.performTouchInput { down(center) }
-        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.advanceTimeBy(32)
         // Folding the second selection changes the distance to the last card. Drag to its
         // measured title after the fold; the checklist above it can have any row height.
         val target = compose.onNodeWithText("整理桌面", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot

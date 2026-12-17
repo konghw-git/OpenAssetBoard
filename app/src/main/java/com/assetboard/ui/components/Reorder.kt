@@ -4,6 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.padding
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -388,4 +391,33 @@ fun Modifier.reorderable(state: ReorderState, key: Any, enabled: Boolean = true)
             onDragEnd = { state.end() },
             onDragCancel = { state.end(cancelled = true) },
         )
+    }
+
+/** Press and drag [key]'s dedicated handle to reorder it immediately without waiting for a long press. */
+fun Modifier.reorderableHandle(state: ReorderState, key: Any, enabled: Boolean = true): Modifier =
+    if (!enabled) this else pointerInput(state, key) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            state.start(key, down.position)
+            var finished = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed) break
+                    if (!change.pressed) {
+                        finished = change.previousPressed
+                        change.consume()
+                        break
+                    }
+                    val delta = change.positionChange()
+                    change.consume()
+                    if (delta != Offset.Zero) state.drag(delta.x, delta.y)
+                }
+                state.end(cancelled = !finished)
+            } finally {
+                if (state.dragging == key) state.end(cancelled = true)
+            }
+        }
     }

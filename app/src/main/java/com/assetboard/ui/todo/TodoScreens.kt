@@ -12,7 +12,7 @@ import com.assetboard.ui.components.ReorderState
 import com.assetboard.ui.components.CarryBadge
 import com.assetboard.ui.components.foldedAway
 import com.assetboard.ui.components.rememberReorderState
-import com.assetboard.ui.components.reorderable
+import com.assetboard.ui.components.reorderableHandle
 import com.assetboard.ui.components.stackUnder
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.CallSplit
@@ -364,6 +364,7 @@ fun TodoHomeScreen(
             }
             val goes = listOf(key as String) + carried.map { it.key }
             carried = emptyList()
+            if (order == lines) return@rememberReorderState
             val at = order.indexOfFirst { it.key == key }
             val band = (order.getOrNull(at) as? Line.Item)?.band ?: return@rememberReorderState
             val ids = order.filter { it is Line.Item && it.band == band }.map { it.key }
@@ -376,11 +377,8 @@ fun TodoHomeScreen(
                 vm.reorder(ids)
             }
         },
-        // Held without moving: the long press selects, as on rows that cannot move.
-        onHold = { key ->
-            carried = emptyList()
-            if (order.any { it.key == key }) selection = selection.toggle(key as String)
-        },
+        // A quick tap on the handle without moving releases any folded selection without writing.
+        onHold = { carried = emptyList() },
         onStart = start@{ key ->
             swipe.closeAll()
             // Picking up another row ends an edit in place, which saves it.
@@ -388,20 +386,6 @@ fun TodoHomeScreen(
             val me = order.firstOrNull { it.key == key } as? Line.Item
             if (me == null || key !in selection || selection.size < 2) return@start
             carried = order.filter { it is Line.Item && it.key != key && it.key in selection && it.band == me.band }
-        },
-        // Slid right, the row goes into the open todo above it. Selected companions ride along,
-        // as with the selection bar's merge action.
-        canNest = { key, into ->
-            val goes = listOf(key) + carried.map { it.key }
-            val target = (order.firstOrNull { it.key == into } as? Line.Item)?.row
-            target != null && !target.done && target.todo.kind != TodoKind.COMPLETION && into !in goes &&
-                goes.all { id -> (order.firstOrNull { it.key == id } as? Line.Item)?.row?.let { !it.done && it.todo.kind == TodoKind.ORDINARY } == true }
-        },
-        onNest = { key, into ->
-            val goes = listOf(key as String) + carried.map { it.key }
-            carried = emptyList()
-            selection = emptySet()
-            d?.todoById?.get(into as String)?.let { vm.mergeInto(it, goes) }
         },
         stickyKey = VIEW_HEADER,
     )
@@ -420,6 +404,51 @@ fun TodoHomeScreen(
         onMove = vm::moveChecklist,
         onExtract = vm::extractChecklistItem,
     )
+    val selectionCanMerge = selection.size < 2 || selection.all { id ->
+        d?.todoById?.get(id)?.let { it.kind == TodoKind.ORDINARY && it.completedAt == null && it.deletedAt == null } == true
+    }
+    val mergeTargets = remember(lines) {
+        lines.mapNotNullTo(mutableSetOf()) {
+            (it as? Line.Item)?.row?.takeIf { r -> !r.done && r.todo.kind != TodoKind.COMPLETION }?.todo?.id
+        }
+    }
+    val mergeSources = remember(lines, editingId, selection, selectionCanMerge) {
+        lines.mapNotNullTo(mutableSetOf()) {
+            val row = (it as? Line.Item)?.row ?: return@mapNotNullTo null
+            val todo = row.todo
+            if (!row.done && todo.kind == TodoKind.ORDINARY && todo.id != editingId && (todo.id !in selection || selectionCanMerge)) {
+                todo.id
+            } else {
+                null
+            }
+        }
+    }
+    val todoMergeDrag = rememberTodoMergeDragState(
+        todos = d?.todos.orEmpty(),
+        mergeableSources = if (reorder.dragging != null || checklistDrag.item != null) emptySet() else mergeSources,
+        mergeableTargets = if (reorder.dragging != null || checklistDrag.item != null) emptySet() else mergeTargets,
+        isBlocked = { reorder.dragging != null || checklistDrag.item != null },
+        resolveCarry = { id ->
+            if (id in selection && selection.size >= 2) {
+                order.mapNotNull { (it as? Line.Item)?.key?.takeIf { k -> k in selection } }
+            } else {
+                listOf(id)
+            }
+        },
+        scroll = { listState.scrollBy(it) },
+        onStart = { id ->
+            swipe.closeAll()
+            if (editingId != null && editingId != id) editingId = null
+        },
+        onHold = { id ->
+            if (order.any { it.key == id }) selection = selection.toggle(id)
+        },
+        onMerge = { targetId, ids ->
+            selection = emptySet()
+            d?.todoById?.get(targetId)?.let { vm.mergeInto(it, ids) }
+        },
+    )
+    if (todoMergeDrag.source != null) checklistDrag.allowed = emptySet()
     var listOrder by remember(shownLists) { mutableStateOf(shownLists) }
     val todayRows = remember(d, today) { d?.let { TodoViews.today(it.todos, today) }.orEmpty() }
     val doneToday = todayRows.count { it.done }
@@ -482,7 +511,7 @@ fun TodoHomeScreen(
     }
     // Pulling the list down past its top is the hub's +: it opens the field under the dial. Not
     // while the field is already open (the list just stops), nor while selecting or dragging.
-    val pull = rememberPullToCreate(enabled = !composer && selection.isEmpty() && reorder.dragging == null && checklistDrag.item == null) {
+    val pull = rememberPullToCreate(enabled = !composer && selection.isEmpty() && reorder.dragging == null && checklistDrag.item == null && todoMergeDrag.source == null) {
         swipe.closeAll()
         openComposer()
     }
@@ -624,8 +653,12 @@ fun TodoHomeScreen(
     }
     // A Surface, so text outside a Scaffold still gets the theme's content color.
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize().ambient(ambient)) {
-        CompositionLocalProvider(LocalAmbient provides ambient, LocalChecklistDrag provides checklistDrag) {
-        BoxWithConstraints(Modifier.fillMaxSize().checklistDragHost(checklistDrag)) {
+        CompositionLocalProvider(
+            LocalAmbient provides ambient,
+            LocalChecklistDrag provides checklistDrag,
+            LocalTodoMergeDrag provides todoMergeDrag,
+        ) {
+        BoxWithConstraints(Modifier.fillMaxSize().checklistDragHost(checklistDrag).todoMergeDragHost(todoMergeDrag)) {
             val wide = maxWidth >= 600.dp
             SideEffect { sideColumn.value = wide }
             if (wide) {
@@ -644,7 +677,7 @@ fun TodoHomeScreen(
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
                             PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
-                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
+                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag).todoMergeViewport(todoMergeDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
                                     viewContent(ctx)
                                 }
                             }
@@ -657,7 +690,7 @@ fun TodoHomeScreen(
                 Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
                     PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
                     // Keep DIAL_ITEM in step with the item order here.
-                    LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
+                    LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag).todoMergeViewport(todoMergeDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
                         item("title") { title() }
                         item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)) { ReminderBanners(vm, onGuide, showGuideHint = !compactToday) } }
                         item("views") {
@@ -673,6 +706,7 @@ fun TodoHomeScreen(
                 GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = TabPageBottomInset), backdrop)
             }
             ChecklistDragPreview(checklistDrag)
+            TodoMergeDragPreview(todoMergeDrag)
             ChecklistExtractTarget(
                 checklistDrag,
                 Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp),
@@ -974,11 +1008,16 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                 val editing = c.editing == t.id
                 val checklistDrag = LocalChecklistDrag.current
                 val checklistMoving = checklistDrag?.item != null
+                val todoMergeDrag = LocalTodoMergeDrag.current
+                val mergeMoving = todoMergeDrag?.source != null
                 // Another row being edited in place does not stop this one moving: the pick-up ends that edit.
-                val movable = line.band != null && !editing && !checklistMoving
+                val movable = line.band != null && !editing && !checklistMoving && !mergeMoving
+                val selectionCanMerge = c.selection.size < 2 || c.selection.all { id ->
+                    d.todoById[id]?.let { it.kind == TodoKind.ORDINARY && it.completedAt == null && it.deletedAt == null } == true
+                }
+                val mergeSource = !logbook && !line.row.done && !editing && c.reorder.dragging == null && !checklistMoving &&
+                    t.kind == TodoKind.ORDINARY && (t.id !in c.selection || selectionCanMerge)
                 val dragged = c.reorder.dragging == t.id
-                val nesting = dragged && c.reorder.nestInto != null
-                val nestScale by animateFloatAsState(if (nesting) 0.94f else 1f, spring(dampingRatio = 0.6f, stiffness = 600f), label = "nest")
                 val stack = if (dragged) c.carried.size else 0
                 val stackColor = MaterialTheme.colorScheme.primary
                 val prev = c.lines.getOrNull(index - 1) as? Line.Item
@@ -992,9 +1031,6 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                         .zIndex(if (c.reorder.isLifted(t.id)) 1f else 0f)
                         .graphicsLayer {
                             translationY = c.reorder.translationOf(t.id)
-                            // Slid right, toward going into the row above; a little smaller once it would.
-                            translationX = if (dragged) c.reorder.nestOffset else 0f
-                            scaleX = nestScale; scaleY = nestScale
                         }
                         .then(if (dragged) Modifier else Modifier.animateItem())
                         // The rows carried along peek out under the one held, as a little stack.
@@ -1010,7 +1046,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                         key = todoKey(t.id),
                         group = c.swipe,
                         shape = itemShape,
-                        enabled = !selecting && !logbook && !editing && c.reorder.dragging == null && !checklistMoving,
+                        enabled = !selecting && !logbook && !editing && c.reorder.dragging == null && !checklistMoving && !mergeMoving,
                         actions = todoActions(t, line.row.done, c),
                         full = todoFullSwipe(t, line.row.done, c),
                         onDelete = { c.vm.delete(listOf(t.id)) },
@@ -1044,7 +1080,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                             extras = extras,
                             onToggle = {
                                 when {
-                                    c.reorder.ownsClick(t.id) -> {}
+                                    c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
                                     selecting -> c.onSelection(c.selection.toggle(t.id))
                                     else -> c.vm.toggle(t)
                                 }
@@ -1053,38 +1089,41 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                             onClick = {
                                 when {
                                     // The lift after a long press that picked the row up (and selected it, held still).
-                                    c.reorder.ownsClick(t.id) -> {}
+                                    c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
                                     selecting -> c.onSelection(c.selection.toggle(t.id))
                                     logbook || line.row.done || t.kind == TodoKind.COMPLETION -> c.onOpen(t.id)
                                     else -> c.onEdit(t.id)
                                 }
                             },
-                            // A movable row is picked up by a long press; held still, that selects it.
-                            onLongClick = if (logbook || line.row.done || movable) null else ({ c.onSelection(c.selection.toggle(t.id)) }),
-                            headerModifier = Modifier.reorderable(c.reorder, t.id, enabled = movable),
+                            // Open ordinary rows handle long-press via todoMergeDrag (hold selects; drag merges directly).
+                            onLongClick = if (logbook || line.row.done || mergeSource) null else ({ c.onSelection(c.selection.toggle(t.id)) }),
+                            headerModifier = Modifier.todoMergeHandle(t.id, enabled = mergeSource),
+                            reorderHandle = if (movable) {
+                                {
+                                    TodoDragHandle(
+                                        label = t.title,
+                                        active = dragged,
+                                        modifier = Modifier.reorderableHandle(c.reorder, t.id, enabled = movable),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             lifted = dragged,
-                            selected = t.id in c.selection || c.reorder.nestInto == t.id,
+                            selected = t.id in c.selection,
                             inUpcoming = c.view == TodoView.UPCOMING,
                             checklist = if (logbook) emptyList() else items.sortedBy { it.sortOrder },
-                            onToggleItem = if (selecting) null else ({ id -> if (!c.reorder.ownsClick(t.id) && checklistDrag?.ownsClick(id) != true) c.vm.toggleChecklist(id) }),
-                            onDeleteItem = if (selecting || c.reorder.dragging != null || checklistMoving) null else c.vm::deleteChecklistItem,
+                            onToggleItem = if (selecting) null else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.vm.toggleChecklist(id) }),
+                            onDeleteItem = if (selecting || c.reorder.dragging != null || checklistMoving || mergeMoving) null else c.vm::deleteChecklistItem,
                             // The item's text, like the title, edits in place; the node beside it still ticks.
                             onEditItem = if (selecting || logbook || line.row.done || t.kind == TodoKind.COMPLETION) null
-                                else ({ id -> if (!c.reorder.ownsClick(t.id) && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
+                                else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
                             swipe = c.swipe,
                             shape = itemShape,
                         )
                     }
-                    val sliding = dragged && with(LocalDensity.current) { c.reorder.nestOffset > 12.dp.toPx() }
-                    when {
-                        // At the leading corner: the card has slid right, its trailing one off the screen.
-                        nesting -> {
-                            val into = (c.reorder.nestInto as? String)?.let { d.todoById[it]?.title?.take(10) }
-                            val what = if (stack > 0) "${stack + 1} 条并入" else "并入"
-                            CarryBadge(if (into != null) "$what「$into」" else what + "检查项", Modifier.align(Alignment.TopStart).padding(start = 28.dp))
-                        }
-                        sliding -> CarryBadge("继续右滑，并入上一条", Modifier.align(Alignment.TopStart).padding(start = 28.dp))
-                        stack > 0 -> CarryBadge("${stack + 1} 条", Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
+                    if (stack > 0) {
+                        CarryBadge("${stack + 1} 条", Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
                     }
                 }
             }

@@ -66,6 +66,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Repeat
@@ -554,11 +555,17 @@ fun TodoRow(
     /** Picked up and being dragged. */
     lifted: Boolean = false,
     shape: Shape = TodoCardShape,
+    /** Dedicated top-right drag handle for reordering this todo; placed to the right of progress/meta pills. */
+    reorderHandle: (@Composable () -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val checklistDrag = LocalChecklistDrag.current
-    val highlighted = selected || (checklistDrag?.item != null && checklistDrag.drop?.todoId == todo.id && checklistDrag.item?.todoId != todo.id)
+    val todoMergeDrag = LocalTodoMergeDrag.current
+    val mergeTarget = todoMergeDrag?.isTarget(todo.id) == true
+    val mergeHeld = todoMergeDrag?.isHeldStatic(todo.id) == true
+    val mergeDimmed = todoMergeDrag?.isSourceDimmed(todo.id) == true
+    val highlighted = selected || mergeTarget || (checklistDrag?.item != null && checklistDrag.drop?.todoId == todo.id && checklistDrag.item?.todoId != todo.id)
     val badge = if (todo.deadline != null) TodoViews.trailing(todo, today, inUpcoming, rememberDeadlineNow())
         else if (done) null else TodoViews.trailing(todo, today, inUpcoming)
     // While a checklist item is dragged, the lists show where it would land.
@@ -572,7 +579,8 @@ fun TodoRow(
         tween(200),
         label = "tint",
     )
-    val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(stiffness = Spring.StiffnessMediumLow), label = "lift")
+    val lift by animateFloatAsState(if (lifted || mergeHeld) 1f else 0f, spring(stiffness = Spring.StiffnessMediumLow), label = "lift")
+    val cardAlpha by animateFloatAsState(if (mergeDimmed) 0.36f else 1f, tween(160), label = "mergeDim")
     var headerHeight by remember { mutableIntStateOf(0) }
     val checklistProgress = if (extras.checklistTotal > 0) extras.checklistDone.toFloat() / extras.checklistTotal else null
     val hasReminder = !done && todo.remindTime != null
@@ -582,7 +590,12 @@ fun TodoRow(
         modifier
             .fillMaxWidth()
             .checklistTarget(todo.id)
-            .graphicsLayer { scaleX = 1f + 0.03f * lift; scaleY = scaleX }
+            .todoMergeTarget(todo.id)
+            .graphicsLayer {
+                scaleX = 1f + 0.03f * lift
+                scaleY = scaleX
+                alpha = cardAlpha
+            }
             .glass(shape, glass, tint, elevation = 21.dp * lift)
             .clip(shape)
             .then(
@@ -596,9 +609,11 @@ fun TodoRow(
             .heightIn(min = 50.dp),
     ) {
         val density = LocalDensity.current
+        val hasReorderHandle = reorderHandle != null
         val useTrailingMeta = maxWidth >= 316.dp && density.fontScale < 1.3f && trailing == null
         val maxTrailingPills = when {
             !useTrailingMeta -> 0
+            hasReorderHandle && (todo.title.length > 10 || maxWidth < 368.dp) -> 1
             todo.title.length > 14 -> 1
             maxWidth < 344.dp && todo.title.length > 8 -> 1
             else -> 2
@@ -632,13 +647,13 @@ fun TodoRow(
         val showRepeatStandalone = todo.kind == TodoKind.REPEAT_SOURCE && (done || todo.important || !useTrailingMeta)
         val hasBottomMeta = showBadgeInBottom || showReminderInBottom || showListInBottom || showNotesInBottom || showRepeatStandalone
         val showRepeatInBottom = todo.kind == TodoKind.REPEAT_SOURCE && hasBottomMeta
-        val showFallbackTrailing = useTrailingMeta && trailingSlots == 0 && !hasBottomMeta
-        val hasTrailingAnchor = trailingSlots > 0 || showFallbackTrailing
+        val showFallbackTrailing = useTrailingMeta && trailingSlots == 0 && !hasBottomMeta && (!hasReorderHandle || done)
+        val hasTrailingAnchor = trailingSlots > 0 || showFallbackTrailing || hasReorderHandle
 
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = if (points.isEmpty()) 4.dp else 8.dp),
+                .padding(start = 6.dp, end = if (hasReorderHandle) 10.dp else 12.dp, top = 4.dp, bottom = if (points.isEmpty()) 4.dp else 8.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth().then(headerModifier).heightIn(min = 46.dp).onSizeChanged { headerHeight = it.height },
@@ -656,9 +671,20 @@ fun TodoRow(
                     checklistProgress = checklistProgress,
                 )
                 // With check points, the title line is centred on the check box; otherwise the row centres it.
-                Column(Modifier.weight(1f).padding(top = if (points.isEmpty()) 6.dp else 13.dp, bottom = 6.dp)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(
+                            top = when {
+                                points.isEmpty() -> 6.dp
+                                hasReorderHandle -> 8.dp
+                                else -> 13.dp
+                            },
+                            bottom = 6.dp,
+                        ),
+                ) {
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().then(if (hasReorderHandle) Modifier.heightIn(min = 32.dp) else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -671,7 +697,7 @@ fun TodoRow(
                             modifier = Modifier.weight(1f),
                         )
                         if (hasTrailingAnchor) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(if (hasReorderHandle) 6.dp else 8.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -712,6 +738,7 @@ fun TodoRow(
                                         )
                                     }
                                 }
+                                reorderHandle?.invoke()
                             }
                         }
                     }
@@ -940,6 +967,41 @@ private fun TrailingImportantPill() {
             color = cs.error,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+        )
+    }
+}
+
+/** Dedicated top-right grip pill for press-and-drag reordering of a todo card. */
+@Composable
+internal fun TodoDragHandle(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        if (active) cs.primary.copy(alpha = 0.16f) else cs.surfaceContainerHighest.copy(alpha = 0.62f),
+        tween(160),
+        label = "dragHandleBg",
+    )
+    val tint by animateColorAsState(
+        if (active) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.65f),
+        tween(160),
+        label = "dragHandleTint",
+    )
+    Box(
+        modifier
+            .size(width = 32.dp, height = 30.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .semantics { contentDescription = "拖动排序：$label" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Outlined.DragHandle,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(17.dp),
         )
     }
 }
