@@ -673,4 +673,70 @@ class TodoRepositoryTest {
         repo.reorder(listOf(a, b, c, g))
         assertEquals(listOf(a, b, c, g), TodoViews.today(repo.loadOnce().todos, d, f.zone).map { it.todo.id })
     }
+
+    @Test fun todoAndChecklistEditAndCompletionTimestampsTrackRealActions() = f.run {
+        f.setNow("2026-10-20", "09:00")
+        val t0 = f.now
+        val id = repo.create(TodoDraft("拿快递", planDate = date("2026-10-20")))
+        assertEquals(t0, get(id).createdAt)
+        assertEquals(t0, get(id).updatedAt)
+
+        f.setNow("2026-10-20", "09:15")
+        val t1 = f.now
+        val c1 = repo.addChecklistItem(id, "拌面酱")
+        val c2 = repo.addChecklistItem(id, "雪平锅")
+        assertEquals(t1, get(id).updatedAt)
+        val item1 = f.db.todoDao().checklistItem(c1)!!
+        assertEquals(t1, item1.createdAt)
+        assertEquals(t1, item1.updatedAt)
+        assertNull(item1.completedAt)
+
+        // Editing text updates updatedAt; reordering alone does not overwrite edit time.
+        f.setNow("2026-10-20", "10:00")
+        val t2 = f.now
+        repo.setChecklistText(c1, "拌面酱 上品院")
+        assertEquals(t2, f.db.todoDao().checklistItem(c1)!!.updatedAt)
+
+        f.setNow("2026-10-20", "10:30")
+        val t3 = f.now
+        repo.editInline(id, "拿快递", listOf(InlineItem(c2, "雪平锅"), InlineItem(c1, "拌面酱 上品院")))
+        assertEquals(t2, f.db.todoDao().checklistItem(c1)!!.updatedAt)
+        assertEquals(t1, f.db.todoDao().checklistItem(c2)!!.updatedAt)
+
+        // Ticking records completedAt; unticking clears it without losing updatedAt.
+        f.setNow("2026-10-20", "11:00")
+        val t4 = f.now
+        repo.toggleChecklist(c1)
+        val ticked = f.db.todoDao().checklistItem(c1)!!
+        assertTrue(ticked.done)
+        assertEquals(t4, ticked.completedAt)
+        assertEquals(t2, ticked.updatedAt)
+        assertEquals(t4, get(id).updatedAt)
+
+        // Completing the parent ticks remaining open items with the completion time while keeping already-ticked timestamps.
+        f.setNow("2026-10-20", "12:00")
+        val t5 = f.now
+        repo.complete(id, get(id).stateSeq)
+        assertEquals(t5, get(id).completedAt)
+        assertEquals(t4, get(id).updatedAt) // completion doesn't clobber the previous edit time
+        assertEquals(t4, f.db.todoDao().checklistItem(c1)!!.completedAt)
+        assertEquals(t5, f.db.todoDao().checklistItem(c2)!!.completedAt)
+
+        // Uncompleting restores only items ticked by parent completion, keeping c1's tick time intact.
+        f.setNow("2026-10-20", "12:05")
+        repo.uncomplete(id)
+        assertNull(get(id).completedAt)
+        assertEquals(t4, get(id).updatedAt)
+        assertEquals(t4, f.db.todoDao().checklistItem(c1)!!.completedAt)
+        assertFalse(f.db.todoDao().checklistItem(c2)!!.done)
+        assertNull(f.db.todoDao().checklistItem(c2)!!.completedAt)
+
+        // Extracting a ticked checklist item preserves its timestamps on the new todo.
+        f.setNow("2026-10-20", "13:00")
+        val extracted = repo.extractChecklistItem(c1)!!
+        val extractedTodo = get(extracted.todoId)
+        assertEquals(t1, extractedTodo.createdAt)
+        assertEquals(t2, extractedTodo.updatedAt)
+        assertEquals(t4, extractedTodo.completedAt)
+    }
 }

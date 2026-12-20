@@ -377,13 +377,17 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
 
     fun saveFood(draft: FoodDraft, onDone: () -> Unit) = action(onSuccess = onDone) {
         val savedId = container.food.save(draft)
-        val shown = if (container.settings.hideAmounts.value) {
-            MASKED
-        } else {
-            "${Energy.kcal(Energy.scaled(draft.energyCal, draft.per, draft.amount))} kcal"
+        val totalCal = Energy.scaled(draft.energyCal, draft.per, draft.amount)
+        val trimmedName = draft.name?.trim()?.takeIf { it.isNotEmpty() }?.take(12)
+        val summary = when {
+            totalCal == 0L && trimmedName != null -> "「$trimmedName」"
+            else -> {
+                val shown = if (container.settings.hideAmounts.value) MASKED else "${Energy.kcal(totalCal)} kcal"
+                val label = trimmedName?.let { "「$it」 " }.orEmpty()
+                "$label$shown"
+            }
         }
-        val label = draft.name?.trim()?.takeIf { it.isNotEmpty() }?.let { "「${it.take(12)}」 " }.orEmpty()
-        _events.tryEmit(UndoEvent("已记一笔饮食 · $label$shown") { container.food.delete(savedId) })
+        _events.tryEmit(UndoEvent("已记一笔饮食 · $summary") { container.food.delete(savedId) })
     }
 
     fun saveHealth(draft: MeasurementDraft, overwrite: Boolean, onDone: () -> Unit) = action(onSuccess = onDone) {
@@ -2192,8 +2196,8 @@ private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, m
         action = { TileQuickAddButton(cs.secondary, "记一笔饮食", onQuickAdd) },
     ) {
         if (f.entries.isEmpty()) {
-            Text("记录今日热量", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 4.dp))
-            Text("估算热量即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp, end = 4.dp))
+            Text("记录今日饮食", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 4.dp))
+            Text("写下吃了什么即可快记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp, end = 4.dp))
             return@Tile
         }
         // The eye on the hero hides these figures too.

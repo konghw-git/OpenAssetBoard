@@ -168,7 +168,7 @@ fun TodoInlineEditor(
             .clip(shape)
             .border(1.4.dp, cs.primary.copy(alpha = 0.48f), shape)
             .animateContentSize()
-            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
             // The real semantic check control, read-only while editing in place.
@@ -259,7 +259,7 @@ fun TodoInlineEditor(
                     Box(
                         Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                            .padding(start = 0.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
                     ) {
                         if (line.value.text.length <= 1) Text("检查项", style = checkItemStyle, color = cs.outline)
                         BasicTextField(

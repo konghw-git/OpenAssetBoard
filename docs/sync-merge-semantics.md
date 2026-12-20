@@ -1,6 +1,6 @@
 # 同步合并语义与不变量
 
-适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 18` / `schemaVersion = 16`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
+适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 19` / `schemaVersion = 17`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
 
 ---
 

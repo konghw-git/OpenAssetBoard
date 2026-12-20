@@ -1,5 +1,6 @@
 package com.assetboard.domain
 
+import com.assetboard.data.ChecklistItem
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoKind
 import com.assetboard.domain.calendar.ChineseCalendar
@@ -7,10 +8,13 @@ import com.assetboard.domain.calendar.WeekdaysOnly
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.domain.todo.RepeatRule
 import com.assetboard.domain.todo.RepeatType
+import com.assetboard.domain.todo.TodoStamp
+import com.assetboard.domain.todo.TodoStampKind
 import com.assetboard.domain.todo.TodoView
 import com.assetboard.domain.todo.TodoViews
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -146,6 +150,96 @@ class TodoViewsTest {
         expectRuleViolation { Recurrence.validate(RepeatRule(RepeatType.YEARLY, month = 2, day = 30), LocalDate.of(2026, 10, 20), 0, WeekdaysOnly) }
         expectRuleViolation { Recurrence.validate(RepeatRule(RepeatType.DAILY, untilDate = "2026-10-01"), LocalDate.of(2026, 10, 20), 0, WeekdaysOnly) }
         expectRuleViolation { Recurrence.validate(RepeatRule(RepeatType.DAILY, countBase = 3), LocalDate.of(2026, 10, 20), 2, WeekdaysOnly) }
+    }
+
+    @Test fun todayProgressCountsPlainTodosAndChecklistSteps() {
+        val doneAt = today.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+        val empty = TodoViews.todayProgress(emptyList(), emptyMap())
+        assertEquals(0, empty.todoTotal)
+        assertFalse(empty.showDual)
+
+        // Plain todos only: collapses to single track.
+        val plainDone = todo(plan = today, completedAt = doneAt)
+        val plainOpen = todo(plan = today)
+        val plainRows = TodoViews.today(listOf(plainDone, plainOpen), today, zone)
+        val single = TodoViews.todayProgress(plainRows, emptyMap())
+        assertEquals(1, single.todoDone)
+        assertEquals(2, single.todoTotal)
+        assertEquals(1, single.itemDone)
+        assertEquals(2, single.itemTotal)
+        assertFalse(single.showDual)
+
+        // One open parent with all 7 checklist items ticked: 0/1 todos, 7/7 steps.
+        val parcel = todo(plan = today)
+        val parcelItems = (1..7).map { ChecklistItem("c$it", parcel.id, "包裹$it", done = true) }
+        val parcelProgress = TodoViews.todayProgress(
+            TodoViews.today(listOf(parcel), today, zone),
+            mapOf(parcel.id to parcelItems),
+        )
+        assertTrue(parcelProgress.showDual)
+        assertEquals(0, parcelProgress.todoDone)
+        assertEquals(1, parcelProgress.todoTotal)
+        assertEquals(7, parcelProgress.itemDone)
+        assertEquals(7, parcelProgress.itemTotal)
+
+        // Mixed: 1 completed plain todo + 1 open todo with 2/5 checklist items + 1 completed todo with 2 checklist items.
+        val mixOpen = todo(plan = today)
+        val mixDone = todo(plan = today, completedAt = doneAt)
+        val mixRows = TodoViews.today(listOf(plainDone, mixOpen, mixDone), today, zone)
+        val mixCheck = mapOf(
+            mixOpen.id to listOf(
+                ChecklistItem("m1", mixOpen.id, "a", done = true),
+                ChecklistItem("m2", mixOpen.id, "b", done = true),
+                ChecklistItem("m3", mixOpen.id, "c", done = false),
+                ChecklistItem("m4", mixOpen.id, "d", done = false),
+                ChecklistItem("m5", mixOpen.id, "e", done = false),
+            ),
+            // Even if a checklist item wasn't individually marked done on a completed parent, the completed parent counts all its steps done.
+            mixDone.id to listOf(
+                ChecklistItem("d1", mixDone.id, "x", done = true),
+                ChecklistItem("d2", mixDone.id, "y", done = false),
+            ),
+        )
+        val mix = TodoViews.todayProgress(mixRows, mixCheck)
+        assertTrue(mix.showDual)
+        assertEquals(2, mix.todoDone)
+        assertEquals(3, mix.todoTotal)
+        assertEquals(1 + 2 + 2, mix.itemDone)
+        assertEquals(1 + 5 + 2, mix.itemTotal)
+    }
+
+    @Test fun stampLabelsAndDisplayStampsMatchStatus() {
+        val todayAt = today.atTime(20, 15).atZone(zone).toInstant().toEpochMilli()
+        val yesterdayAt = today.minusDays(1).atTime(9, 5).atZone(zone).toInstant().toEpochMilli()
+        val earlierYearAt = LocalDate.of(2026, 3, 4).atTime(14, 30).atZone(zone).toInstant().toEpochMilli()
+        val lastYearAt = LocalDate.of(2025, 12, 31).atTime(23, 59).atZone(zone).toInstant().toEpochMilli()
+
+        assertEquals("20:15", TodoViews.stampLabel(todayAt, today, zone))
+        assertEquals("昨天 09:05", TodoViews.stampLabel(yesterdayAt, today, zone))
+        assertEquals("3/4 14:30", TodoViews.stampLabel(earlierYearAt, today, zone))
+        assertEquals("25/12/31 23:59", TodoViews.stampLabel(lastYearAt, today, zone))
+
+        val uncreated = Todo("t0", title = "zero", createdAt = 0L)
+        assertNull(TodoViews.todoDisplayStamp(uncreated, done = false))
+
+        val created = Todo("t1", title = "new", createdAt = yesterdayAt, updatedAt = yesterdayAt)
+        assertEquals(TodoStamp(yesterdayAt, TodoStampKind.CREATED), TodoViews.todoDisplayStamp(created, done = false))
+
+        val edited = created.copy(updatedAt = todayAt)
+        assertEquals(TodoStamp(todayAt, TodoStampKind.EDITED), TodoViews.todoDisplayStamp(edited, done = false))
+
+        val doneTodo = edited.copy(completedAt = todayAt)
+        assertEquals(TodoStamp(todayAt, TodoStampKind.COMPLETED), TodoViews.todoDisplayStamp(doneTodo, done = true))
+
+        // Legacy checklist items without timestamps stay silent instead of fabricating dates.
+        val legacyItem = ChecklistItem("c0", "t1", "旧项", done = true)
+        assertNull(TodoViews.checklistDisplayStamp(legacyItem))
+
+        val openItem = ChecklistItem("c1", "t1", "子项", done = false, createdAt = yesterdayAt, updatedAt = todayAt)
+        assertEquals(TodoStamp(todayAt, TodoStampKind.EDITED), TodoViews.checklistDisplayStamp(openItem))
+
+        val doneItem = openItem.copy(done = true, completedAt = todayAt)
+        assertEquals(TodoStamp(todayAt, TodoStampKind.COMPLETED), TodoViews.checklistDisplayStamp(doneItem))
     }
 
     private fun expectRuleViolation(block: () -> Unit) {

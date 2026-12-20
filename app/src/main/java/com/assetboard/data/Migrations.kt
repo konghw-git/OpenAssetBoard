@@ -149,8 +149,18 @@ object Migrations {
         }
     }
 
+    /** Adds user-facing edit/completion timestamps to todos and checklist items; existing rows start unset. */
+    val MIGRATION_16_17 = object : Migration(16, 17) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `todos` ADD COLUMN `updated_at` INTEGER")
+            db.execSQL("ALTER TABLE `checklist_items` ADD COLUMN `created_at` INTEGER")
+            db.execSQL("ALTER TABLE `checklist_items` ADD COLUMN `updated_at` INTEGER")
+            db.execSQL("ALTER TABLE `checklist_items` ADD COLUMN `completed_at` INTEGER")
+        }
+    }
+
     /** Every step, in order, for [AppDatabase.build] and the tests that open an old file. */
-    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
 
     /** The backup's tables; the holiday cache and app_meta are device-local and never carry stamps. */
     private val SYNCED_TABLES = listOf(

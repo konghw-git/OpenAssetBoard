@@ -58,6 +58,7 @@ data class UndoBefore(
     val occurrenceCount: Int,
     val remindedPeriod: Int?,
     val ended: Boolean,
+    val checklistCompletedAt: Map<String, Long?> = emptyMap(),
 ) {
     fun encode(): String = codec.encodeToString(serializer(), this)
 
@@ -161,7 +162,7 @@ class TodoRepository(
         fun content(): ChangeStamp = contentStamp
         fun state(): ChangeStamp = stateStamp
 
-        suspend fun save(t: Todo) {
+        suspend fun save(t: Todo, touchUpdated: Boolean = true) {
             TodoInvariants.checkTodo(t, calendar())
             TodoInvariants.checkTodoRefs(
                 t,
@@ -170,7 +171,11 @@ class TodoRepository(
                 listOfNotNull(t.repeatSourceId?.let { dao.todo(it) }).associateBy { it.id },
             )
             val old = dao.todo(t.id)
-            var next = t.copy(changedAt = contentStamp.at, changeId = contentStamp.id)
+            var next = t.copy(
+                changedAt = contentStamp.at,
+                changeId = contentStamp.id,
+                updatedAt = if (touchUpdated) now else t.updatedAt,
+            )
             if (old == null || old.snoozeAt != t.snoozeAt || old.remindedPeriod != t.remindedPeriod) {
                 next = next.copy(stateAt = stateStamp.at, stateId = stateStamp.id)
             }
@@ -234,6 +239,7 @@ class TodoRepository(
             important = draft.important,
             sortOrder = dao.maxTodoOrder() + 1,
             createdAt = now,
+            updatedAt = now,
         )
         insert(ReminderState.afterManualEdit(t, now, zone()))
         t.id
@@ -444,9 +450,12 @@ class TodoRepository(
                 val open = items.filterNot { it.done }
                 if (open.isNotEmpty()) {
                     val stamp = content()
-                    dao.updateChecklistItems(open.map { it.copy(done = true, changedAt = stamp.at, changeId = stamp.id) })
+                    dao.updateChecklistItems(open.map { it.copy(done = true, completedAt = now, changedAt = stamp.at, changeId = stamp.id) })
                 }
-                save(t.copy(completedAt = now, snoozeAt = null, undoBefore = if (open.isEmpty()) null else undoBefore(t, items).encode()).bump())
+                save(
+                    t.copy(completedAt = now, snoozeAt = null, undoBefore = if (open.isEmpty()) null else undoBefore(t, items).encode()).bump(),
+                    touchUpdated = false,
+                )
                 t.id
             }
             TodoKind.REPEAT_SOURCE -> {
@@ -472,13 +481,23 @@ class TodoRepository(
                     sortOrder = t.sortOrder,
                     createdAt = now,
                     completedAt = now,
+                    updatedAt = now,
                 )
                 insert(record)
                 // The record keeps the period's checklist, all of it ticked: the period is done.
                 if (items.isNotEmpty()) {
                     val stamp = content()
                     dao.insertChecklistItems(
-                        items.map { it.copy(id = newId(), todoId = record.id, done = true, changedAt = stamp.at, changeId = stamp.id) },
+                        items.map {
+                            it.copy(
+                                id = newId(),
+                                todoId = record.id,
+                                done = true,
+                                completedAt = if (it.done) (it.completedAt ?: now) else now,
+                                changedAt = stamp.at,
+                                changeId = stamp.id,
+                            )
+                        },
                     )
                 }
                 record.id
@@ -504,6 +523,7 @@ class TodoRepository(
         occurrenceCount = t.occurrenceCount,
         remindedPeriod = t.remindedPeriod,
         ended = t.repeatEndedAt != null,
+        checklistCompletedAt = items.associate { it.id to it.completedAt },
     )
 
     /** Moves a repeat source past its current period, or ends it. Returns the saved row. */
@@ -518,11 +538,11 @@ class TodoRepository(
             val shift = ChronoUnit.DAYS.between(plan, step.nextPlan)
             if (items.any { it.done }) {
                 val stamp = content()
-                dao.updateChecklistItems(items.map { it.copy(done = false, changedAt = stamp.at, changeId = stamp.id) })
+                dao.updateChecklistItems(items.map { it.copy(done = false, completedAt = null, changedAt = stamp.at, changeId = stamp.id) })
             }
             base.copy(planDate = step.nextPlan.toString(), deadline = TodoViews.parse(t.deadline)?.plusDays(shift)?.toString())
         }
-        save(next)
+        save(next, touchUpdated = false)
         return next
     }
 
@@ -542,10 +562,10 @@ class TodoRepository(
                     val changed = items.filter { before.checklist[it.id] == false && it.done }
                     if (changed.isNotEmpty()) {
                         val stamp = content()
-                        dao.updateChecklistItems(changed.map { it.copy(done = false, changedAt = stamp.at, changeId = stamp.id) })
+                        dao.updateChecklistItems(changed.map { it.copy(done = false, completedAt = null, changedAt = stamp.at, changeId = stamp.id) })
                     }
                 }
-                save(t.copy(completedAt = null, undoBefore = null).bump())
+                save(t.copy(completedAt = null, undoBefore = null).bump(), touchUpdated = false)
                 UndoOutcome.RESTORED
             }
             TodoKind.COMPLETION -> {
@@ -589,7 +609,15 @@ class TodoRepository(
         val items = dao.checklistOf(src.id)
         val stamp = content()
         dao.updateChecklistItems(
-            items.map { it.copy(done = before.checklist[it.id] ?: it.done, changedAt = stamp.at, changeId = stamp.id) },
+            items.map {
+                val wasDone = before.checklist[it.id] ?: it.done
+                val wasCompletedAt = if (wasDone) {
+                    if (it.id in before.checklistCompletedAt) before.checklistCompletedAt[it.id] else it.completedAt
+                } else {
+                    null
+                }
+                it.copy(done = wasDone, completedAt = wasCompletedAt, changedAt = stamp.at, changeId = stamp.id)
+            },
         )
         save(
             src.copy(
@@ -600,6 +628,7 @@ class TodoRepository(
                 repeatEndedAt = if (before.ended) src.repeatEndedAt else null,
                 snoozeAt = null,
             ).bump(),
+            touchUpdated = false,
         )
     }
 
@@ -608,13 +637,13 @@ class TodoRepository(
     suspend fun snooze(id: String, expectedSeq: Long?, minutes: Long) = tx {
         val t = token(id, expectedSeq)
         if (!TodoViews.isOpen(t)) throw StaleAction()
-        save(t.copy(snoozeAt = now + minutes * 60_000).bump())
+        save(t.copy(snoozeAt = now + minutes * 60_000).bump(), touchUpdated = false)
     }
 
     suspend fun snoozeTomorrow(id: String, expectedSeq: Long?) = tx {
         val t = token(id, expectedSeq)
         if (!TodoViews.isOpen(t)) throw StaleAction()
-        save(ReminderState.tomorrow(t, today, now, zone()).bump())
+        save(ReminderState.tomorrow(t, today, now, zone()).bump(), touchUpdated = false)
     }
 
     /**
@@ -657,11 +686,24 @@ class TodoRepository(
             val old = item.id?.let(existing::get)
             if (old == null) {
                 dao.insertChecklistItem(
-                    ChecklistItem(newId(), id, item.text, sortOrder = i, changedAt = stamp.at, changeId = stamp.id),
+                    ChecklistItem(
+                        newId(), id, item.text, sortOrder = i,
+                        changedAt = stamp.at, changeId = stamp.id,
+                        createdAt = now, updatedAt = now,
+                    ),
                 )
                 changed = true
             } else if (old.text != item.text || old.sortOrder != i) {
-                dao.updateChecklistItem(old.copy(text = item.text, sortOrder = i, changedAt = stamp.at, changeId = stamp.id))
+                val textChanged = old.text != item.text
+                dao.updateChecklistItem(
+                    old.copy(
+                        text = item.text,
+                        sortOrder = i,
+                        updatedAt = if (textChanged) now else old.updatedAt,
+                        changedAt = stamp.at,
+                        changeId = stamp.id,
+                    ),
+                )
                 changed = true
             }
         }
@@ -696,11 +738,18 @@ class TodoRepository(
             important = todos.any { it.important },
             sortOrder = todos.first().sortOrder,
             createdAt = now,
+            updatedAt = now,
         )
         insert(ReminderState.afterManualEdit(t, now, zone()))
         val stamp = content()
         todos.forEachIndexed { i, x ->
-            dao.insertChecklistItem(ChecklistItem(newId(), t.id, x.title, sortOrder = i, changedAt = stamp.at, changeId = stamp.id))
+            dao.insertChecklistItem(
+                ChecklistItem(
+                    newId(), t.id, x.title, sortOrder = i,
+                    changedAt = stamp.at, changeId = stamp.id,
+                    createdAt = x.createdAt, updatedAt = x.updatedAt ?: x.createdAt,
+                ),
+            )
         }
         val batch = newId()
         todos.forEach { trashTodo(it, batch) }
@@ -732,7 +781,13 @@ class TodoRepository(
         val stamp = content()
         val made = todos.map { x ->
             newId().also {
-                dao.insertChecklistItem(ChecklistItem(it, targetId, x.title, sortOrder = order++, changedAt = stamp.at, changeId = stamp.id))
+                dao.insertChecklistItem(
+                    ChecklistItem(
+                        it, targetId, x.title, sortOrder = order++,
+                        changedAt = stamp.at, changeId = stamp.id,
+                        createdAt = x.createdAt, updatedAt = x.updatedAt ?: x.createdAt,
+                    ),
+                )
             }
         }
         save(target.bump(seq = false))
@@ -791,8 +846,9 @@ class TodoRepository(
                     deadline = t.deadline,
                     important = t.important,
                     sortOrder = base + i,
-                    createdAt = now,
-                    completedAt = if (item.done) now else null,
+                    createdAt = item.createdAt ?: now,
+                    completedAt = if (item.done) (item.completedAt ?: now) else null,
+                    updatedAt = item.updatedAt ?: item.createdAt ?: now,
                 )
                 insert(ReminderState.afterManualEdit(n, now, zone()))
                 made += n.id
@@ -817,7 +873,11 @@ class TodoRepository(
         val id = newId()
         val stamp = content()
         dao.insertChecklistItem(
-            ChecklistItem(id, todoId, text.trim(), sortOrder = dao.maxChecklistOrder(todoId) + 1, changedAt = stamp.at, changeId = stamp.id),
+            ChecklistItem(
+                id, todoId, text.trim(), sortOrder = dao.maxChecklistOrder(todoId) + 1,
+                changedAt = stamp.at, changeId = stamp.id,
+                createdAt = now, updatedAt = now,
+            ),
         )
         save(t.bump(seq = false))
         id
@@ -828,7 +888,7 @@ class TodoRepository(
         val t = live(item.todoId)
         if (item.text == text) return@tx
         val stamp = content()
-        dao.updateChecklistItem(item.copy(text = text, changedAt = stamp.at, changeId = stamp.id))
+        dao.updateChecklistItem(item.copy(text = text, updatedAt = now, changedAt = stamp.at, changeId = stamp.id))
         save(t.bump(seq = false))
     }
 
@@ -837,7 +897,15 @@ class TodoRepository(
         val t = live(item.todoId)
         ensure(t.kind != TodoKind.COMPLETION) { "完成记录不能修改" }
         val stamp = content()
-        dao.updateChecklistItem(item.copy(done = !item.done, changedAt = stamp.at, changeId = stamp.id))
+        val nextDone = !item.done
+        dao.updateChecklistItem(
+            item.copy(
+                done = nextDone,
+                completedAt = if (nextDone) now else null,
+                changedAt = stamp.at,
+                changeId = stamp.id,
+            ),
+        )
         save(t.bump(seq = false))
     }
 
@@ -903,8 +971,9 @@ class TodoRepository(
             deadline = t.deadline,
             important = t.important,
             sortOrder = t.sortOrder + 1,
-            createdAt = now,
-            completedAt = if (item.done) now else null,
+            createdAt = item.createdAt ?: now,
+            completedAt = if (item.done) (item.completedAt ?: now) else null,
+            updatedAt = item.updatedAt ?: item.createdAt ?: now,
         )
         insert(ReminderState.afterManualEdit(n, now, zone()))
         tombstoned("checklistItems", RowKey.of("checklistItems", itemId))
@@ -1087,6 +1156,7 @@ class TodoRepository(
                 listId = if (listOk) t.listId else null,
                 sectionId = if (sectionOk) t.sectionId else null,
             ).bump(),
+            touchUpdated = false,
         )
     }
 

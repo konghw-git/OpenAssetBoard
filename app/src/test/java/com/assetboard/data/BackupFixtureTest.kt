@@ -53,6 +53,18 @@ class BackupFixtureTest {
     private val legacyJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val strictJson = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 
+    @Test fun formatNineteenFixtureRestores() = f.run {
+        val uri = fixture("format-19.json")
+        assertEquals(19, f.backup.inspect(uri).formatVersion)
+        f.backup.restore(uri)
+        assertTrue(f.db.dao().accounts().isNotEmpty())
+        val todos = f.db.todoDao().allTodos().associateBy { it.title }
+        assertTrue(todos.getValue("写引言").updatedAt != null)
+        val checklist = f.db.todoDao().allChecklist().sortedBy { it.sortOrder }
+        assertTrue(checklist.all { it.createdAt != null && it.updatedAt != null })
+        assertTrue(checklist.first { it.text == "查文献" }.completedAt != null)
+    }
+
     @Test fun formatEighteenFixtureRestores() = f.run {
         val uri = fixture("format-18.json")
         assertEquals(18, f.backup.inspect(uri).formatVersion)
@@ -140,8 +152,8 @@ class BackupFixtureTest {
         val legacy17 = javaClass.getResourceAsStream("/backups/format-17.json")!!.use { it.readBytes().decodeToString() }
         val merged = f.backup.mergeFromJson(legacy17)
         val exported = strictJson.decodeFromString<BackupFile>(merged.snapshot.json)
-        assertEquals(18, exported.formatVersion)
-        assertEquals(16, exported.schemaVersion)
+        assertEquals(BackupManager.FORMAT_VERSION, exported.formatVersion)
+        assertEquals(AppDatabase.SCHEMA_VERSION, exported.schemaVersion)
         assertTrue(exported.notes.any { it.id == localNoteId && it.body == "本地 v18 笔记" })
         assertTrue(exported.notes.any { it.body == "读书笔记\n第一章讲了复利" })
         assertTrue(exported.noteSources.none { it.kind == "WEEK" })
@@ -302,6 +314,7 @@ class BackupFixtureTest {
         val list = f.todos.createList("论文")
         val paper = f.todos.create(TodoDraft("写引言", listId = list, planDate = date("2026-10-21"), remindTime = java.time.LocalTime.of(9, 30)))
         f.todos.editInline(paper, "写引言", listOf(InlineItem(null, "查文献"), InlineItem(null, "列提纲")))
+        f.todos.toggleChecklist(f.db.todoDao().checklistOf(paper).first { it.text == "查文献" }.id)
         f.todos.setRemindBefore(paper, 15)
         val rep = f.todos.create(TodoDraft("跑步", planDate = date("2026-10-20")))
         f.todos.setRepeat(rep, com.assetboard.domain.todo.RepeatRule(com.assetboard.domain.todo.RepeatType.DAILY))

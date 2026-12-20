@@ -91,7 +91,8 @@ private const val PENDING_REPLACE = "sync_pending_replace"
  * of kind 支出 and 收入 with a category), format 14 the countdowns, format 15 an account's own
  * icon, format 16 the merge stamps (`changedAt`/`changeId`, plus `stateAt`/`stateId` on the four
  * state tables), the tombstones and the net worth goal's stamp, format 18 removes weekly reviews
- * and weekly drafts (older files still load by stripping those fields before strict decode); older
+ * and weekly drafts (older files still load by stripping those fields before strict decode),
+ * format 19 adds user-facing edit/completion timestamps on todos and checklist items; older
  * files read with the newer
  * tables empty and the newer fields unset, and their rows take `legacy:` stamps derived from the
  * content. Device-local state (the data epoch, the holiday cache, settings) is never part of a backup.
@@ -1297,7 +1298,7 @@ class BackupManager(
     }
 
     companion object {
-        const val FORMAT_VERSION = 18
+        const val FORMAT_VERSION = 19
         const val AUTO_BACKUP_DELAY_MS = 3_000L
 
         /** The four tables whose display/system fields move a separate state stamp. */

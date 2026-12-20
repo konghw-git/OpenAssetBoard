@@ -47,7 +47,7 @@
 | 编译期常量、默认服务地址与迁移映射 | [docs/constants.md](docs/constants.md) |
 | Android 与 Web 视觉规范、材质、动效与无障碍 | [docs/DESIGN.md](docs/DESIGN.md) |
 | 资产余额、净投入、累计盈亏与趋势口径 | [docs/calculations.md](docs/calculations.md) |
-| 备份格式（v18 / Schema v16）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
+| 备份格式（v19 / Schema v17）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
 | 多设备记录级 LWW 合并、墓碑与 canonical 哈希 | [docs/sync-merge-semantics.md](docs/sync-merge-semantics.md) |
 | 中央 AI 助手（工具集、思考流、写前确认与 Live 验收） | [docs/ai-assistant.md](docs/ai-assistant.md) |
 | 提醒准时机制与健康 / 饮食计算规则 | [docs/reminders.md](docs/reminders.md) · [docs/health.md](docs/health.md) |

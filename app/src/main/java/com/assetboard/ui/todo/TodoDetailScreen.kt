@@ -638,7 +638,7 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                         }
                     }
 
-                    if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, editable, vm)
+                    if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, today, editable, vm)
 
                     if (record) {
                         RecordCard(t, state.source, onOpenSource = { state.source?.let { onOpenTodo(it.id) } }, onUndo = { vm.uncomplete() })
@@ -722,8 +722,17 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                         }
+                        val timeParts = buildList {
+                            add("创建于 " + Dates.dateTime(t.createdAt))
+                            if (t.updatedAt != null && t.updatedAt > t.createdAt) {
+                                add("编辑于 " + Dates.dateTime(t.updatedAt))
+                            }
+                            if (t.completedAt != null) {
+                                add("完成于 " + Dates.dateTime(t.completedAt))
+                            }
+                        }
                         Text(
-                            "创建于 " + Dates.dateTime(t.createdAt),
+                            timeParts.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
                             color = cs.outline,
                             textAlign = TextAlign.Center,
@@ -1337,7 +1346,7 @@ private fun AdvanceDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> 
 }
 
 @Composable
-private fun Checklist(todoId: String, items: List<ChecklistItem>, editable: Boolean, vm: TodoDetailViewModel) {
+private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDate, editable: Boolean, vm: TodoDetailViewModel) {
     val cs = MaterialTheme.colorScheme
     val dust = LocalDust.current
     val scope = rememberCoroutineScope()
@@ -1416,25 +1425,31 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, editable: Bool
                     val commitText = {
                         if (text.isBlank()) text = item.text else if (text != item.text) vm.editItem(item.id, text)
                     }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = { text = it.replace("\n", ""); vm.editItem(item.id, text) },
-                        readOnly = !editable,
-                        textStyle = checkItemStyle.copy(
-                            color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
-                            textDecoration = if (item.done) TextDecoration.LineThrough else null,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { commitText() }),
-                        cursorBrush = SolidColor(cs.primary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 11.dp)
-                            .onFocusChanged { f ->
-                                if (focused && !f.isFocused) commitText()
-                                focused = f.isFocused
-                            },
-                    )
+                    val itemStamp = TodoViews.checklistDisplayStamp(item)
+                    val itemStampText = itemStamp?.let { TodoViews.stampLabel(it.at, today) }
+                    Column(Modifier.weight(1f).padding(vertical = 9.dp)) {
+                        BasicTextField(
+                            value = text,
+                            onValueChange = { text = it.replace("\n", ""); vm.editItem(item.id, text) },
+                            readOnly = !editable,
+                            textStyle = checkItemStyle.copy(
+                                color = if (item.done) cs.onSurfaceVariant else cs.onSurface,
+                                textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitText() }),
+                            cursorBrush = SolidColor(cs.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { f ->
+                                    if (focused && !f.isFocused) commitText()
+                                    focused = f.isFocused
+                                },
+                        )
+                        if (itemStamp != null && itemStampText != null) {
+                            ChecklistStampBadge(itemStamp, itemStampText, inline = false, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
                     if (editable) {
                         // Quiet controls, so the items' words carry the row.
                         Icon(

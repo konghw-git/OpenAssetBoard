@@ -157,6 +157,30 @@ class FoodAndHealthUiTest {
         assertNull(e.name)
     }
 
+    /** Logging just what was eaten works with calories left empty, and calories can be added later. */
+    @Test fun foodNameOnlySavesWithoutCaloriesAndCanAddCaloriesLater() {
+        val c = withHealth(container())
+        show(c, sheet = true) { FoodScreen(noop, startRecording = true) }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("红烧牛肉面")
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNode(hasText("保存") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) { runBlocking { c.food.onDate(AppClock.today()) }.isNotEmpty() }
+        val saved = runBlocking { c.food.onDate(AppClock.today()) }.single()
+        assertEquals("红烧牛肉面", saved.name)
+        assertEquals(0L, saved.energyCal)
+
+        // Open the saved entry from today's list and fill in calories afterward.
+        waitFor("吃了什么")
+        compose.onNodeWithText("吃了什么").performClick()
+        waitFor("未记热量 · 点此补充")
+        compose.onNodeWithText("红烧牛肉面").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction() and hasText("热量 kcal")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasSetTextAction() and hasText("热量 kcal")).performTextInput("580")
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNode(hasText("保存 · 580 kcal") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) { runBlocking { c.food.onDate(AppClock.today()) }.single().energyCal == 580_000L }
+    }
+
     @Test fun pastedDecimalInFoodKeepsItsValue() {
         val c = withHealth(container())
         show(c, sheet = true) { FoodScreen(noop, startRecording = true) }

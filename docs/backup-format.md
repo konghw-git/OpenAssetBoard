@@ -15,8 +15,8 @@
 
 ```jsonc
 {
-  "formatVersion": 18,     // 备份格式版本，读取时校验
-  "schemaVersion": 16,     // 数据库 schema 版本
+  "formatVersion": 19,     // 备份格式版本，读取时校验
+  "schemaVersion": 17,     // 数据库 schema 版本
   "exportedAt": 1760000000000,
   "groups": [...],
   "accounts": [...],
@@ -47,12 +47,13 @@
 }
 ```
 
-### 合并戳与格式 16–18
+### 合并戳与格式 16–19
 
 - 22 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile` 也有内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
 - 格式 17 起允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self` 表达健康档案已删除；较新的档案编辑可重新创建。
 - 格式 18（Schema v16）移除周复盘（`weeklyReviews` / `weeklyDrafts`）、`kind="WEEK"` 的笔记来源以及对应的周复盘墓碑。读取 `formatVersion < 18` 的历史备份或旧端同步快照时，`BackupManager.parse` 会在严格解码前仅剥离上述遗留周复盘字段、来源与墓碑（其余笔记正文与 `DAY` 来源完好保留）；`formatVersion >= 18` 仍保持严格解码，拒绝任何未知字段。
-- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑；v18 移除周复盘与周复盘草稿。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
+- 格式 19（Schema v17）为 `todos` 增加用户编辑时间 `updatedAt`，为 `checklistItems` 增加 `createdAt`、`updatedAt`、`completedAt`（均为可空时间戳，旧版本数据与历史备份迁移后保持 `null`，不编造历史时刻）。
+- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑；v18 移除周复盘与周复盘草稿；v19 待办与检查项编辑/打勾时间戳。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
 - 导出的所有表在**一个事务**里读取（Room 的事务与写入串行，读期间没有别的写入落库），保证文件内部一致：不会出现「盘点已写、条目还没写」的半个快照。
 - 备份包含回收站和日记草稿——用户删掉的东西在 30 天内还在回收站里，它也应该被备份。
 

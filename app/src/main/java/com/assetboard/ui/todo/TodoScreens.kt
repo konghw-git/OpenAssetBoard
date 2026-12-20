@@ -165,6 +165,7 @@ import com.assetboard.data.TodoData
 import com.assetboard.data.TodoKind
 import com.assetboard.data.TodoList
 import com.assetboard.domain.Dates
+import com.assetboard.domain.todo.TodayProgress
 import com.assetboard.domain.todo.TodoView
 import com.assetboard.domain.todo.ReminderState
 import com.assetboard.domain.todo.TodoViews
@@ -451,7 +452,8 @@ fun TodoHomeScreen(
     if (todoMergeDrag.source != null) checklistDrag.allowed = emptySet()
     var listOrder by remember(shownLists) { mutableStateOf(shownLists) }
     val todayRows = remember(d, today) { d?.let { TodoViews.today(it.todos, today) }.orEmpty() }
-    val doneToday = todayRows.count { it.done }
+    val todayProgress = remember(todayRows, d) { TodoViews.todayProgress(todayRows, d?.checklistByTodo.orEmpty()) }
+    val doneToday = todayProgress.todoDone
     // Today as the phone calendar's daily plan: choose a calendar once, then write or update each todo.
     val calendar = LocalContainer.current.calendar
     var calendarChoices by remember { mutableStateOf(emptyList<CalendarChoice>()) }
@@ -647,7 +649,7 @@ fun TodoHomeScreen(
     val cs = MaterialTheme.colorScheme
 
     val title: @Composable () -> Unit = {
-        HomeTitle(doneToday, todayRows.size, onSettings, onSearch, compact, onCheckIn = { checking = true }) {
+        HomeTitle(todayProgress, onSettings, onSearch, compact, onCheckIn = { checking = true }) {
             displaySettings.setBool(displaySettings.compactTodos, !compact)
         }
     }
@@ -861,7 +863,7 @@ fun TodoHomeScreen(
 }
 
 @Composable
-private fun HomeTitle(done: Int, total: Int, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, onCheckIn: () -> Unit, toggleLayout: () -> Unit) {
+private fun HomeTitle(progress: TodayProgress, onSettings: () -> Unit, onSearch: () -> Unit, compact: Boolean, onCheckIn: () -> Unit, toggleLayout: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         TodoArtHeader(
             compact = compact,
@@ -871,8 +873,7 @@ private fun HomeTitle(done: Int, total: Int, onSettings: () -> Unit, onSearch: (
             onSettings = onSettings,
         )
         TodayProgressBar(
-            done = done,
-            total = total,
+            progress = progress,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
         )
     }
@@ -1118,6 +1119,7 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                             // The item's text, like the title, edits in place; the node beside it still ticks.
                             onEditItem = if (selecting || logbook || line.row.done || t.kind == TodoKind.COMPLETION) null
                                 else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
+                            showTimestamp = !logbook,
                             swipe = c.swipe,
                             shape = itemShape,
                         )

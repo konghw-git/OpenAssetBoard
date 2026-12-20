@@ -173,7 +173,7 @@ class AccountManagerTest {
 
     /** A complete, valid snapshot in the current format. */
     private fun snapshotBody(): String =
-        checkNotNull(javaClass.classLoader?.getResource("backups/format-18.json")).readText()
+        checkNotNull(javaClass.classLoader?.getResource("backups/format-19.json")).readText()
 
     private fun snapshotHash(text: String): String =
         CanonicalJson.contentHash(Json.parseToJsonElement(text) as JsonObject)

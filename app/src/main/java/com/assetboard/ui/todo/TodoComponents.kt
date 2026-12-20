@@ -67,9 +67,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -113,6 +115,8 @@ import com.assetboard.data.TodoKind
 import com.assetboard.domain.todo.DateBadge
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.domain.todo.ReminderState
+import com.assetboard.domain.todo.TodoStamp
+import com.assetboard.domain.todo.TodoStampKind
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.SwipeActionsBox
@@ -253,7 +257,7 @@ fun CheckCircle(
 
     Box(
         modifier
-            .size(TodoCheckWidth)
+            .size(width = TodoCheckWidth, height = 46.dp)
             .clip(CircleShape)
             .semantics { contentDescription = label }
             .toggleable(checked, enabled = enabled, role = Role.Checkbox) { onToggle() }
@@ -557,6 +561,8 @@ fun TodoRow(
     shape: Shape = TodoCardShape,
     /** Dedicated top-right drag handle for reordering this todo; placed to the right of progress/meta pills. */
     reorderHandle: (@Composable () -> Unit)? = null,
+    /** Whether to display user-facing edit/completion timestamps on the row (hidden in logbook where the list pill already shows it). */
+    showTimestamp: Boolean = true,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -585,6 +591,8 @@ fun TodoRow(
     val checklistProgress = if (extras.checklistTotal > 0) extras.checklistDone.toFloat() / extras.checklistTotal else null
     val hasReminder = !done && todo.remindTime != null
     val ahead = if (hasReminder) ReminderState.advanceShort(todo.remindBefore) else null
+    val todoStamp = if (showTimestamp) TodoViews.todoDisplayStamp(todo, done) else null
+    val todoStampText = todoStamp?.let { TodoViews.stampLabel(it.at, today) }
 
     BoxWithConstraints(
         modifier
@@ -640,12 +648,17 @@ fun TodoRow(
         val showImportantInTrailing = useTrailingMeta && todo.important && !done && trailingSlots == 0
         if (showImportantInTrailing) trailingSlots++
 
+        val showCompletedStampInTrailing = done && todoStamp != null && todoStampText != null &&
+            useTrailingMeta && trailingSlots < maxTrailingPills
+        if (showCompletedStampInTrailing) trailingSlots++
+
         val showBadgeInBottom = badge != null && !showShortBadgeInTrailing
         val showReminderInBottom = hasReminder && !showReminderInTrailing
         val showListInBottom = hasList && !showListInTrailing
         val showNotesInBottom = todo.notes.isNotBlank()
+        val showStampInBottom = todoStamp != null && todoStampText != null && !showCompletedStampInTrailing
         val showRepeatStandalone = todo.kind == TodoKind.REPEAT_SOURCE && (done || todo.important || !useTrailingMeta)
-        val hasBottomMeta = showBadgeInBottom || showReminderInBottom || showListInBottom || showNotesInBottom || showRepeatStandalone
+        val hasBottomMeta = showBadgeInBottom || showReminderInBottom || showListInBottom || showNotesInBottom || showStampInBottom || showRepeatStandalone
         val showRepeatInBottom = todo.kind == TodoKind.REPEAT_SOURCE && hasBottomMeta
         val showFallbackTrailing = useTrailingMeta && trailingSlots == 0 && !hasBottomMeta && (!hasReorderHandle || done)
         val hasTrailingAnchor = trailingSlots > 0 || showFallbackTrailing || hasReorderHandle
@@ -653,7 +666,7 @@ fun TodoRow(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = if (hasReorderHandle) 10.dp else 12.dp, top = 4.dp, bottom = if (points.isEmpty()) 4.dp else 8.dp),
+                .padding(start = 4.dp, end = if (hasReorderHandle) 10.dp else 12.dp, top = 4.dp, bottom = if (points.isEmpty()) 4.dp else 8.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth().then(headerModifier).heightIn(min = 46.dp).onSizeChanged { headerHeight = it.height },
@@ -678,7 +691,7 @@ fun TodoRow(
                             top = when {
                                 points.isEmpty() -> 6.dp
                                 hasReorderHandle -> 8.dp
-                                else -> 13.dp
+                                else -> 12.dp
                             },
                             bottom = 6.dp,
                         ),
@@ -713,22 +726,10 @@ fun TodoRow(
                                 }
                                 if (showReminderInTrailing) TrailingReminderPill(todo.remindTime!!, todo.strongRemind)
                                 if (showChecklistInTrailing) ChecklistProgress(extras.checklistDone, extras.checklistTotal)
+                                if (showCompletedStampInTrailing) TrailingCompletedStampPill(todoStampText!!)
                                 if (showFallbackTrailing) {
                                     if (done) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(cs.primary.copy(alpha = 0.10f))
-                                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
-                                        ) {
-                                            Text(
-                                                "已完成",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                                color = cs.primary,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        TrailingCompletedStampPill(todoStampText ?: "已完成", rawLabel = todoStampText == null)
                                     } else {
                                         Icon(
                                             Icons.Rounded.ChevronRight,
@@ -748,11 +749,11 @@ fun TodoRow(
                             DateChip(badge!!, singleLineFullWidth = true, modifier = Modifier.padding(top = 5.dp))
                         }
                         val showInlineBadgeInFlow = showBadgeInBottom && !showFullWidthDeadline
-                        val hasSecondaryBottomMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom || showListInBottom
+                        val hasSecondaryBottomMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom || showStampInBottom || showListInBottom
                         if (hasSecondaryBottomMeta) {
                             // Remaining metadata not consumed by the trailing anchor: full width below the title.
                             if (useTrailingMeta && showListInBottom) {
-                                val hasLeftSecondaryMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom
+                                val hasLeftSecondaryMeta = showInlineBadgeInFlow || showReminderInBottom || showRepeatInBottom || showNotesInBottom || showStampInBottom
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -776,6 +777,7 @@ fun TodoRow(
                                             }
                                             if (showRepeatInBottom) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
                                             if (showNotesInBottom) MetaChip(Icons.Outlined.StickyNote2, "有备注", cs.onSurfaceVariant)
+                                            if (showStampInBottom) TodoStampMetaChip(todoStamp!!, todoStampText!!)
                                         }
                                         Spacer(Modifier.width(8.dp))
                                     } else {
@@ -804,6 +806,7 @@ fun TodoRow(
                                     }
                                     if (showRepeatInBottom) Icon(Icons.Outlined.Repeat, "重复待办", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
                                     if (showNotesInBottom) MetaChip(Icons.Outlined.StickyNote2, "有备注", cs.onSurfaceVariant)
+                                    if (showStampInBottom) TodoStampMetaChip(todoStamp!!, todoStampText!!)
                                     if (showListInBottom) {
                                         ListTagPill(
                                             name = extras.listName!!,
@@ -820,9 +823,58 @@ fun TodoRow(
             }
             if (points.isNotEmpty()) {
                 val lead = with(density) { headerHeight.toDp() } - CircleBottom - LineGap
-                InlineChecklist(points, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp))
+                InlineChecklist(points, today, onToggleItem, onDeleteItem, onEditItem, swipe, lead.coerceAtLeast(0.dp))
             }
         }
+    }
+}
+
+/** Right-aligned completed-at capsule for a ticked todo row. */
+@Composable
+private fun TrailingCompletedStampPill(label: String, rawLabel: Boolean = false) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(cs.primary.copy(alpha = 0.11f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!rawLabel) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(11.dp))
+            Spacer(Modifier.width(3.dp))
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp).merge(NumberStyle),
+            color = cs.primary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** Quiet bottom-row timestamp chip clearly distinguished from reminder times by icon and prefix. */
+@Composable
+private fun TodoStampMetaChip(stamp: TodoStamp, label: String) {
+    val cs = MaterialTheme.colorScheme
+    val (icon, text, color) = when (stamp.kind) {
+        TodoStampKind.COMPLETED -> Triple(Icons.Rounded.Check, "完成于 $label", cs.primary)
+        TodoStampKind.EDITED -> Triple(Icons.Outlined.Edit, "编辑 $label", cs.onSurfaceVariant.copy(alpha = 0.78f))
+        TodoStampKind.CREATED -> Triple(Icons.Outlined.Schedule, "建于 $label", cs.onSurfaceVariant.copy(alpha = 0.72f))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(11.5.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp).merge(NumberStyle),
+            color = color,
+            fontWeight = if (stamp.kind == TodoStampKind.COMPLETED) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -1043,25 +1095,32 @@ private fun ChecklistProgress(done: Int, total: Int) {
 }
 
 /** The check rail stays aligned between display and inline editing. */
-internal val TodoCheckWidth = 48.dp
-/** Where the card's check circle ends, from the top of the title line. */
-private val CircleBottom = TodoCheckWidth / 2 + 11.dp
+internal val TodoCheckWidth = 44.dp
+/** Where the card's check circle ends, from the top of the title line (46dp box height / 2 + 11dp radius). */
+private val CircleBottom = 34.dp
 /** The air between a circle or node and the line running into it. */
 private val LineGap = 3.dp
 /** The width of the column the line runs down: the check circle's, so they share a centre. */
 private val RailWidth = TodoCheckWidth
 private val NodeSize = 14.dp
+private val CheckPointTopPad = 9.dp
 
 /**
  * The todo's checklist under it, as a thread from the card's check circle: each item is a node
- * on a line running down from the circle, its text on a strip to the right. Tapping the node
- * ticks it in place; tapping the strip edits it where it stands ([onEdit]), or ticks it where the
- * list is not editable. Swiping the strip left deletes just that item, in dust of its own (a right
- * swipe still goes to the card). The nodes stay on the line while a strip moves. [lead] is how
- * far above the first item the circle ends.
+ * aligned with its first text line on a rail running down from the circle, its text flush with
+ * the todo title, and its tick/edit timestamp aligned cleanly along the right edge.
  */
 @Composable
-private fun InlineChecklist(items: List<ChecklistItem>, onToggle: ((String) -> Unit)?, onDelete: ((String) -> Unit)?, onEdit: ((String) -> Unit)?, swipe: SwipeGroup?, lead: Dp, modifier: Modifier = Modifier) {
+private fun InlineChecklist(
+    items: List<ChecklistItem>,
+    today: LocalDate,
+    onToggle: ((String) -> Unit)?,
+    onDelete: ((String) -> Unit)?,
+    onEdit: ((String) -> Unit)?,
+    swipe: SwipeGroup?,
+    lead: Dp,
+    modifier: Modifier = Modifier,
+) {
     val onTap = onEdit ?: onToggle
     Column(modifier.padding(top = ChecklistGap).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ChecklistGap)) {
         items.forEachIndexed { i, item ->
@@ -1070,10 +1129,10 @@ private fun InlineChecklist(items: List<ChecklistItem>, onToggle: ((String) -> U
                     CheckNode(item, above = if (i == 0) lead + ChecklistGap else ChecklistGap, last = i == items.lastIndex, onToggle)
                     Box(Modifier.weight(1f)) {
                         if (onDelete == null) {
-                            CheckPoint(item, onTap)
+                            CheckPoint(item, today, onTap)
                         } else {
                             SwipeActionsBox(checklistKey(item.id), swipe, CheckPointShape, onDelete = { onDelete(item.id) }, compact = true) {
-                                CheckPoint(item, onTap)
+                                CheckPoint(item, today, onTap)
                             }
                         }
                     }
@@ -1091,40 +1150,51 @@ internal fun checklistKey(id: String) = "check:$id"
 private val CheckPointShape = RoundedCornerShape(10.dp)
 
 /**
- * An item's place on the thread: the line from [above] the row down to a node at its middle, and
- * on below it unless [last]. The stretch leading into a done item is drawn in the primary color,
- * so the thread fills in as the list gets done.
+ * An item's place on the thread: the node stays optically aligned with the first line of the item
+ * text (centered naturally on single-line rows, anchored cleanly at the top line on multi-line
+ * items), with the thread running down from [above] and continuing below unless [last].
  */
 @Composable
 private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: ((String) -> Unit)?) {
     val cs = MaterialTheme.colorScheme
     val dust = LocalDust.current
+    val density = LocalDensity.current
     val hidden = dust?.isHidden(checklistKey(item.id)) == true
     val scale by animateFloatAsState(if (item.done) 1f else 0.86f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium), label = "node")
     val fill by animateColorAsState(if (item.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f), tween(200), label = "nodeFill")
     val into by animateColorAsState(if (item.done) cs.primary.copy(alpha = 0.55f) else cs.outline.copy(alpha = 0.42f), tween(260), label = "thread")
     val rest = cs.outline.copy(alpha = 0.42f)
     val source = remember { MutableInteractionSource() }
+    val nodeMidY = CheckPointTopPad + (10f * density.fontScale).dp
     Box(
         Modifier
             .width(RailWidth)
             .fillMaxHeight()
             .graphicsLayer { alpha = if (hidden) 0f else 1f }
             .drawBehind {
-                val x = size.width / 2
-                val mid = size.height / 2
-                val r = NodeSize.toPx() / 2
+                val x = size.width / 2f
+                val mid = nodeMidY.toPx().coerceIn(NodeSize.toPx() / 2f, (size.height - NodeSize.toPx() / 2f).coerceAtLeast(NodeSize.toPx() / 2f))
+                val r = NodeSize.toPx() / 2f
                 val gap = LineGap.toPx()
                 val w = 1.5.dp.toPx()
-                drawLine(into, Offset(x, -above.toPx()), Offset(x, mid - r - gap), strokeWidth = w, cap = StrokeCap.Round)
-                if (!last) drawLine(rest, Offset(x, mid + r + gap), Offset(x, size.height), strokeWidth = w, cap = StrokeCap.Round)
+                val topEnd = mid - r - gap
+                if (topEnd > -above.toPx()) {
+                    drawLine(into, Offset(x, -above.toPx()), Offset(x, topEnd), strokeWidth = w, cap = StrokeCap.Round)
+                }
+                if (!last) {
+                    val botStart = mid + r + gap
+                    if (botStart < size.height) {
+                        drawLine(rest, Offset(x, botStart), Offset(x, size.height), strokeWidth = w, cap = StrokeCap.Round)
+                    }
+                }
             }
             .then(if (onToggle != null) Modifier.semantics { contentDescription = item.text }
                 .toggleable(item.done, source, androidx.compose.foundation.LocalIndication.current, role = Role.Checkbox) { onToggle(item.id) } else Modifier),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.TopCenter,
     ) {
         Box(
             Modifier
+                .padding(top = (nodeMidY - NodeSize / 2).coerceAtLeast(0.dp))
                 .size(NodeSize)
                 .scale(scale)
                 .clip(CheckNodeShape)
@@ -1140,29 +1210,106 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
 }
 
 /**
- * An item's text beside its node, straight on the card: no strip of its own, so the thread and
- * the words read as one list rather than a stack of boxes. The tick is on the node; [onTap] is
- * the text's own, its press shown as a soft wash.
+ * An item's text beside its node, flush with the todo title above, with its tick or edit timestamp
+ * aligned along the right edge (or tucked cleanly underneath on long cross-day stamps / large fonts).
  */
 @Composable
-private fun CheckPoint(item: ChecklistItem, onTap: ((String) -> Unit)?) {
+private fun CheckPoint(item: ChecklistItem, today: LocalDate, onTap: ((String) -> Unit)?) {
     val cs = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale
     val text by animateColorAsState(if (item.done) cs.onSurfaceVariant else cs.onSurface, tween(200), label = "pointText")
-    Row(
+    val stamp = TodoViews.checklistDisplayStamp(item)
+    val stampText = stamp?.let { TodoViews.stampLabel(it.at, today) }
+    val placeInline = stamp != null && stampText != null && fontScale < 1.3f && (stampText.length <= 5 || item.text.length <= 14)
+
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(CheckPointShape)
             .then(if (onTap != null) Modifier.clickable { onTap(item.id) } else Modifier)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .heightIn(min = 38.dp)
+            .padding(start = 0.dp, end = 2.dp, top = CheckPointTopPad, bottom = CheckPointTopPad),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            item.text,
-            style = checkItemStyle,
-            color = text,
-            textDecoration = if (item.done) TextDecoration.LineThrough else null,
-        )
+        if (placeInline) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Text(
+                    item.text,
+                    style = checkItemStyle,
+                    color = text,
+                    textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                ChecklistStampBadge(
+                    stamp!!,
+                    stampText!!,
+                    inline = true,
+                    modifier = Modifier.padding(top = if (stamp.kind == TodoStampKind.COMPLETED) 1.5.dp else 2.5.dp),
+                )
+            }
+        } else {
+            Text(
+                item.text,
+                style = checkItemStyle,
+                color = text,
+                textDecoration = if (item.done) TextDecoration.LineThrough else null,
+            )
+            if (stamp != null && stampText != null) {
+                ChecklistStampBadge(stamp, stampText, inline = false, modifier = Modifier.padding(top = 3.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChecklistStampBadge(stamp: TodoStamp, label: String, inline: Boolean, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    if (stamp.kind == TodoStampKind.COMPLETED) {
+        val text = if (inline) label else "完成于 $label"
+        Row(
+            modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(cs.primary.copy(alpha = 0.09f))
+                .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(10.dp))
+            Spacer(Modifier.width(2.5.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp).merge(NumberStyle),
+                color = cs.primary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    } else {
+        val text = when {
+            inline -> label
+            stamp.kind == TodoStampKind.EDITED -> "编辑于 $label"
+            else -> "创建于 $label"
+        }
+        val color = cs.onSurfaceVariant.copy(alpha = 0.68f)
+        Row(modifier.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!inline) {
+                Icon(
+                    if (stamp.kind == TodoStampKind.EDITED) Icons.Outlined.Edit else Icons.Outlined.Schedule,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(10.5.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+            }
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp).merge(NumberStyle),
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 

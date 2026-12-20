@@ -201,6 +201,10 @@ fun foodName(e: FoodEntry): String = e.name ?: "未命名"
 fun foodPortion(e: FoodEntry): String = when {
     e.unit in FoodUnit.labelUnits && e.per != null && e.amount != null ->
         "${e.amount} ${e.unit!!.label} · 每 ${e.per} ${e.unit.label} ${Energy.energyInput(e.energyCal, false)} kcal"
+    e.energyCal == 0L -> {
+        val halves = Energy.servingHalves(e)
+        if (halves == Energy.SERVING_PER) "未记热量 · 点此补充" else "${Energy.servings(halves)} 份 · 未记热量"
+    }
     else -> "${Energy.servings(Energy.servingHalves(e))} 份 · 每份 ${Energy.energyInput(e.energyCal, false)} kcal"
 }
 
@@ -804,7 +808,7 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
             Spacer(Modifier.weight(1f))
             if (any) {
                 Text(
-                    "${amount(Energy.kcal(day.intakeCal))} kcal",
+                    if (day.intakeCal > 0L) "${amount(Energy.kcal(day.intakeCal))} kcal" else "未记热量",
                     style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
@@ -820,7 +824,7 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
             ) {
                 Text("这一天还没有记录", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 Text(
-                    "点上方「记一笔」或往下拉，估个大概的热量就能记",
+                    "点上方「记一笔」或往下拉，记下吃了什么即可，热量随时可补",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.outline,
                     textAlign = TextAlign.Center,
@@ -925,9 +929,18 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
         }
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(amount(Energy.kcal(Energy.energyOf(e))), style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
-                Text(" kcal", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 1.dp))
+            val cal = Energy.energyOf(e)
+            if (cal > 0L || e.unit in FoodUnit.labelUnits) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(amount(Energy.kcal(cal)), style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                    Text(" kcal", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 1.dp))
+                }
+            } else {
+                Text(
+                    "未记热量",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.outline,
+                )
             }
             Text(
                 "再来",

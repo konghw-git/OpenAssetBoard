@@ -483,6 +483,57 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrationSixteenToSeventeenAddsTodoAndChecklistTimestamps() = runBlocking {
+        helper.createDatabase(name, 16).use { db ->
+            db.put(
+                "todos",
+                "id" to "t1", "kind" to "ORDINARY", "title" to "拿快递", "notes" to "", "list_id" to null,
+                "section_id" to null, "plan_date" to "2026-10-20", "remind_time" to null, "strong_remind" to false,
+                "remind_before" to 0, "someday" to false, "deadline" to null, "important" to false,
+                "snooze_at" to null, "reminded_period" to null, "repeat_rule" to null, "repeat_ended_at" to null,
+                "occurrence_count" to 0, "repeat_source_id" to null, "undo_before" to null, "undo_revision" to null,
+                "state_seq" to 1L, "revision" to 1, "sort_order" to 0, "created_at" to 5_000L, "completed_at" to null,
+                "deleted_at" to null, "delete_batch" to null, "changed_at" to 5_000L, "change_id" to "c1",
+                "state_at" to 0L, "state_id" to "",
+            )
+            db.put(
+                "checklist_items",
+                "id" to "ci1", "todo_id" to "t1", "text" to "拌面酱", "done" to true, "sort_order" to 0,
+                "changed_at" to 5_000L, "change_id" to "c1",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 17, true, Migrations.MIGRATION_16_17).use { db ->
+            fun List<Any?>.col(name: String) = this[indexOf(name) - size / 2]
+            val todo = db.dump("todos").single()
+            assertEquals("拿快递", todo.col("title"))
+            assertEquals(5_000L, todo.col("created_at"))
+            assertEquals(null, todo.col("updated_at"))
+            val item = db.dump("checklist_items").single()
+            assertEquals("拌面酱", item.col("text"))
+            assertEquals(1L, item.col("done"))
+            assertEquals(null, item.col("created_at"))
+            assertEquals(null, item.col("updated_at"))
+            assertEquals(null, item.col("completed_at"))
+        }
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, context.getDatabasePath(name).absolutePath)
+            .addMigrations(*Migrations.ALL)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val todo = room.todoDao().todo("t1")!!
+            assertEquals("拿快递", todo.title)
+            assertEquals(null, todo.updatedAt)
+            val item = room.todoDao().checklistItem("ci1")!!
+            assertEquals("拌面酱", item.text)
+            assertEquals(null, item.createdAt)
+            assertEquals(null, item.updatedAt)
+            assertEquals(null, item.completedAt)
+        } finally {
+            room.close()
+        }
+    }
+
     @Test fun databaseAtThreeOpensWithRoomAfterTheHealthMigration() = runBlocking {
         helper.createDatabase(name, 1).use(::seedV1)
         val context = ApplicationProvider.getApplicationContext<Application>()

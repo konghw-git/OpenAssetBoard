@@ -104,6 +104,8 @@ data class Todo(
     /** Merge state stamp: only remindedPeriod and snoozeAt move it (docs/sync-merge-semantics.md §1.2). */
     @ColumnInfo(name = "state_at", defaultValue = "0") val stateAt: Long = 0,
     @ColumnInfo(name = "state_id", defaultValue = "''") val stateId: String = "",
+    /** User-facing last edit instant; null on rows migrated from before schema 17. */
+    @ColumnInfo(name = "updated_at") val updatedAt: Long? = null,
 )
 
 @Serializable
@@ -120,6 +122,9 @@ data class ChecklistItem(
     @ColumnInfo(name = "sort_order") val sortOrder: Int = 0,
     @ColumnInfo(name = "changed_at", defaultValue = "0") val changedAt: Long = 0,
     @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long? = null,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long? = null,
+    @ColumnInfo(name = "completed_at") val completedAt: Long? = null,
 )
 
 /** At most one undeleted entry per date; enforced by the repository, since Room has no partial index. */
