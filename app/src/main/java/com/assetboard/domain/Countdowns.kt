@@ -1,8 +1,10 @@
 package com.assetboard.domain
 
 import com.assetboard.data.Countdown
+import java.time.Instant
 import java.time.LocalDate
 import java.time.MonthDay
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
 /** Where a countdown stands on [today]: [days] to go, 0 on the day, negative once passed. */
@@ -69,6 +71,34 @@ object Countdowns {
     /** What goes under the title: the date, and which birthday or anniversary it is. */
     fun subtitle(s: CountdownState, today: LocalDate): String =
         listOfNotNull(dateLabel(s.target, today), s.nth?.let { "第 $it 年" }).joinToString(" · ")
+
+    /**
+     * Visual progress in [0.06f, 1f] toward [s]'s target date, shared between diary and widgets:
+     * - Today or passed: 1f.
+     * - Yearly recurring: fraction of the current year-cycle elapsed from previous occurrence to [s.target].
+     * - One-time future: fraction elapsed since creation day when created strictly before [s.target]
+     *   (and spanning at least 2 days); otherwise a gentle 30-day proximity curve.
+     */
+    fun progress(s: CountdownState, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Float {
+        if (s.isToday || s.passed) return 1f
+        if (s.countdown.yearly) {
+            val prev = s.target.minusYears(1)
+            val total = ChronoUnit.DAYS.between(prev, s.target).coerceAtLeast(1L)
+            val elapsed = ChronoUnit.DAYS.between(prev, today).coerceIn(0L, total)
+            return (elapsed.toFloat() / total.toFloat()).coerceIn(0.06f, 1f)
+        }
+        val created = s.countdown.createdAt.takeIf { it > 0L }
+            ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        if (created != null && created.isBefore(s.target)) {
+            val total = ChronoUnit.DAYS.between(created, s.target)
+            if (total >= 2L) {
+                val elapsed = ChronoUnit.DAYS.between(created, today).coerceIn(0L, total)
+                return (elapsed.toFloat() / total.toFloat()).coerceIn(0.06f, 1f)
+            }
+        }
+        val proximity = 1f - (s.days.toFloat() / 30f).coerceIn(0f, 1f)
+        return proximity.coerceIn(0.08f, 1f)
+    }
 
     const val MAX_TITLE = 40
 }

@@ -68,6 +68,34 @@ class ChecklistDragTest {
         d.checklistByTodo[parent.id].orEmpty().sortedBy { it.sortOrder }.map { it.text }
     }
 
+    private fun todoTitles(c: AppContainer) = runBlocking {
+        c.todos.loadOnce().todos.filter { it.deletedAt == null }.sortedBy { it.sortOrder }.map { it.title }
+    }
+
+    private fun dragToPoint(
+        from: String,
+        end: Offset,
+        handle: Boolean = false,
+        keepClockStopped: Boolean = false,
+        beforeUp: () -> Unit = {},
+    ) {
+        fun node(text: String) = if (handle) compose.onNodeWithContentDescription("拖动检查项：$text") else compose.onNodeWithText(text)
+        val start = node(from).fetchSemanticsNode().boundsInRoot.center
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput { down(start) }
+        compose.mainClock.advanceTimeBy(900)
+        repeat(10) { step ->
+            val next = start + (end - start) * ((step + 1) / 10f)
+            compose.onRoot().performTouchInput { moveTo(next) }
+            compose.mainClock.advanceTimeBy(40)
+        }
+        compose.mainClock.advanceTimeBy(200)
+        beforeUp()
+        compose.onRoot().performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.autoAdvance = !keepClockStopped
+    }
+
     private fun drag(from: String, to: String, cancel: Boolean = false, handle: Boolean = false, keepClockStopped: Boolean = false) {
         fun node(text: String) = if (handle) compose.onNodeWithContentDescription("拖动检查项：$text") else compose.onNodeWithText(text)
         val start = node(from).fetchSemanticsNode().boundsInRoot.center
@@ -118,7 +146,10 @@ class ChecklistDragTest {
 
     @Test fun moveIntoAnotherTodosChecklistAtTheDropPosition() {
         val c = show()
-        drag("A2", "B1")
+        val end = compose.onNodeWithText("B1").fetchSemanticsNode().boundsInRoot.center + Offset(0f, 10f)
+        dragToPoint("A2", end) {
+            compose.onNodeWithText("移入「Parent B」").assertExists()
+        }
         compose.waitUntil(5_000) { items(c, "Parent B") == listOf("B1", "A2", "B2") }
         assertEquals(listOf("A1", "A3"), items(c, "Parent A"))
     }
@@ -131,27 +162,77 @@ class ChecklistDragTest {
         assertEquals(0, runBlocking { c.todos.loadOnce().checklist.count { it.done } })
     }
 
-    @Test fun draggedToTheExtractTargetItBecomesATodoOfItsOwn() {
+    @Test fun draggedAboveParentCardExtractsBeforeParentWithoutTopOverlay() {
         val c = show()
-        val start = compose.onNodeWithText("A2").fetchSemanticsNode().boundsInRoot.center
-        compose.mainClock.autoAdvance = false
-        compose.onRoot().performTouchInput { down(start) }
-        compose.mainClock.advanceTimeBy(900)
-        compose.onRoot().performTouchInput { moveBy(Offset(0f, 10f)) }
-        compose.mainClock.advanceTimeBy(200)
-        val end = compose.onNodeWithText("拖到这里，变成独立待办").fetchSemanticsNode().boundsInRoot.center
-        repeat(10) { step ->
-            compose.onRoot().performTouchInput { moveTo(start + (end - start) * ((step + 1) / 10f)) }
-            compose.mainClock.advanceTimeBy(40)
+        val parentATop = compose.onNodeWithText("Parent A", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+        val startX = compose.onNodeWithText("A2").fetchSemanticsNode().boundsInRoot.center.x
+        // Dragging out above the first card immediately offers extraction here, with no top header drop pill.
+        dragToPoint("A2", Offset(startX, (parentATop - 40f).coerceAtLeast(20f))) {
+            assertTrue(compose.onAllNodes(hasText("拖到这里，变成独立待办")).fetchSemanticsNodes().isEmpty())
+            compose.onNodeWithText("松手，在此变成独立待办").assertExists()
         }
-        compose.mainClock.advanceTimeBy(200)
-        compose.onRoot().performTouchInput { up() }
-        compose.mainClock.advanceTimeBy(100)
-        compose.mainClock.autoAdvance = true
-        compose.waitUntil(5_000) { runBlocking { c.todos.loadOnce() }.todos.any { it.title == "A2" && it.deletedAt == null } }
+        compose.waitUntil(5_000) { "A2" in todoTitles(c) }
+        assertEquals(listOf("A2", "Parent A", "Parent B"), todoTitles(c))
         assertEquals(listOf("A1", "A3"), items(c, "Parent A"))
         val made = runBlocking { c.todos.loadOnce() }.todos.single { it.title == "A2" && it.deletedAt == null }
         assertNull(made.completedAt)
+    }
+
+    @Test fun draggedIntoGapBetweenCardsExtractsBetweenThem() {
+        val c = show()
+        val a3Bottom = compose.onNodeWithText("A3", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
+        val parentBTop = compose.onNodeWithText("Parent B", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+        val startX = compose.onNodeWithText("A1").fetchSemanticsNode().boundsInRoot.center.x
+        val gapY = (a3Bottom + parentBTop) / 2f
+        dragToPoint("A1", Offset(startX, gapY)) {
+            compose.onNodeWithText("松手，在此变成独立待办").assertExists()
+        }
+        compose.waitUntil(5_000) { "A1" in todoTitles(c) }
+        assertEquals(listOf("Parent A", "A1", "Parent B"), todoTitles(c))
+        assertEquals(listOf("A2", "A3"), items(c, "Parent A"))
+        assertEquals(listOf("B1", "B2"), items(c, "Parent B"))
+    }
+
+    @Test fun draggedBelowLastCardExtractsAtTheEnd() {
+        val c = show()
+        val b2Bottom = compose.onNodeWithText("B2", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
+        val startX = compose.onNodeWithText("A2").fetchSemanticsNode().boundsInRoot.center.x
+        dragToPoint("A2", Offset(startX, b2Bottom + 80f)) {
+            compose.onNodeWithText("松手，在此变成独立待办").assertExists()
+        }
+        compose.waitUntil(5_000) { "A2" in todoTitles(c) }
+        assertEquals(listOf("Parent A", "Parent B", "A2"), todoTitles(c))
+        assertEquals(listOf("A1", "A3"), items(c, "Parent A"))
+    }
+
+    @Test fun draggedOutOfDetailChecklistCardExtractsToStandaloneTodo() {
+        val c = show(detail = true)
+        val titleCenter = compose.onNodeWithText("Parent A", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center
+        dragToPoint("A2", titleCenter, handle = true) {
+            assertTrue(compose.onAllNodes(hasText("拖到这里，变成独立待办")).fetchSemanticsNodes().isEmpty())
+            compose.onNodeWithText("松手，变成独立待办").assertExists()
+        }
+        compose.waitUntil(5_000) { "A2" in todoTitles(c) }
+        assertEquals(listOf("Parent A", "A2", "Parent B"), todoTitles(c))
+        assertEquals(listOf("A1", "A3"), items(c, "Parent A"))
+    }
+
+    @Test fun extractedTodoCanBeUndoneFromTheSnackbar() {
+        val c = show()
+        val b2Bottom = compose.onNodeWithText("B2", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
+        val startX = compose.onNodeWithText("A2").fetchSemanticsNode().boundsInRoot.center.x
+        dragToPoint("A2", Offset(startX, b2Bottom + 80f), keepClockStopped = true)
+        repeat(90) {
+            if (compose.onAllNodes(hasText("撤销")).fetchSemanticsNodes().isEmpty()) {
+                Thread.sleep(20)
+                compose.mainClock.advanceTimeByFrame()
+            }
+        }
+        assertEquals(listOf("Parent A", "Parent B", "A2"), todoTitles(c))
+        compose.onNodeWithText("撤销").performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { items(c, "Parent A") == listOf("A1", "A2", "A3") }
+        assertEquals(listOf("Parent A", "Parent B"), todoTitles(c))
     }
 
     @Test fun theDetailHandleSortsWithoutEditingOrToggling() {

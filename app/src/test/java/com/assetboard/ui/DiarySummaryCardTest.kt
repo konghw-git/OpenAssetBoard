@@ -240,4 +240,49 @@ class DiarySummaryCardTest {
             abs(leftTopBadge.right - leftSecondBadge.right) < 2f,
         )
     }
+
+    @Test fun countdownsShowInMoodCardExpandPinAndFoldIntoStrip() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        c.settings.setBool(c.settings.networkEnabled, false)
+        val today = AppClock.today()
+        lateinit var nearId: String
+        lateinit var farId: String
+        runBlocking(c.gate.bound()) {
+            nearId = c.countdowns.save(null, "英语考试", today.plusDays(12), yearly = false, pinned = false)
+            farId = c.countdowns.save(null, "恋爱纪念日", today.plusDays(95), yearly = true, pinned = false)
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContainer provides c) {
+                AssetBoardTheme(ThemeMode.LIGHT, upIsRed = true) { DiaryScreen(null, {}, {}, {}, {}) }
+            }
+        }
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasText("还有 12 天"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Collapsed countdown strip shows nearest countdown and count badge.
+        compose.onNodeWithText("英语考试", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("+1", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("恋爱纪念日", useUnmergedTree = true).assertDoesNotExist()
+
+        // Expand countdowns inside mood card -> shows all items and add action.
+        compose.onNodeWithTag("diary-countdown-strip").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        compose.onNodeWithText("恋爱纪念日", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("添加倒数日", useUnmergedTree = true).assertExists()
+
+        // Tapping pin on the second item promotes it to featured and persists in CountdownRepository.
+        compose.onNodeWithContentDescription("置顶倒数日：恋爱纪念日").performClick()
+        compose.waitUntil(5_000) {
+            runBlocking { c.countdowns.get(farId)?.pinned == true && c.countdowns.get(nearId)?.pinned == false }
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("还有 95 天"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Folding the whole mood card surfaces the pinned countdown inside the single-line summary strip.
+        compose.onNodeWithContentDescription("收起今日概览").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("恋爱纪念日 95天", substring = true).assertExists()
+    }
 }

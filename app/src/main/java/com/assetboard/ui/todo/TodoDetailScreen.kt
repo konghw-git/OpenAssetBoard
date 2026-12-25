@@ -449,7 +449,7 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     val checklistDrag = rememberChecklistDragState(
         state.checklist, if (!done) setOf(t.id) else emptySet(),
         scroll = { detailScroll.scrollBy(it) }, onMove = vm::moveChecklist,
-        onExtract = vm::extractItem,
+        onExtract = { itemId, _ -> vm.extractItem(itemId) },
     )
 
     val listIndex = state.lists.indexOfFirst { it.id == t.listId }
@@ -745,10 +745,6 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
         DustHost(dust)
         GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         ChecklistDragPreview(checklistDrag)
-        ChecklistExtractTarget(
-            checklistDrag,
-            Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
-        )
     }
 
     when (dialog) {

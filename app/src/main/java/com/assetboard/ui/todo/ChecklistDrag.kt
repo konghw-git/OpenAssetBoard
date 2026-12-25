@@ -29,17 +29,13 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CallSplit
-import androidx.compose.material3.Icon
-import com.assetboard.ui.components.glass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -52,7 +48,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -65,11 +60,13 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import com.assetboard.data.ChecklistItem
+import com.assetboard.data.ExtractPlacement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -77,21 +74,36 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 internal data class ChecklistDrop(val todoId: String, val beforeId: String?)
+
+internal data class ChecklistExtractDrop(
+    val placement: ExtractPlacement?,
+    /** Root-space Y coordinate of the insertion indicator line (null in single-card detail view). */
+    val indicatorY: Float? = null,
+    val indicatorLeft: Float = 0f,
+    val indicatorRight: Float = 0f,
+)
+
 internal val LocalChecklistDrag = staticCompositionLocalOf<ChecklistDragState?> { null }
 
 /** Root-owned gesture: the item may scroll out of the lazy list without cancelling the drag. */
 @Stable
-internal class ChecklistDragState(private val scope: CoroutineScope, private val haptic: HapticFeedback, private val edge: Float) {
+internal class ChecklistDragState(
+    private val scope: CoroutineScope,
+    private val haptic: HapticFeedback,
+    private val edge: Float,
+    private val edgeBand: Float,
+    private val parentTopBand: Float,
+    private val indicatorPad: Float,
+) {
     var item by mutableStateOf<ChecklistItem?>(null)
         private set
     var pointer by mutableStateOf(Offset.Zero)
         private set
     var drop by mutableStateOf<ChecklistDrop?>(null)
         private set
-    /** The pointer is over the "let it become a todo" target, so letting go makes one. */
-    var extract by mutableStateOf(false)
+    /** Non-null when releasing now extracts the held item into a standalone todo (at [ChecklistExtractDrop.placement]). */
+    var extract by mutableStateOf<ChecklistExtractDrop?>(null)
         private set
-    var extractZone: Rect? = null
     var originalBounds = Rect.Zero
         private set
     var grab = Offset.Zero
@@ -102,9 +114,13 @@ internal class ChecklistDragState(private val scope: CoroutineScope, private val
     val handles = mutableMapOf<String, Rect>()
     val cards = mutableMapOf<String, Rect>()
     var items: Map<String, ChecklistItem> = emptyMap()
+    var todoTitles: Map<String, String> = emptyMap()
+    var todoSections: Map<String, String?> = emptyMap()
+    var overrideSection: Boolean = false
+    var allowBetweenCards: Boolean = false
     var allowed: Set<String> = emptySet()
     var onMove: (String, String, String?) -> Unit = { _, _, _ -> }
-    var onExtract: (String) -> Unit = {}
+    var onExtract: (String, ExtractPlacement?) -> Unit = { _, _ -> }
     var onStart: () -> Unit = {}
     var scroll: suspend (Float) -> Unit = {}
     private var scroller: Job? = null
@@ -143,24 +159,130 @@ internal class ChecklistDragState(private val scope: CoroutineScope, private val
 
     fun move(point: Offset) { pointer = point; updateTarget() }
 
+    private fun applyExtract(next: ChecklistExtractDrop) {
+        val prev = extract
+        if (prev == null || prev.placement != next.placement) {
+            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        }
+        extract = next
+        if (drop != null) drop = null
+    }
+
+    private fun sameSectionGap(aId: String, bId: String): Boolean =
+        !overrideSection || todoSections[aId] == todoSections[bId]
+
+    private fun extractAbove(
+        owner: String,
+        rect: Rect,
+        visibleCards: List<Map.Entry<String, Rect>>,
+    ): ChecklistExtractDrop {
+        val idx = visibleCards.indexOfFirst { it.key == owner }
+        val prev = if (idx > 0) visibleCards[idx - 1] else null
+        val indicatorY = if (prev != null && sameSectionGap(prev.key, owner)) {
+            (prev.value.bottom + rect.top) / 2f
+        } else {
+            rect.top - indicatorPad
+        }
+        val placement = ExtractPlacement(
+            beforeTodoId = owner,
+            overrideSection = overrideSection,
+            sectionId = if (overrideSection) todoSections[owner] else null,
+        )
+        return ChecklistExtractDrop(placement, indicatorY, rect.left, rect.right)
+    }
+
+    private fun extractBelow(
+        owner: String,
+        rect: Rect,
+        visibleCards: List<Map.Entry<String, Rect>>,
+    ): ChecklistExtractDrop {
+        val idx = visibleCards.indexOfFirst { it.key == owner }
+        val next = if (idx >= 0 && idx < visibleCards.lastIndex) visibleCards[idx + 1] else null
+        if (next != null && sameSectionGap(owner, next.key)) {
+            // Canonicalize adjacent same-section boundary to "before next" so crossing the gap is seamless.
+            val placement = ExtractPlacement(
+                beforeTodoId = next.key,
+                overrideSection = overrideSection,
+                sectionId = if (overrideSection) todoSections[next.key] else null,
+            )
+            return ChecklistExtractDrop(placement, (rect.bottom + next.value.top) / 2f, rect.left, rect.right)
+        }
+        val placement = ExtractPlacement(
+            afterTodoId = owner,
+            overrideSection = overrideSection,
+            sectionId = if (overrideSection) todoSections[owner] else null,
+        )
+        return ChecklistExtractDrop(placement, rect.bottom + indicatorPad, rect.left, rect.right)
+    }
+
+    private fun resolveListExtractSlot(
+        y: Float,
+        visibleCards: List<Map.Entry<String, Rect>>,
+    ): ChecklistExtractDrop {
+        if (visibleCards.isEmpty()) return ChecklistExtractDrop(placement = null)
+        val idx = visibleCards.indexOfFirst { y < it.value.center.y }
+        if (idx == 0) {
+            val first = visibleCards[0]
+            return extractAbove(first.key, first.value, visibleCards)
+        }
+        if (idx < 0) {
+            val last = visibleCards.last()
+            return extractBelow(last.key, last.value, visibleCards)
+        }
+        val prev = visibleCards[idx - 1]
+        val curr = visibleCards[idx]
+        return if (sameSectionGap(prev.key, curr.key) || y >= (prev.value.bottom + curr.value.top) / 2f) {
+            extractAbove(curr.key, curr.value, visibleCards)
+        } else {
+            extractBelow(prev.key, prev.value, visibleCards)
+        }
+    }
+
     private fun updateTarget() {
         val held = item ?: return
-        // The extract target sits over the page header: it wins over whatever card is under it.
-        if (extractZone?.contains(pointer) == true) {
-            if (!extract) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-            extract = true
-            if (drop != null) drop = null
+        val visibleCards = cards.entries
+            .filter { (id, _) -> id in allowed }
+            .sortedBy { it.value.top }
+
+        val hit = visibleCards.firstOrNull { (_, rect) -> rect.contains(pointer) }
+        if (hit != null) {
+            val (owner, rect) = hit
+            if (allowBetweenCards) {
+                val isSource = owner == held.todoId
+                val topZone = if (isSource) {
+                    parentTopBand.coerceAtMost(rect.height * 0.14f)
+                } else {
+                    edgeBand.coerceAtMost(rect.height * 0.24f)
+                }
+                val bottomZone = if (isSource) 0f else edgeBand.coerceAtMost(rect.height * 0.24f)
+                when {
+                    topZone > 0f && pointer.y < rect.top + topZone -> {
+                        applyExtract(extractAbove(owner, rect, visibleCards))
+                        return
+                    }
+                    bottomZone > 0f && pointer.y > rect.bottom - bottomZone -> {
+                        applyExtract(extractBelow(owner, rect, visibleCards))
+                        return
+                    }
+                }
+            }
+            val before = rows.entries
+                .filter { (id, _) -> id != held.id && items[id]?.todoId == owner }
+                .sortedBy { it.value.top }
+                .firstOrNull { pointer.y < it.value.center.y }
+                ?.key
+            val next = ChecklistDrop(owner, before)
+            if (next != drop) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            extract = null
+            drop = next
             return
         }
-        extract = false
-        val owner = cards.entries.firstOrNull { (id, rect) -> id in allowed && rect.contains(pointer) }?.key
-        val next = owner?.let {
-            val before = rows.entries.filter { (id, _) -> id != held.id && items[id]?.todoId == owner }
-                .sortedBy { it.value.top }.firstOrNull { pointer.y < it.value.center.y }?.key
-            ChecklistDrop(owner, before)
+
+        if (!allowBetweenCards) {
+            applyExtract(ChecklistExtractDrop(placement = null))
+            return
         }
-        if (next != drop && next != null) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-        drop = next
+        applyExtract(resolveListExtractSlot(pointer.y, visibleCards))
     }
 
     fun finish(cancelled: Boolean) {
@@ -172,10 +294,15 @@ internal class ChecklistDragState(private val scope: CoroutineScope, private val
         releasedAt = System.nanoTime()
         item = null
         drop = null
-        extract = false
+        extract = null
         if (!cancelled && held.todoId in allowed) {
-            if (letsGo) onExtract(held.id)
-            else if (target != null && target.todoId in allowed) onMove(held.id, target.todoId, target.beforeId)
+            if (letsGo != null) {
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onExtract(held.id, letsGo.placement)
+            } else if (target != null && target.todoId in allowed) {
+                if (target.todoId != held.todoId) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onMove(held.id, target.todoId, target.beforeId)
+            }
         }
     }
 }
@@ -185,15 +312,27 @@ internal fun rememberChecklistDragState(
     items: List<ChecklistItem>,
     allowed: Set<String>,
     scroll: suspend (Float) -> Unit,
+    todoTitles: Map<String, String> = emptyMap(),
+    todoSections: Map<String, String?> = emptyMap(),
+    overrideSection: Boolean = false,
+    allowBetweenCards: Boolean = false,
     onStart: () -> Unit = {},
     onMove: (String, String, String?) -> Unit,
-    onExtract: (String) -> Unit = {},
+    onExtract: (String, ExtractPlacement?) -> Unit = { _, _ -> },
 ): ChecklistDragState {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val edge = with(LocalDensity.current) { 64.dp.toPx() }
-    val state = remember { ChecklistDragState(scope, haptic, edge) }
+    val density = LocalDensity.current
+    val edge = with(density) { 64.dp.toPx() }
+    val edgeBand = with(density) { 12.dp.toPx() }
+    val parentTopBand = with(density) { 8.dp.toPx() }
+    val indicatorPad = with(density) { 4.dp.toPx() }
+    val state = remember { ChecklistDragState(scope, haptic, edge, edgeBand, parentTopBand, indicatorPad) }
     state.items = remember(items) { items.associateBy { it.id } }
+    state.todoTitles = todoTitles
+    state.todoSections = todoSections
+    state.overrideSection = overrideSection
+    state.allowBetweenCards = allowBetweenCards
     state.allowed = allowed
     state.scroll = scroll
     state.onStart = onStart
@@ -315,8 +454,8 @@ internal fun Modifier.checklistHandle(id: String): Modifier = composed {
 
 /**
  * The held item, lifted off the list under the finger: the same node and strip as on the card,
- * a little larger and casting a shadow. Where it lands shows in the lists themselves; the
- * preview only speaks up when there is nowhere to land.
+ * a little larger and casting a shadow. Morphs its check emblem and shows a concise status pill
+ * when poised to extract into a standalone todo or move into another todo's checklist.
  */
 @Composable
 internal fun ChecklistDragPreview(state: ChecklistDragState) {
@@ -326,85 +465,124 @@ internal fun ChecklistDragPreview(state: ChecklistDragState) {
     val cs = MaterialTheme.colorScheme
     val lift = remember(item.id) { Animatable(0f) }
     LaunchedEffect(item.id) { lift.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow)) }
-    Column(
-        Modifier.zIndex(10f).offset {
-            val p = state.pointer - state.grab - state.hostOrigin
-            IntOffset(p.x.roundToInt(), p.y.roundToInt())
-        }.width(with(density) { state.originalBounds.width.toDp() }),
+    val extracting = state.extract != null
+    val targetTodoId = state.drop?.todoId?.takeIf { it != item.todoId }
+    val targetTitle = targetTodoId?.let { state.todoTitles[it]?.take(10) }
+    val activeBorder = extracting || targetTodoId != null
+    val emblemShape = if (extracting) CheckSquircleShape else CircleShape
+
+    val cardTop = state.pointer - state.grab - state.hostOrigin
+    val hint = when {
+        extracting -> if (state.extract?.indicatorY != null) "松手，在此变成独立待办" else "松手，变成独立待办"
+        targetTodoId != null -> if (targetTitle != null) "移入「$targetTitle」" else "移入该待办"
+        else -> null
+    }
+    val topClearancePx = with(density) { 56.dp.toPx() }
+    val badgeAboveOffsetPx = with(density) { 30.dp.toPx() }
+    val badgeBelowGapPx = with(density) { 6.dp.toPx() }
+    val badgeInsetXPx = with(density) { 12.dp.toPx() }
+
+    Row(
+        Modifier
+            .zIndex(10f)
+            .offset { IntOffset(cardTop.x.roundToInt(), cardTop.y.roundToInt()) }
+            .width(with(density) { state.originalBounds.width.toDp() })
+            .graphicsLayer {
+                val s = 1f + 0.04f * lift.value
+                scaleX = s; scaleY = s
+                rotationZ = -1.2f * lift.value
+            }
+            .shadow(6.dp + 10.dp * lift.value, shape, spotColor = cs.primary.copy(alpha = 0.4f))
+            .background(cs.surfaceContainerHigh, shape)
+            .border(if (activeBorder) 1.2.dp else 1.dp, cs.primary.copy(alpha = if (activeBorder) 0.78f else 0.35f), shape)
+            .heightIn(min = with(density) { state.originalBounds.height.toDp() })
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        Box(
             Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    val s = 1f + 0.04f * lift.value
-                    scaleX = s; scaleY = s
-                    rotationZ = -1.2f * lift.value
-                }
-                .shadow(6.dp + 10.dp * lift.value, shape, spotColor = cs.primary.copy(alpha = 0.4f))
-                .background(cs.surfaceContainerHigh, shape)
-                .border(1.dp, cs.primary.copy(alpha = 0.35f), shape)
-                .heightIn(min = with(density) { state.originalBounds.height.toDp() })
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(14.dp).clip(CircleShape).border(1.4.dp, if (item.done) cs.primary else cs.outline, CircleShape))
-            Spacer(Modifier.width(12.dp))
-            Text(
-                item.text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                textDecoration = if (item.done) TextDecoration.LineThrough else null,
-            )
+                .size(if (extracting) 15.dp else 14.dp)
+                .clip(emblemShape)
+                .border(
+                    if (extracting) 1.6.dp else 1.4.dp,
+                    if (extracting || item.done) cs.primary else cs.outline,
+                    emblemShape,
+                ),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            item.text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textDecoration = if (item.done) TextDecoration.LineThrough else null,
+        )
+    }
+    if (hint != null) {
+        // Prefer placing the pill above the dragged row so fingers and the bottom nav bar never cover it;
+        // flip below when near the top of the screen so it stays clear of the status bar.
+        val badgeY = if (cardTop.y > topClearancePx) {
+            cardTop.y - badgeAboveOffsetPx
+        } else {
+            cardTop.y + state.originalBounds.height + badgeBelowGapPx
         }
-        if (state.drop == null && !state.extract) {
-            Text(
-                "拖到检查项之间或其他待办上",
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onPrimary,
-                modifier = Modifier.padding(start = 12.dp, top = 6.dp).clip(RoundedCornerShape(50)).background(cs.primary).padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
+        Text(
+            hint,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onPrimary,
+            maxLines = 1,
+            modifier = Modifier
+                .zIndex(11f)
+                .offset { IntOffset((cardTop.x + badgeInsetXPx).roundToInt(), badgeY.roundToInt()) }
+                .shadow(4.dp, RoundedCornerShape(50))
+                .clip(RoundedCornerShape(50))
+                .background(cs.primary)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
     }
 }
 
 /**
- * The place a held checklist item may be let go to become a todo of its own: a pill over the
- * page header, rising while the drag lasts and filling in once the pointer is over it.
+ * Insertion line drawn in the host overlay between todo cards (or above the first / below the last)
+ * when a dragged checklist item is poised to extract into a standalone todo at that slot.
  */
 @Composable
-internal fun ChecklistExtractTarget(state: ChecklistDragState, modifier: Modifier = Modifier) {
+internal fun ChecklistExtractIndicator(state: ChecklistDragState) {
     if (state.item == null) return
+    val target = state.extract ?: return
+    val rawY = target.indicatorY ?: return
+    val viewport = state.viewport
+    if (viewport != null && rawY !in (viewport.top - 12f)..(viewport.bottom + 12f)) return
+    val widthPx = (target.indicatorRight - target.indicatorLeft).coerceAtLeast(0f)
+    if (widthPx <= 0f) return
+    val relX = target.indicatorLeft - state.hostOrigin.x
+    val relY = rawY - state.hostOrigin.y
+    val animY = remember { Animatable(relY) }
+    LaunchedEffect(relY) {
+        animY.animateTo(relY, spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium))
+    }
     val cs = MaterialTheme.colorScheme
-    val over = state.extract
-    val rise = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { rise.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)) }
-    val shape = RoundedCornerShape(22.dp)
-    Box(
-        modifier
-            .onGloballyPositioned { state.extractZone = it.boundsInRoot() }
-            .graphicsLayer {
-                alpha = rise.value
-                translationY = (1f - rise.value) * 28.dp.toPx()
-                val s = 1f + 0.04f * (if (over) 1f else 0f)
-                scaleX = s
-                scaleY = s
-            }
-            .glass(shape, glass, tint = cs.primary.copy(alpha = if (over) 0.18f else 0.09f), elevation = if (over) 16.dp else 8.dp)
-            .clip(shape)
-            .border(1.5.dp, cs.primary.copy(alpha = if (over) 0.9f else 0.35f), shape)
-            .padding(horizontal = 20.dp, vertical = 13.dp),
-        contentAlignment = Alignment.Center,
+    val density = LocalDensity.current
+    val dotSize = 8.dp
+    val halfDotPx = with(density) { (dotSize / 2).toPx() }
+    Row(
+        Modifier
+            .zIndex(9f)
+            .offset { IntOffset(relX.roundToInt(), (animY.value - halfDotPx).roundToInt()) }
+            .width(with(density) { widthPx.toDp() }),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(30.dp).clip(CircleShape).background(cs.primary.copy(alpha = if (over) 0.9f else 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.CallSplit, null, tint = if (over) cs.onPrimary else cs.primary, modifier = Modifier.size(17.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(if (over) "松手，让它成为待办" else "拖到这里，变成独立待办", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                Text("保留所属清单、日期和重要标记", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-            }
-        }
+        Box(
+            Modifier
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(cs.surface)
+                .border(2.2.dp, cs.primary, CircleShape),
+        )
+        Box(
+            Modifier
+                .weight(1f)
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(cs.primary),
+        )
     }
 }

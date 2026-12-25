@@ -396,11 +396,31 @@ fun TodoHomeScreen(
     val checklistTargets = remember(lines) {
         lines.mapNotNullTo(mutableSetOf()) { (it as? Line.Item)?.row?.todo?.takeIf(TodoViews::isOpen)?.id }
     }
+    val checklistTodoTitles = remember(lines) {
+        buildMap {
+            for (line in lines) {
+                val todo = (line as? Line.Item)?.row?.todo ?: continue
+                put(todo.id, todo.title)
+            }
+        }
+    }
+    val checklistTodoSections = remember(order) {
+        buildMap {
+            for (line in order) {
+                val item = line as? Line.Item ?: continue
+                put(item.row.todo.id, item.sectionId)
+            }
+        }
+    }
     val checklistDrag = rememberChecklistDragState(
         d?.checklist.orEmpty(),
         allowed = if (editingId != null || selection.isNotEmpty() || reorder.dragging != null) emptySet()
             else checklistTargets,
         scroll = { listState.scrollBy(it) },
+        todoTitles = checklistTodoTitles,
+        todoSections = checklistTodoSections,
+        overrideSection = list != null,
+        allowBetweenCards = true,
         onStart = { swipe.closeAll() },
         onMove = vm::moveChecklist,
         onExtract = vm::extractChecklistItem,
@@ -707,12 +727,9 @@ fun TodoHomeScreen(
                 // is edited in place stays in reach.
                 GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = TabPageBottomInset), backdrop)
             }
+            ChecklistExtractIndicator(checklistDrag)
             ChecklistDragPreview(checklistDrag)
             TodoMergeDragPreview(todoMergeDrag)
-            ChecklistExtractTarget(
-                checklistDrag,
-                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp),
-            )
         }
     }
 }

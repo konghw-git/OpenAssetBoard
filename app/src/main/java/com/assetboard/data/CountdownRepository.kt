@@ -64,6 +64,17 @@ class CountdownRepository(
         if (pinned) dao.unpinOthers(id, stamp.at, stamp.id)
     }
 
+    /** Atomically toggles pinned state in a single transaction, unpinning others when pinning. */
+    suspend fun togglePinned(id: String): Boolean = write {
+        val old = dao.get(id) ?: throw LedgerException("这个倒数日已被删除")
+        val next = !old.pinned
+        val now = clock()
+        val stamp = ChangeStamps.stamp(now)
+        dao.update(old.copy(pinned = next, updatedAt = now, stateAt = stamp.at, stateId = stamp.id))
+        if (next) dao.unpinOthers(id, stamp.at, stamp.id)
+        next
+    }
+
     /** Removes it and returns the row, for [restore]; null when it was already gone. */
     suspend fun delete(id: String): Countdown? = write {
         val now = clock()

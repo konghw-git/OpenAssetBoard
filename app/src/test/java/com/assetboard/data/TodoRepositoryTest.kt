@@ -739,4 +739,49 @@ class TodoRepositoryTest {
         assertEquals(t2, extractedTodo.updatedAt)
         assertEquals(t4, extractedTodo.completedAt)
     }
+
+    @Test fun extractChecklistItemWithPlacementInsertsAtRequestedPositionAndSection() = f.run {
+        val listId = repo.createList("搬家")
+        val sec2 = repo.createSection(listId, "第二阶段")
+        val a = repo.create(TodoDraft("打包", listId = listId))
+        val b = repo.create(TodoDraft("约车", listId = listId))
+        val c = repo.create(TodoDraft("搬运", listId = listId, sectionId = sec2))
+        val itemTop = repo.addChecklistItem(a, "买纸箱")
+        val itemMid = repo.addChecklistItem(a, "胶带")
+        val itemEnd = repo.addChecklistItem(a, "清洁")
+        val itemSec = repo.addChecklistItem(a, "通知物业")
+
+        suspend fun orderedTitles() = repo.loadOnce().todos
+            .filter { it.deletedAt == null }
+            .sortedBy { it.sortOrder }
+            .map { it.title }
+
+        // 1. Insert before parent itself (must not overwrite parent's shifted sortOrder).
+        val exTop = repo.extractChecklistItem(itemTop, ExtractPlacement(beforeTodoId = a))!!
+        assertEquals(listOf("买纸箱", "打包", "约车", "搬运"), orderedTitles())
+        assertEquals(null, get(exTop.todoId).sectionId)
+
+        // 2. Insert between two existing todos (before b).
+        val exMid = repo.extractChecklistItem(itemMid, ExtractPlacement(beforeTodoId = b))!!
+        assertEquals(listOf("买纸箱", "打包", "胶带", "约车", "搬运"), orderedTitles())
+        assertEquals(null, get(exMid.todoId).sectionId)
+
+        // 3. Insert after the last todo.
+        val exEnd = repo.extractChecklistItem(itemEnd, ExtractPlacement(afterTodoId = c))!!
+        assertEquals(listOf("买纸箱", "打包", "胶带", "约车", "搬运", "清洁"), orderedTitles())
+
+        // 4. Insert into another section of the same list with overrideSection = true.
+        val exSec = repo.extractChecklistItem(
+            itemSec,
+            ExtractPlacement(beforeTodoId = c, overrideSection = true, sectionId = sec2),
+        )!!
+        assertEquals(listOf("买纸箱", "打包", "胶带", "约车", "通知物业", "搬运", "清洁"), orderedTitles())
+        assertEquals(sec2, get(exSec.todoId).sectionId)
+        assertEquals(listId, get(exSec.todoId).listId)
+
+        // 5. Undo removes the extracted todo and puts the checklist item back on the parent.
+        repo.undoExtract(exMid)
+        assertEquals(listOf("买纸箱", "打包", "约车", "通知物业", "搬运", "清洁"), orderedTitles())
+        assertEquals(listOf("胶带"), repo.loadOnce().checklistByTodo[a].orEmpty().map { it.text })
+    }
 }

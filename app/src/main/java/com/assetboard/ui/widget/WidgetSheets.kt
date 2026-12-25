@@ -202,6 +202,19 @@ fun WidgetSheets(request: SheetRequest, onClose: () -> Unit) {
     }
 }
 
+/** Standalone bottom sheet to add or edit a countdown in-app (e.g. from the diary mood card). */
+@Composable
+fun CountdownEditorSheet(id: String?, onDismiss: () -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val dismiss: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() } }
+    SheetSurface(onDismissRequest = onDismiss, sheetState = sheet) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+            CountdownEditPage(id = id, onDone = dismiss)
+        }
+    }
+}
+
 /**
  * [GlassSheet], with its colour fields running on under the navigation bar: over a home screen
  * there is no page below to meet, so a plain strip there would show. The pages pad themselves.

@@ -42,11 +42,10 @@ import com.assetboard.domain.Dates
 import kotlinx.coroutines.flow.first
 
 /**
- * The notes, pinned first, in the order the app shows them. Small, it is one sticky note; wide,
- * a list of panes, or two columns of them. Tapping one opens it for editing over the home screen.
+ * Refined paper-feel Bento notes widget: pinned notes first with brass accent bars, clean 14dp
+ * cards, and direct home-screen sheet editing.
  */
 class NoteWidget : GlanceAppWidget() {
-    // One sticky note, a list, or two columns.
     override val sizeMode = responsive(110 to 110, 220 to 130, 380 to 130)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -66,50 +65,80 @@ class NoteWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun NoteContent(notes: List<Note>) {
+internal fun NoteContent(notes: List<Note>, staticPreview: Boolean = false) {
     val context = LocalContext.current
     val size = LocalSize.current
     val small = size.width < 220.dp || size.height < 130.dp
     val add = sheetAction(context, WidgetSheetActivity.NOTE_NEW)
 
     if (small) {
-        // One sticky note: the first in the list, as much of it as fits.
         val n = notes.firstOrNull()
-        WidgetFrame(padding = 12.dp, onClick = n?.let { sheetAction(context, WidgetSheetActivity.NOTE_EDIT, it.id) } ?: add) {
+        WidgetFrame(
+            background = R.drawable.widget_glass_paper,
+            padding = 12.dp,
+            onClick = n?.let { sheetAction(context, WidgetSheetActivity.NOTE_EDIT, it.id) } ?: add,
+        ) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                WText(if (n?.pinned == true) "置顶笔记" else "笔记", 11.sp, WColors.brass, bold = true, modifier = GlanceModifier.defaultWeight())
-                RoundButton(R.drawable.ic_w_add, "写笔记", R.drawable.widget_btn_brass, add, size = 26.dp, iconSize = 15.dp)
+                Chip(
+                    text = if (n?.pinned == true) "置顶笔记" else "笔记",
+                    color = WColors.brass,
+                    chip = R.drawable.widget_chip_brass,
+                    size = 10.sp,
+                    horizontalPad = 7.dp,
+                    verticalPad = 2.dp,
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                RoundButton(
+                    icon = R.drawable.ic_w_add,
+                    description = "写笔记",
+                    body = R.drawable.widget_btn_soft,
+                    onClick = add,
+                    size = 26.dp,
+                    iconSize = 14.dp,
+                    tint = WColors.ink,
+                )
             }
-            Spacer(GlanceModifier.height(4.dp))
+            Spacer(GlanceModifier.height(6.dp))
             if (n == null) {
                 EmptyState("还没有笔记", "点这里写第一篇", GlanceModifier.fillMaxSize())
             } else {
-                WText(NoteText.title(n.body), 15.sp, WColors.ink, bold = true, maxLines = 2)
-                Spacer(GlanceModifier.height(2.dp))
-                WText(NoteText.preview(n.body), 12.sp, WColors.muted, maxLines = 6, modifier = GlanceModifier.defaultWeight())
+                WText(NoteText.title(n.body), 14.5.sp, WColors.ink, bold = true, maxLines = 2)
+                Spacer(GlanceModifier.height(3.dp))
+                val preview = NoteText.preview(n.body)
+                if (preview.isNotEmpty()) {
+                    WText(preview, 11.5.sp, WColors.muted, maxLines = 5, modifier = GlanceModifier.defaultWeight())
+                } else {
+                    Spacer(GlanceModifier.defaultWeight())
+                }
                 WText(Dates.relative(n.updatedAt), 10.sp, WColors.faint)
             }
         }
         return
     }
 
-    WidgetFrame {
+    WidgetFrame(background = R.drawable.widget_glass_paper, padding = 13.dp) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(GlanceModifier.defaultWeight()) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    WText("笔记", 18.sp, WColors.ink, bold = true)
+            Column(GlanceModifier.defaultWeight().clickable(appAction(context, MainActivity.OPEN_NOTES))) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    WText("笔记", 17.sp, WColors.ink, bold = true)
                     if (notes.isNotEmpty()) {
                         Spacer(GlanceModifier.width(6.dp))
-                        WText("${notes.size}", 18.sp, WColors.brass, bold = true)
+                        Chip("${notes.size} 篇", WColors.brass, R.drawable.widget_chip_brass, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
                     }
                 }
-                WText(if (notes.any { it.pinned }) "置顶的在前，点开就能改" else "点开就能改，不用进 App", 11.sp, WColors.muted)
+                WText(if (notes.any { it.pinned }) "置顶在前 · 轻点即改" else "轻点卡片直接编辑", 10.5.sp, WColors.muted)
             }
-            RoundButton(R.drawable.ic_w_add, "写笔记", R.drawable.widget_btn_brass, add)
+            RoundButton(R.drawable.ic_w_add, "写笔记", R.drawable.widget_btn_brass, add, size = 30.dp, iconSize = 15.dp)
         }
         Spacer(GlanceModifier.height(8.dp))
         if (notes.isEmpty()) {
             EmptyState("还没有笔记", "点这里或右上角 + 写一篇", GlanceModifier.fillMaxSize(), onClick = add)
+        } else if (staticPreview) {
+            Column(GlanceModifier.fillMaxSize()) {
+                for (n in notes.take(3)) {
+                    Box(GlanceModifier.padding(bottom = 6.dp)) { NoteTile(n, lines = 2) }
+                }
+            }
         } else if (size.width >= 380.dp) {
             LazyVerticalGrid(GridCells.Fixed(2), GlanceModifier.fillMaxSize()) {
                 items(notes.take(MAX_SHOWN), itemId = { it.id.hashCode().toLong() and 0x7FFFFFFFL }) { n ->
@@ -142,18 +171,32 @@ private fun MoreNotes(total: Int) {
 @Composable
 private fun NoteTile(n: Note, lines: Int) {
     val context = LocalContext.current
-    Column(
-        GlanceModifier.fillMaxWidth().cornerRadius(R.dimen.widget_inner_radius).background(ImageProvider(R.drawable.widget_tile))
+    val preview = NoteText.preview(n.body)
+    Row(
+        GlanceModifier
+            .fillMaxWidth()
+            .cornerRadius(R.dimen.widget_card_radius)
+            .background(ImageProvider(R.drawable.widget_tile))
             .clickable(sheetAction(context, WidgetSheetActivity.NOTE_EDIT, n.id))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (n.pinned) WIcon(R.drawable.ic_w_pin, WColors.brass, 12.dp, GlanceModifier.padding(end = 4.dp))
-            WText(NoteText.title(n.body), 14.sp, WColors.ink, medium = true, modifier = GlanceModifier.defaultWeight())
-            WText(Dates.relative(n.updatedAt), 10.sp, WColors.faint, modifier = GlanceModifier.padding(start = 6.dp))
+        AccentBar(
+            color = if (n.pinned) WColors.brass else WColors.primarySoft,
+            height = if (preview.isNotEmpty()) 30.dp else 18.dp,
+        )
+        Spacer(GlanceModifier.width(9.dp))
+        Column(GlanceModifier.defaultWeight()) {
+            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (n.pinned) WIcon(R.drawable.ic_w_pin, WColors.brass, 11.dp, GlanceModifier.padding(end = 4.dp))
+                WText(NoteText.title(n.body), 13.5.sp, WColors.ink, medium = true, modifier = GlanceModifier.defaultWeight())
+                WText(Dates.relative(n.updatedAt), 10.sp, WColors.faint, modifier = GlanceModifier.padding(start = 6.dp))
+            }
+            if (preview.isNotEmpty()) {
+                Spacer(GlanceModifier.height(2.dp))
+                WText(preview, 11.5.sp, WColors.muted, maxLines = lines)
+            }
         }
-        val preview = NoteText.preview(n.body)
-        if (preview.isNotEmpty()) WText(preview, 12.sp, WColors.muted, maxLines = lines)
     }
 }
 

@@ -2,6 +2,11 @@ package com.assetboard.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -29,8 +34,10 @@ import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.ColumnScope
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
@@ -51,31 +58,42 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal val Context.container: AppContainer get() = (applicationContext as AssetBoardApp).container
 
 /**
  * The app's palette for the home screen, light and dark by the system's night mode (a launcher
- * draws in the system's theme, not the app's). Colours mirror ui/theme/Theme.kt.
+ * draws in the system's theme, not the app's). Colours mirror ui/theme/Theme.kt 1:1.
  */
 internal object WColors {
-    val ink = ColorProvider(day = Color(0xFF152824), night = Color(0xFFE7EEE9))
-    val muted = ColorProvider(day = Color(0xFF586A63), night = Color(0xFFA6B8AE))
-    val faint = ColorProvider(day = Color(0xFF7D9087), night = Color(0xFF7D8C85))
-    val primary = ColorProvider(day = Color(0xFF1E6353), night = Color(0xFF8FD8C2))
-    val primarySoft = ColorProvider(day = Color(0x261E6353), night = Color(0x338FD8C2))
+    val ink = ColorProvider(day = Color(0xFF14201C), night = Color(0xFFECF2EE))
+    val muted = ColorProvider(day = Color(0xFF4E5F58), night = Color(0xFFA5B8AE))
+    val faint = ColorProvider(day = Color(0xFF7A8C84), night = Color(0xFF7B8E85))
+    val primary = ColorProvider(day = Color(0xFF1B5E4E), night = Color(0xFF8BD7C0))
+    val primarySoft = ColorProvider(day = Color(0x221B5E4E), night = Color(0x2E8BD7C0))
+    val sky = ColorProvider(day = Color(0xFF3E8E9E), night = Color(0xFF74CBDA))
+    val skySoft = ColorProvider(day = Color(0x1E3E8E9E), night = Color(0x2874CBDA))
     val brass = ColorProvider(day = Color(0xFF8A6A33), night = Color(0xFFE0C48E))
     val alert = ColorProvider(day = Color(0xFFD23F31), night = Color(0xFFFF8A80))
     val warn = ColorProvider(day = Color(0xFFB0782A), night = Color(0xFFEBC06A))
-    val flame = ColorProvider(day = Color(0xFFE8572A), night = Color(0xFFFFB27A))
+    val flame = ColorProvider(day = Color(0xFFC85A3A), night = Color(0xFFF0A676))
+    val flameSoft = ColorProvider(day = Color(0x22C85A3A), night = Color(0x2CF0A676))
+    val divider = ColorProvider(day = Color(0x1414201C), night = Color(0x1AFFFFFF))
     val white = ColorProvider(Color.White)
-    /** The warm glass of the net worth card. */
-    val auroraInk = ColorProvider(day = Color(0xFF2E1A14), night = Color(0xFFFFF4EC))
-    val auroraMuted = ColorProvider(day = Color(0xFF7D5A4C), night = Color(0xFFE6C3B1))
-    val auroraFigure = ColorProvider(day = Color(0xFF5A2312), night = Color(0xFFFFE3CF))
-    val auroraTrack = ColorProvider(day = Color(0x1F8E3016), night = Color(0x24FFE3CF))
+    /** High-contrast foreground on [R.drawable.widget_btn_ink] (obsidian in light, snow in dark). */
+    val onInkBtn = ColorProvider(day = Color.White, night = Color(0xFF101917))
+
+    /** The macOS clear frosted glass palette of the net worth hero card. */
+    val auroraInk = ColorProvider(day = Color(0xFF101917), night = Color(0xFFF4F8FA))
+    val auroraMuted = ColorProvider(day = Color(0xFF53635D), night = Color(0xFFA0B1B9))
+    val auroraFigure = ColorProvider(day = Color(0xFF101917), night = Color(0xFFF4F8FA))
+    val auroraAccent = ColorProvider(day = Color(0xFF217A6B), night = Color(0xFF6CE5BA))
+    val auroraTrack = ColorProvider(day = Color(0x1C1B5E4E), night = Color(0x26ECF2EE))
     val gainRed = ColorProvider(day = Color(0xFFD23F31), night = Color(0xFFFF8A80))
     val gainGreen = ColorProvider(day = Color(0xFF23864D), night = Color(0xFF6FD39A))
+
     /** The categorical palette for groups, as in the app. */
     val groups = listOf(
         ColorProvider(Color(0xFF2E7D67), Color(0xFF6CC9B0)), ColorProvider(Color(0xFF5478AE), Color(0xFF8FACE6)),
@@ -130,6 +148,52 @@ internal fun fitSp(text: String, width: Dp, height: Dp, max: Float, scale: Float
 /** The largest size at which [text] stays within [width]. */
 internal fun widthSp(text: String, width: Dp, scale: Float): Float = width.value / (ems(text).coerceAtLeast(1f) * scale)
 
+/**
+ * Memory-safe high-DPI progress ring rendered as an ALPHA_8 mask so one bitmap adapts to both
+ * light and dark themes via [ColorFilter.tint] at a quarter of ARGB_8888 memory.
+ */
+internal fun progressRingBitmap(
+    context: Context,
+    progress: Float,
+    sizeDp: Dp = 56.dp,
+    strokeDp: Dp = 5.dp,
+): Bitmap {
+    val density = context.resources.displayMetrics.density.coerceIn(1f, 3.5f)
+    val px = (sizeDp.value * density).toInt().coerceIn(64, 240)
+    val bmp = createBitmap(px, px, Bitmap.Config.ALPHA_8)
+    val c = Canvas(bmp)
+    val stroke = (strokeDp.value * density).coerceIn(4f, px * 0.16f)
+    val pad = stroke / 2f + 2f * density
+    val rect = RectF(pad, pad, px - pad, px - pad)
+
+    val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = stroke
+        color = 0x36FFFFFF
+    }
+    c.drawArc(rect, 0f, 360f, false, trackPaint)
+
+    val clamped = progress.coerceIn(0f, 1f)
+    val sweep = clamped * 360f
+    if (sweep > 0.5f) {
+        val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = stroke
+            strokeCap = Paint.Cap.ROUND
+            color = 0xFFFFFFFF.toInt()
+        }
+        c.drawArc(rect, -90f, sweep, false, arcPaint)
+        if (clamped < 0.99f) {
+            val rad = Math.toRadians((-90f + sweep).toDouble())
+            val r = (rect.width()) / 2f
+            val ex = rect.centerX() + (r * cos(rad)).toFloat()
+            val ey = rect.centerY() + (r * sin(rad)).toFloat()
+            c.drawCircle(ex, ey, stroke * 0.62f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF })
+        }
+    }
+    return bmp
+}
+
 /** Text in one call: the widgets use a handful of sizes and weights, nothing else. */
 @Composable
 internal fun WText(
@@ -178,14 +242,22 @@ internal fun WidgetFrame(
     Column(m.padding(padding), content = content)
 }
 
-/** A round button with a gradient body and a white icon: the + of each widget. */
+/** A crisp round action button with high contrast icon. */
 @Composable
-internal fun RoundButton(icon: Int, description: String, body: Int, onClick: Action, size: Dp = 32.dp, iconSize: Dp = 18.dp) {
+internal fun RoundButton(
+    icon: Int,
+    description: String,
+    body: Int,
+    onClick: Action,
+    size: Dp = 32.dp,
+    iconSize: Dp = 16.dp,
+    tint: ColorProvider = WColors.white,
+) {
     Box(
         GlanceModifier.size(size).background(ImageProvider(body)).cornerRadius(size / 2).clickable(onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Image(ImageProvider(icon), description, GlanceModifier.size(iconSize), colorFilter = ColorFilter.tint(WColors.white))
+        Image(ImageProvider(icon), description, GlanceModifier.size(iconSize), colorFilter = ColorFilter.tint(tint))
     }
 }
 
@@ -195,10 +267,24 @@ internal fun WIcon(icon: Int, color: ColorProvider, size: Dp, modifier: GlanceMo
     Image(ImageProvider(icon), description, modifier.size(size), colorFilter = ColorFilter.tint(color))
 }
 
+/** A compact vertical accent bar used on Bento row items (inspired by modern calendar/task widgets). */
+@Composable
+internal fun AccentBar(color: ColorProvider, height: Dp = 20.dp, width: Dp = 3.dp) {
+    Box(GlanceModifier.width(width).height(height).cornerRadius(2.dp).background(color)) {}
+}
+
 /** A small pill of text on a tinted chip. */
 @Composable
-internal fun Chip(text: String, color: ColorProvider, chip: Int, size: TextUnit = 11.sp, bold: Boolean = true) {
-    Box(GlanceModifier.background(ImageProvider(chip)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+internal fun Chip(
+    text: String,
+    color: ColorProvider,
+    chip: Int,
+    size: TextUnit = 11.sp,
+    bold: Boolean = true,
+    horizontalPad: Dp = 8.dp,
+    verticalPad: Dp = 2.dp,
+) {
+    Box(GlanceModifier.background(ImageProvider(chip)).padding(horizontal = horizontalPad, vertical = verticalPad)) {
         WText(text, size, color, bold = bold)
     }
 }

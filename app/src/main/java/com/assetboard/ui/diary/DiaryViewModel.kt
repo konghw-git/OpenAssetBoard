@@ -7,6 +7,7 @@ import com.assetboard.AppContainer
 import com.assetboard.data.ai.AiDayTools
 import com.assetboard.data.ai.AiException
 import com.assetboard.data.AppendResult
+import com.assetboard.data.Countdown
 import com.assetboard.data.ai.ChatTurn
 import com.assetboard.data.DiaryDraft
 import com.assetboard.data.DiaryEntry
@@ -127,6 +128,9 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     val onThisDay: StateFlow<List<DiaryEntry>> = _date.flatMapLatest { diary.observeOnThisDay(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val countdowns: StateFlow<List<Countdown>> = container.countdowns.observe()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val holidays = container.holidays.table
 
     /** Live notes with something taken from this day. */
@@ -242,6 +246,10 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
 
     fun toggleTodayHabit(habit: Habit, displayedDate: LocalDate) =
         action { container.habits.toggle(habit, displayedDate) }
+
+    fun toggleCountdownPin(id: String) = action {
+        container.countdowns.togglePinned(id)
+    }
 
     fun delete(onDone: () -> Unit = {}) = action {
         val s = _session.value ?: return@action

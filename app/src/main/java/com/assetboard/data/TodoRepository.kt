@@ -98,6 +98,21 @@ data class ChecklistMoveUndo(val before: List<ChecklistItem>, val revisionsAfter
 /** A checklist item let go as a todo of its own, for [undoExtract]. */
 data class ChecklistExtract(val todoId: String, val item: ChecklistItem)
 
+/**
+ * Optional drop placement when extracting a checklist item into a standalone todo:
+ * - [beforeTodoId]: insert immediately before that todo in the shared sort order.
+ * - [afterTodoId]: insert immediately after that todo in the shared sort order.
+ * - If neither resolves to a live todo, defaults to immediately after the source parent todo.
+ * - [overrideSection]: when true and the parent belongs to a list, place the new todo into
+ *   [sectionId] (validated to belong to the same list, or null for the list's loose area).
+ */
+data class ExtractPlacement(
+    val beforeTodoId: String? = null,
+    val afterTodoId: String? = null,
+    val overrideSection: Boolean = false,
+    val sectionId: String? = null,
+)
+
 /** What a reschedule does to the time of day: keeps it, clears it or sets it. */
 sealed interface TimeChange {
     data object Keep : TimeChange
@@ -946,31 +961,66 @@ class TodoRepository(
     }
 
     /**
-     * [itemId] leaves its checklist and becomes a todo of its own, right after the todo it hung
-     * under and with that todo's list, section, day, 以后再说, deadline and flag; a ticked item
-     * arrives done. The parent stays, minus the item. Returns what [undoExtract] needs.
+     * [itemId] leaves its checklist and becomes a todo of its own, landing at [placement] (or
+     * right after the todo it hung under when omitted) and carrying that todo's list, section
+     * (unless overridden by a list drop), day, 以后再说, deadline and flag; a ticked item arrives
+     * done. The parent stays, minus the item. Returns what [undoExtract] needs.
      */
-    suspend fun extractChecklistItem(itemId: String): ChecklistExtract? = tx {
+    suspend fun extractChecklistItem(itemId: String, placement: ExtractPlacement? = null): ChecklistExtract? = tx {
         val item = dao.checklistItem(itemId) ?: return@tx null
         val t = live(item.todoId)
         ensure(TodoViews.isOpen(t)) { "只能从还没完成的待办里取出检查项" }
-        // Room right after the parent in the one order every view shares, as a dissolve makes.
         val shiftStamp = content()
+        // Spread duplicate sort orders before inserting relative to a specific neighbor.
+        if (placement != null) {
+            val all = dao.allTodos()
+            if (all.map { it.sortOrder }.toSet().size < all.size) {
+                all.sortedWith(compareBy({ it.sortOrder }, { it.createdAt }, { it.id })).forEachIndexed { i, o ->
+                    if (o.sortOrder != i) {
+                        dao.updateTodo(o.copy(sortOrder = i, revision = o.revision + 1, changedAt = shiftStamp.at, changeId = shiftStamp.id))
+                    }
+                }
+            }
+        }
+        val parentBeforeShift = dao.todo(item.todoId) ?: t
+        val beforeAnchor = placement?.beforeTodoId?.let { dao.todo(it) }?.takeIf { it.deletedAt == null }
+        val afterAnchor = if (beforeAnchor == null) {
+            placement?.afterTodoId?.let { dao.todo(it) }?.takeIf { it.deletedAt == null }
+        } else {
+            null
+        }
+        val targetOrder = when {
+            beforeAnchor != null -> beforeAnchor.sortOrder
+            afterAnchor != null -> afterAnchor.sortOrder + 1
+            else -> parentBeforeShift.sortOrder + 1
+        }
+        // Make room at targetOrder in the one order every view shares.
         for (o in dao.allTodos()) {
-            if (o.sortOrder > t.sortOrder) {
+            if (o.sortOrder >= targetOrder) {
                 dao.updateTodo(o.copy(sortOrder = o.sortOrder + 1, revision = o.revision + 1, changedAt = shiftStamp.at, changeId = shiftStamp.id))
             }
+        }
+        val targetSectionId = if (placement?.overrideSection == true && parentBeforeShift.listId != null) {
+            val requested = placement.sectionId
+            if (requested == null) {
+                null
+            } else {
+                dao.section(requested)?.takeIf { it.deletedAt == null && it.listId == parentBeforeShift.listId }?.id
+                    ?: parentBeforeShift.sectionId
+            }
+        } else {
+            parentBeforeShift.sectionId
         }
         val n = Todo(
             id = newId(),
             title = item.text.trim().ifEmpty { "检查项" },
-            listId = t.listId,
-            sectionId = t.sectionId,
-            planDate = t.planDate,
-            someday = t.someday,
-            deadline = t.deadline,
-            important = t.important,
-            sortOrder = t.sortOrder + 1,
+            listId = parentBeforeShift.listId,
+            sectionId = targetSectionId,
+            planDate = parentBeforeShift.planDate,
+            someday = parentBeforeShift.someday,
+            deadline = parentBeforeShift.deadline,
+            important = parentBeforeShift.important,
+            sortOrder = targetOrder,
             createdAt = item.createdAt ?: now,
             completedAt = if (item.done) (item.completedAt ?: now) else null,
             updatedAt = item.updatedAt ?: item.createdAt ?: now,
@@ -978,7 +1028,8 @@ class TodoRepository(
         insert(ReminderState.afterManualEdit(n, now, zone()))
         tombstoned("checklistItems", RowKey.of("checklistItems", itemId))
         dao.deleteChecklistItem(itemId)
-        save(t.bump(seq = false))
+        val latestParent = dao.todo(item.todoId) ?: parentBeforeShift
+        save(latestParent.bump(seq = false))
         ChecklistExtract(n.id, item)
     }
 

@@ -25,6 +25,7 @@ import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
+import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -39,7 +40,9 @@ import androidx.glance.layout.width
 import com.assetboard.MainActivity
 import com.assetboard.R
 import com.assetboard.WidgetSheetActivity
+import com.assetboard.data.ChecklistItem
 import com.assetboard.data.Epoch
+import com.assetboard.data.Profile
 import com.assetboard.data.TodoData
 import com.assetboard.data.UndoOutcome
 import com.assetboard.domain.AppClock
@@ -47,19 +50,16 @@ import com.assetboard.domain.Countdowns
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.todo.DateBadge
 import com.assetboard.domain.todo.TodoViews
-import com.assetboard.data.Profile
 import com.assetboard.domain.todo.ViewRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 /**
- * Today on the home screen. The circle completes (or, on a row finished today, reopens) right
- * there; the title opens a sheet over the home screen to rename, flag, move to tomorrow or
- * delete; + opens quick add. The rows follow the database live while the widget is on screen.
+ * Today on the home screen, echoing the in-app dual progress bar (tasks + checklist items),
+ * squircle checkboxes, Bento task cards, and inline checklist progress pills.
  */
 class TodoWidget : GlanceAppWidget() {
-    // Its layout only tells compact from not: two sizes, each with the whole list in the parcel.
     override val sizeMode = responsive(110 to 110, 220 to 110)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -68,7 +68,6 @@ class TodoWidget : GlanceAppWidget() {
         provideContent {
             val live by container.todos.data.collectAsState()
             val pending by PendingTicks.shown.collectAsState()
-            // The token's profile and epoch are the ones current when the rows were drawn.
             TodoContent(live ?: initial, pending, container.profile.id, container.gate.epochNow())
         }
     }
@@ -87,49 +86,90 @@ class TodoWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun TodoContent(data: TodoData?, pending: Map<String, Boolean>, profile: String, epoch: Long) {
+internal fun TodoContent(
+    data: TodoData?,
+    pending: Map<String, Boolean>,
+    profile: String,
+    epoch: Long,
+    staticPreview: Boolean = false,
+) {
     val context = LocalContext.current
     val size = LocalSize.current
     val compact = size.width < 220.dp
     val today = TodoViews.localDate(AppClock.millis())
     val rows = data?.let { TodoViews.today(it.todos, today) }.orEmpty()
         .map { r -> pending[r.todo.id]?.let { r.copy(done = it) } ?: r }
-    val done = rows.count { it.done }
+    val checklistByTodo = data?.checklistByTodo.orEmpty()
+    val progress = TodoViews.todayProgress(rows, checklistByTodo)
+    val done = progress.todoDone
+    val remaining = (progress.todoTotal - done).coerceAtLeast(0)
     val lists = data?.lists?.associate { it.id to it.name }.orEmpty()
 
-    WidgetFrame(padding = if (compact) 12.dp else 14.dp) {
+    WidgetFrame(padding = if (compact) 11.dp else 13.dp) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(GlanceModifier.defaultWeight().clickable(appAction(context, MainActivity.OPEN_TODO_TODAY))) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    WText("今天", if (compact) 16.sp else 18.sp, WColors.ink, bold = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    WText("今天", if (compact) 15.sp else 17.sp, WColors.ink, bold = true)
                     if (rows.isNotEmpty()) {
                         Spacer(GlanceModifier.width(6.dp))
-                        WText("${rows.size - done}", if (compact) 16.sp else 18.sp, WColors.primary, bold = true)
+                        if (remaining == 0) {
+                            Chip("全部完成", WColors.primary, R.drawable.widget_chip_primary, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
+                        } else {
+                            Chip("剩 $remaining 项", WColors.primary, R.drawable.widget_chip_primary, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
+                        }
                     }
                 }
                 val sub = when {
                     rows.isEmpty() -> Countdowns.dateLabel(today, today)
-                    done == rows.size -> "全部完成，干得漂亮"
+                    compact && progress.showDual -> "任务 $done/${rows.size} · 细项 ${progress.itemDone}/${progress.itemTotal}"
                     compact -> "已完成 $done/${rows.size}"
+                    progress.showDual -> Countdowns.dateLabel(today, today) + " · 细项 ${progress.itemDone}/${progress.itemTotal}"
                     else -> Countdowns.dateLabel(today, today) + " · 已完成 $done/${rows.size}"
                 }
-                WText(sub, 11.sp, WColors.muted)
+                WText(sub, 10.5.sp, WColors.muted)
             }
-            RoundButton(R.drawable.ic_w_add, "记一条待办", R.drawable.widget_btn_green, sheetAction(context, WidgetSheetActivity.TODO_ADD))
+            RoundButton(
+                icon = R.drawable.ic_w_add,
+                description = "记一条待办",
+                body = R.drawable.widget_btn_green,
+                onClick = sheetAction(context, WidgetSheetActivity.TODO_ADD),
+                size = if (compact) 28.dp else 30.dp,
+                iconSize = 15.dp,
+            )
         }
         if (rows.isNotEmpty()) {
             Spacer(GlanceModifier.height(8.dp))
             LinearProgressIndicator(
-                progress = done.toFloat() / rows.size,
-                modifier = GlanceModifier.fillMaxWidth().height(3.dp).cornerRadius(2.dp),
+                progress = if (progress.todoTotal > 0) progress.todoDone.toFloat() / progress.todoTotal else 0f,
+                modifier = GlanceModifier.fillMaxWidth().height(3.5.dp).cornerRadius(2.dp),
                 color = WColors.primary,
                 backgroundColor = WColors.primarySoft,
             )
-            Spacer(GlanceModifier.height(4.dp))
-            LazyColumn(GlanceModifier.fillMaxSize()) {
-                // Every row travels to the launcher in one parcel; a day of more than this is a list for the app.
-                items(rows.take(40), itemId = { it.todo.id.hashCode().toLong() and 0x7FFFFFFFL }) { row ->
-                    TodoRow(row, today, lists, profile, epoch, compact)
+            if (progress.showDual) {
+                Spacer(GlanceModifier.height(2.5.dp))
+                LinearProgressIndicator(
+                    progress = if (progress.itemTotal > 0) progress.itemDone.toFloat() / progress.itemTotal else 0f,
+                    modifier = GlanceModifier.fillMaxWidth().height(2.5.dp).cornerRadius(2.dp),
+                    color = WColors.sky,
+                    backgroundColor = WColors.skySoft,
+                )
+            }
+            Spacer(GlanceModifier.height(7.dp))
+            if (staticPreview) {
+                Column(GlanceModifier.fillMaxSize()) {
+                    for (row in rows.take(4)) {
+                        Box(GlanceModifier.padding(bottom = 5.dp)) {
+                            TodoRow(row, checklistByTodo[row.todo.id].orEmpty(), today, lists, profile, epoch, compact)
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(GlanceModifier.fillMaxSize()) {
+                    items(rows.take(40), itemId = { it.todo.id.hashCode().toLong() and 0x7FFFFFFFL }) { row ->
+                        Box(GlanceModifier.padding(bottom = 5.dp)) {
+                            TodoRow(row, checklistByTodo[row.todo.id].orEmpty(), today, lists, profile, epoch, compact)
+                        }
+                    }
                 }
             }
         } else {
@@ -144,13 +184,36 @@ private fun TodoContent(data: TodoData?, pending: Map<String, Boolean>, profile:
 }
 
 @Composable
-private fun TodoRow(row: ViewRow, today: LocalDate, lists: Map<String, String>, profile: String, epoch: Long, compact: Boolean) {
+private fun TodoRow(
+    row: ViewRow,
+    checklist: List<ChecklistItem>,
+    today: LocalDate,
+    lists: Map<String, String>,
+    profile: String,
+    epoch: Long,
+    compact: Boolean,
+) {
     val context = LocalContext.current
     val t = row.todo
-    Row(GlanceModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        // A target bigger than the circle: thumbs on a home screen are not precise.
+    val urgent = !row.done && (t.important || row.overdue)
+    val checkDone = checklist.count { it.done }
+    val checkTotal = checklist.size
+
+    Row(
+        GlanceModifier
+            .fillMaxWidth()
+            .cornerRadius(R.dimen.widget_card_radius)
+            .background(ImageProvider(R.drawable.widget_tile))
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (urgent) {
+            AccentBar(WColors.alert, height = 22.dp)
+            Spacer(GlanceModifier.width(3.dp))
+        }
+        // Generous 32dp touch target around the squircle checkbox for reliable home-screen taps.
         Box(
-            GlanceModifier.size(34.dp).cornerRadius(17.dp).clickable(
+            GlanceModifier.size(32.dp).cornerRadius(10.dp).clickable(
                 actionRunCallback<ToggleTodoAction>(
                     actionParametersOf(
                         TodoWidget.IdKey to t.id,
@@ -165,45 +228,58 @@ private fun TodoRow(row: ViewRow, today: LocalDate, lists: Map<String, String>, 
         ) {
             val circle = when {
                 row.done -> R.drawable.ic_w_done
-                t.important || row.overdue -> R.drawable.ic_w_ring_alert
+                urgent -> R.drawable.ic_w_ring_alert
                 else -> R.drawable.ic_w_ring
             }
-            androidx.glance.Image(ImageProvider(circle), if (row.done) "已完成，点一下撤销" else "完成", GlanceModifier.size(22.dp))
+            androidx.glance.Image(ImageProvider(circle), if (row.done) "已完成，点一下撤销" else "完成", GlanceModifier.size(20.dp))
         }
-        Spacer(GlanceModifier.width(4.dp))
+        Spacer(GlanceModifier.width(3.dp))
         Column(
             GlanceModifier.defaultWeight().clickable(sheetAction(context, WidgetSheetActivity.TODO_EDIT, t.id)),
         ) {
-            WText(t.title, 14.sp, if (row.done) WColors.faint else WColors.ink, medium = !row.done, strike = row.done)
+            WText(t.title, 13.5.sp, if (row.done) WColors.faint else WColors.ink, medium = !row.done, strike = row.done)
             if (!row.done && !compact) {
                 val badge = TodoViews.trailing(t, today)
                 val meta = listOfNotNull(t.remindTime, t.listId?.let { lists[it] }).joinToString(" · ")
                 if (badge != null || meta.isNotEmpty()) {
-                    Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         if (badge != null) {
                             WText(
-                                badge.text.replace(" · ", "\n"), 11.sp,
+                                badge.text.replace(" · ", " "), 10.5.sp,
                                 when (badge.tone) {
                                     DateBadge.Tone.ALERT -> WColors.alert
                                     DateBadge.Tone.WARN -> WColors.warn
                                     DateBadge.Tone.PLAIN -> WColors.muted
                                 },
-                                medium = badge.tone != DateBadge.Tone.PLAIN, maxLines = if (badge.deadline) 3 else 1,
+                                medium = badge.tone != DateBadge.Tone.PLAIN, maxLines = 1,
                             )
                         }
-                        if (meta.isNotEmpty()) WText(meta, 11.sp, WColors.muted)
+                        if (badge != null && meta.isNotEmpty()) WText(" · ", 10.5.sp, WColors.faint)
+                        if (meta.isNotEmpty()) WText(meta, 10.5.sp, WColors.muted)
                     }
                 }
             }
         }
-        if (t.important && !row.done) WIcon(R.drawable.ic_w_flag, WColors.alert, 14.dp, GlanceModifier.padding(start = 4.dp))
+        if (checkTotal > 0 && !row.done) {
+            Spacer(GlanceModifier.width(4.dp))
+            Chip(
+                text = "$checkDone/$checkTotal",
+                color = if (checkDone == checkTotal) WColors.primary else WColors.muted,
+                chip = if (checkDone == checkTotal) R.drawable.widget_chip_primary else R.drawable.widget_chip_muted,
+                size = 10.sp,
+                bold = checkDone == checkTotal,
+                horizontalPad = 6.dp,
+                verticalPad = 1.dp,
+            )
+        } else if (t.important && !row.done) {
+            WIcon(R.drawable.ic_w_flag, WColors.alert, 13.dp, GlanceModifier.padding(start = 4.dp))
+        }
     }
 }
 
 /**
- * The circle. Drawn in its new state at once ([PendingTicks]), then written with the token the
- * row was drawn with: a row that changed since, or data restored since, is refused rather than
- * acted on blind.
+ * The checkbox action. Drawn in its new state immediately ([PendingTicks]), then written with the
+ * epoch token the row was drawn with.
  */
 class ToggleTodoAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
@@ -211,8 +287,6 @@ class ToggleTodoAction : ActionCallback {
         val id = parameters[TodoWidget.IdKey] ?: return
         val seq = parameters[TodoWidget.SeqKey] ?: return
         val epoch = parameters[TodoWidget.EpochKey] ?: return
-        // A widget placed by a build from before profiles has no profile key; it belongs to the
-        // original local database, which is still the same profile.
         val profile = parameters[TodoWidget.ProfileKey] ?: Profile.LOCAL_ID
         if (profile != container.profile.id) return
         val wasDone = parameters[TodoWidget.DoneKey] ?: false

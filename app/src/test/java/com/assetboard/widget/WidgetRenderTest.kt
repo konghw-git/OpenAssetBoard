@@ -2,10 +2,14 @@ package com.assetboard.widget
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -18,9 +22,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.assetboard.PinnedClock
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
+import com.assetboard.data.ChecklistItem
 import com.assetboard.data.Countdown
+import com.assetboard.data.Note
+import com.assetboard.data.Profile
 import com.assetboard.data.Snapshot
 import com.assetboard.data.SnapshotItem
+import com.assetboard.data.Todo
+import com.assetboard.data.TodoData
 import com.assetboard.data.Valuation
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.LedgerData
@@ -249,5 +258,120 @@ class WidgetRenderTest {
             ),
             result.groups,
         )
+    }
+
+    @Test fun todoWidgetRendersDualProgressAndChecklistPillsAcrossSizes() {
+        val today = AppClock.today()
+        val now = PinnedClock.PINNED.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val todos = listOf(
+            Todo(id = "t1", title = "收拾东西", planDate = today.toString(), sortOrder = 0, createdAt = now, updatedAt = now),
+            Todo(id = "t2", title = "写引言", planDate = today.minusDays(2).toString(), important = true, sortOrder = 1, createdAt = now, updatedAt = now),
+        )
+        val checklist = listOf(
+            ChecklistItem(id = "c1", todoId = "t1", text = "衣服", done = true, sortOrder = 0),
+            ChecklistItem(id = "c2", todoId = "t1", text = "护照", done = false, sortOrder = 1),
+            ChecklistItem(id = "c3", todoId = "t1", text = "充电器", done = false, sortOrder = 2),
+        )
+        val data = TodoData(emptyList(), emptyList(), todos, checklist)
+        for ((w, h) in listOf(155 to 160, 320 to 220)) {
+            val texts = renderTexts(w, h) { TodoContent(data, emptyMap(), Profile.LOCAL_ID, epoch = 1L) }
+            assertTrue("Expected header at ${w}x$h: $texts", "今天" in texts)
+            assertTrue("Expected remaining pill at ${w}x$h: $texts", "剩 2 项" in texts)
+            assertTrue("Expected dual checklist summary at ${w}x$h: $texts", texts.any { it.contains("细项 1/4") })
+        }
+    }
+
+    @Test fun noteWidgetRendersPinnedSingleAndMultiLayouts() {
+        val now = PinnedClock.PINNED.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val notes = listOf(
+            Note(id = "n1", body = "读书笔记\n第一章讲了复利与长期主义", pinned = true, createdAt = now, updatedAt = now),
+            Note(id = "n2", body = "购物清单\n鸡蛋 牛奶 全麦面包", pinned = false, createdAt = now - 3_600_000L, updatedAt = now - 3_600_000L),
+        )
+        val smallTexts = renderTexts(155, 155) { NoteContent(notes) }
+        assertTrue("Small note widget should show pinned tag: $smallTexts", "置顶笔记" in smallTexts)
+        assertTrue("Small note widget should show pinned note title: $smallTexts", "读书笔记" in smallTexts)
+
+        val wideTexts = renderTexts(320, 200) { NoteContent(notes) }
+        assertTrue("Wide note widget should show header: $wideTexts", "笔记" in wideTexts)
+        assertTrue("Wide note widget should show count pill: $wideTexts", "2 篇" in wideTexts)
+    }
+
+    @Test fun countdownWidgetMultiRowSplitAndStackedRenderSafely() {
+        val list = listOf(
+            Countdown("a", "甜甜恋爱纪念日", "2027-05-20", yearly = true, pinned = true, createdAt = 0, updatedAt = 0),
+            Countdown("b", "英语考试", "2026-12-20", yearly = false, pinned = false, createdAt = 0, updatedAt = 0),
+            Countdown("c", "入职纪念", "2026-10-25", yearly = true, pinned = false, createdAt = 0, updatedAt = 0),
+        )
+        for ((w, h) in listOf(355 to 170, 180 to 320)) {
+            val texts = renderTexts(w, h) { CountdownContent(list) }
+            assertTrue("Expected pinned hero title at ${w}x$h: $texts", "甜甜恋爱纪念日" in texts)
+        }
+    }
+
+    @Test fun exportWidgetPreviewsWhenRequested() {
+        if (System.getenv("UPDATE_WIDGET_PREVIEWS") != "true") return
+        val dir = File("src/main/res/drawable-nodpi").takeIf { it.isDirectory }
+            ?: File("app/src/main/res/drawable-nodpi")
+        dir.mkdirs()
+
+        fun dump(name: String, w: Int, h: Int, content: @Composable () -> Unit) {
+            val probe = object : GlanceAppWidget() {
+                override val sizeMode = SizeMode.Exact
+                override suspend fun provideGlance(context: Context, id: GlanceId) = provideContent { content() }
+            }
+            val rv = runBlocking { probe.compose(context, size = DpSize(w.dp, h.dp)) }
+            val d = context.resources.displayMetrics.density
+            val pw = (w * d).toInt()
+            val ph = (h * d).toInt()
+            val frame = FrameLayout(context)
+            frame.addView(rv.apply(context, frame), FrameLayout.LayoutParams(pw, ph))
+            frame.measure(
+                View.MeasureSpec.makeMeasureSpec(pw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(ph, View.MeasureSpec.EXACTLY),
+            )
+            frame.layout(0, 0, pw, ph)
+            // Second pass lets AdapterView/ListView children settle when backed by RemoteCollectionItems.
+            frame.measure(
+                View.MeasureSpec.makeMeasureSpec(pw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(ph, View.MeasureSpec.EXACTLY),
+            )
+            frame.layout(0, 0, pw, ph)
+            val bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+            frame.draw(Canvas(bmp))
+            FileOutputStream(File(dir, name)).use { out ->
+                bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 92, out)
+            }
+            bmp.recycle()
+        }
+
+        val today = AppClock.today()
+        val now = PinnedClock.PINNED.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val sampleBoardWithGain = sampleBoard.copy(change = 128_500L)
+        dump("widget_preview_net_worth.webp", 336, 168) {
+            AssetContent(sampleBoardWithGain, hide = false, upIsRed = true)
+        }
+        dump("widget_preview_countdown.webp", 176, 176) {
+            CountdownContent(oneCountdown)
+        }
+        val todos = listOf(
+            Todo(id = "t1", title = "收拾行李清单", planDate = today.toString(), sortOrder = 0, createdAt = now, updatedAt = now),
+            Todo(id = "t2", title = "写论文引言", planDate = today.minusDays(1).toString(), remindTime = "09:30", important = true, sortOrder = 1, createdAt = now, updatedAt = now),
+            Todo(id = "t3", title = "跑步 5 公里", planDate = today.toString(), sortOrder = 2, createdAt = now, updatedAt = now),
+        )
+        val checklist = listOf(
+            ChecklistItem(id = "c1", todoId = "t1", text = "衣服", done = true, sortOrder = 0),
+            ChecklistItem(id = "c2", todoId = "t1", text = "护照", done = true, sortOrder = 1),
+            ChecklistItem(id = "c3", todoId = "t1", text = "充电器", done = false, sortOrder = 2),
+        )
+        dump("widget_preview_todo.webp", 296, 238) {
+            TodoContent(TodoData(emptyList(), emptyList(), todos, checklist), emptyMap(), Profile.LOCAL_ID, epoch = 1L, staticPreview = true)
+        }
+        val notes = listOf(
+            Note(id = "n1", body = "读书笔记\n第一章讲了复利效应与长期主义的耐心", pinned = true, createdAt = now, updatedAt = now),
+            Note(id = "n2", body = "周末采购清单\n牛奶、全麦面包、咖啡豆与新鲜蓝莓", pinned = false, createdAt = now - 3_600_000L, updatedAt = now - 3_600_000L),
+        )
+        dump("widget_preview_note.webp", 296, 212) {
+            NoteContent(notes, staticPreview = true)
+        }
     }
 }

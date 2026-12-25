@@ -64,4 +64,24 @@ class CountdownsTest {
         val next = Countdowns.state(c("元旦", "2027-01-01"), today)!!
         assertEquals("2027年1月1日 周五", Countdowns.subtitle(next, today))
     }
+
+    @Test fun progressTracksYearlyCycleCreationSpanAndCompletion() {
+        val zone = java.time.ZoneId.of("UTC")
+        // Today and passed both reach full progress.
+        assertEquals(1f, Countdowns.progress(Countdowns.state(c("今天", "2026-10-25"), today)!!, today, zone), 0.001f)
+        assertEquals(1f, Countdowns.progress(Countdowns.state(c("已过", "2026-10-20"), today)!!, today, zone), 0.001f)
+
+        // Yearly recurring 3 days away is near completion of its annual cycle.
+        val nearBirthday = Countdowns.state(c("生日", "2001-10-28", yearly = true), today)!!
+        assertTrue(Countdowns.progress(nearBirthday, today, zone) > 0.98f)
+
+        // One-time countdown created 10 days before today for a date 10 days after today is at 50%.
+        val created = LocalDate.parse("2026-10-15").atStartOfDay(zone).toInstant().toEpochMilli()
+        val mid = Countdowns.state(c("考试", "2026-11-04", created = created), today)!!
+        assertEquals(0.5f, Countdowns.progress(mid, today, zone), 0.01f)
+
+        // Far future without creation timestamp stays visible above minimum floor.
+        val far = Countdowns.state(c("远期", "2027-10-25"), today)!!
+        assertEquals(0.08f, Countdowns.progress(far, today, zone), 0.001f)
+    }
 }

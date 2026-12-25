@@ -3,6 +3,7 @@ package com.assetboard.widget
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -55,9 +56,9 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * The assets on the home screen, on the warm glass of the app's net worth card: the figure, what
- * it did since the last stocktake, its line over the stocktakes, and with room the groups that
- * make it up. The eye hides every amount, here and in the app alike; 盘点 starts one.
+ * Home-screen asset overview aligned with the in-app macOS clear frosted glass hero card:
+ * net worth, change pill since last stocktake, smooth monotone trend curve, assets/debts Bento
+ * cells, group breakdown bars, goal progress, and high-contrast obsidian/snow stocktake button.
  */
 class NetWorthWidget : GlanceAppWidget() {
     override val sizeMode = responsive(
@@ -127,25 +128,17 @@ internal data class Board(
     }
 }
 
-/**
- * Laid out by the cell it is given, with the lines budgeted at the system's font scale so nothing
- * falls off the bottom (RemoteViews clips what does not fit without a trace, 盘点 first).
- * Slim (one cell high): the figure, the line and 盘点 side by side. Short: the figure with the
- * line beside it when wide, then the groups that fit, the goal, the footer. Tall: the line gets a
- * row of its own across the card and takes whatever height is left, so an estimate that runs
- * long squeezes the picture, never the footer; nothing is spread out over blank space.
- */
 @Composable
 internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
     val context = LocalContext.current
     val size = LocalSize.current
     val fs = context.fontScale
     val wide = size.width >= 250.dp
-    val pad = if (wide) 16.dp else 13.dp
+    val pad = if (wide) 14.dp else 12.dp
     val innerW = size.width - pad * 2
     val avail = size.height - pad * 2
     val amount: (String) -> String = { if (hide) MASKED else it }
-    val chartable = b.line.size >= 2
+    val chartable = b.line.size >= 2 && !hide
     val hasGoal = b.goal != null && b.goal > 0
     val chart: @Composable (Dp, Dp, GlanceModifier) -> Unit = { w, h, modifier ->
         val density = context.resources.displayMetrics.density
@@ -153,34 +146,39 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
         Image(
             trend, "净资产走势", modifier,
             contentScale = ContentScale.FillBounds,
-            colorFilter = ColorFilter.tint(WColors.flame),
+            colorFilter = ColorFilter.tint(WColors.auroraAccent),
         )
     }
 
     val labelH = 24.dp
-    val changeH = lineDp(12f, fs)
-    val goalH = lineDp(10f, fs) + 6.dp
-    val footerH = if (wide) maxOf(12.dp + lineDp(12f, fs), lineDp(11f, fs) + lineDp(10f, fs)) else maxOf(34.dp, lineDp(10f, fs) + lineDp(11f, fs))
-    val rowH = lineDp(11f, fs) + 6.dp
+    val changeH = lineDp(11f, fs) + 6.dp
+    val goalH = lineDp(10f, fs) + 8.dp
+    val footerH = if (wide) maxOf(14.dp + lineDp(12f, fs), lineDp(11f, fs) + lineDp(10f, fs) + 4.dp)
+        else maxOf(34.dp, lineDp(10f, fs) + lineDp(11f, fs))
+    val rowH = lineDp(11f, fs) + 8.dp
     val yen = (15f * fs * 0.62f).dp + 2.dp
 
-    val tallFig = figure(b.netWorth, hide, innerW - yen, 200.dp, if (wide) 34f else 28f, fs)
+    val tallFig = figure(b.netWorth, hide, innerW - yen, 200.dp, if (wide) 32f else 26f, fs)
     val tallFixed = labelH + lineDp(tallFig.second, fs, latin = true) + (if (b.change != null) changeH else 0.dp) + 10.dp +
-        (if (hasGoal) goalH else 0.dp) + footerH + 6.dp
+        (if (hasGoal) goalH else 0.dp) + footerH + 8.dp
     val space = avail - tallFixed
-    // The line across the card only with room for two groups under it as well: short of that,
-    // the short layout's groups say more than a bigger line would.
-    val tall = space >= (if (chartable) 72.dp + (if (b.groups.size >= 2) rowH * 2 + 8.dp else 0.dp) else rowH * 2)
+    val tall = space >= (if (chartable) 72.dp + (if (b.groups.size >= 2) rowH * 2 + 12.dp else 0.dp) else rowH * 2 + 12.dp)
 
     WidgetFrame(background = R.drawable.widget_aurora, padding = pad, onClick = appAction(context, MainActivity.OPEN_ASSETS)) {
         when {
             size.height < 150.dp -> {
-                val pillW = if (wide) (42f + 24f * fs).dp else 34.dp
+                val pillW = if (wide) (44f + 24f * fs).dp else 34.dp
                 val lastLine = lineDp(10f, fs)
                 val withLast = avail - labelH - lastLine >= lineDp(20f, fs, latin = true)
-                val figFor = { sparkW: Dp -> figure(b.netWorth, hide, innerW - yen - pillW - (if (sparkW > 0.dp) sparkW + 16.dp else 8.dp), avail - labelH - (if (withLast) lastLine else 0.dp), if (wide) 30f else 26f, fs) }
-                // The figure in full comes before the line: the line gives way when they do not both fit.
-                var sparkW = if (wide && chartable) minOf(innerW * 0.3f, 130.dp) else 0.dp
+                val figFor = { sparkW: Dp ->
+                    figure(
+                        b.netWorth, hide,
+                        innerW - yen - pillW - (if (sparkW > 0.dp) sparkW + 16.dp else 8.dp),
+                        avail - labelH - (if (withLast) lastLine else 0.dp),
+                        if (wide) 28f else 24f, fs,
+                    )
+                }
+                var sparkW = if (wide && chartable) minOf(innerW * 0.28f, 120.dp) else 0.dp
                 var fig = figFor(sparkW)
                 if (sparkW > 0.dp && fig.first != figFor(0.dp).first) {
                     sparkW = 0.dp
@@ -199,19 +197,28 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 }
             }
             tall -> {
-                val rows = (((space - (if (chartable) 72.dp else 0.dp) - 8.dp) / rowH).toInt()).coerceIn(0, minOf(5, b.groups.size))
+                val rows = (((space - (if (chartable) 72.dp else 0.dp) - 12.dp) / rowH).toInt()).coerceIn(0, minOf(5, b.groups.size))
                 Column { Header(b, hide, upIsRed, tallFig, showChange = b.change != null, wide = wide) }
-                Spacer(GlanceModifier.height(10.dp))
+                Spacer(GlanceModifier.height(8.dp))
                 if (chartable) {
-                    chart(innerW, space - (if (rows > 0) rowH * rows + 8.dp else 0.dp), GlanceModifier.fillMaxWidth().defaultWeight())
+                    Box(
+                        GlanceModifier
+                            .fillMaxWidth()
+                            .defaultWeight()
+                            .cornerRadius(R.dimen.widget_subcard_radius)
+                            .background(ImageProvider(R.drawable.widget_tile_tinted))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        chart(innerW - 20.dp, (space - (if (rows > 0) rowH * rows + 24.dp else 16.dp)).coerceAtLeast(44.dp), GlanceModifier.fillMaxWidth().defaultWeight())
+                    }
                 }
                 if (rows > 0) {
                     Spacer(GlanceModifier.height(8.dp))
                     Groups(b, rows, wide, fs, amount)
                 }
-                Spacer(GlanceModifier.height(4.dp))
+                Spacer(GlanceModifier.height(6.dp))
                 if (!chartable) Spacer(GlanceModifier.defaultWeight())
-                if (hasGoal) Goal(b, amount)
+                if (hasGoal) Goal(b, hide, amount)
                 Footer(b, wide, amount)
             }
             else -> {
@@ -220,14 +227,14 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 if (showChange) rest -= changeH
                 val showGoal = wide && hasGoal && rest - goalH >= lineDp(20f, fs, latin = true)
                 if (showGoal) rest -= goalH
-                val sparkW = if (wide && chartable) minOf(innerW * 0.36f, 170.dp) else 0.dp
-                val fig = figure(b.netWorth, hide, innerW - yen - (if (sparkW > 0.dp) sparkW + 8.dp else 0.dp), rest, if (wide) 30f else 26f, fs)
+                val sparkW = if (wide && chartable) minOf(innerW * 0.34f, 156.dp) else 0.dp
+                val fig = figure(b.netWorth, hide, innerW - yen - (if (sparkW > 0.dp) sparkW + 8.dp else 0.dp), rest, if (wide) 29f else 24f, fs)
                 val left = rest - lineDp(fig.second, fs, latin = true)
-                val rows = ((left - 10.dp) / rowH).toInt().coerceIn(0, minOf(4, b.groups.size))
+                val rows = ((left - 12.dp) / rowH).toInt().coerceIn(0, minOf(4, b.groups.size))
                 Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Column(GlanceModifier.defaultWeight()) { Header(b, hide, upIsRed, fig, showChange, wide) }
                     if (sparkW > 0.dp) {
-                        val sparkH = minOf(46.dp, labelH + lineDp(fig.second, fs, latin = true) - 4.dp)
+                        val sparkH = minOf(46.dp, labelH + lineDp(fig.second, fs, latin = true) - 2.dp)
                         chart(sparkW, sparkH, GlanceModifier.width(sparkW).height(sparkH))
                     }
                 }
@@ -236,7 +243,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                     Groups(b, rows, wide, fs, amount)
                     Spacer(GlanceModifier.defaultWeight())
                 }
-                if (showGoal) Goal(b, amount)
+                if (showGoal) Goal(b, hide, amount)
                 Footer(b, wide, amount)
             }
         }
@@ -252,14 +259,13 @@ private fun figure(cents: Long, hide: Boolean, width: Dp, height: Dp, max: Float
     return text to fitSp(text, width, height, max, fs)
 }
 
-/** 净资产 with the eye, the figure, and what it did since the last stocktake. */
+/** 净资产 label + privacy eye + big figure + crisp change pill. */
 @Composable
 private fun Header(b: Board, hide: Boolean, upIsRed: Boolean, fig: Pair<String, Float>, showChange: Boolean, wide: Boolean) {
     val gain = if (upIsRed) WColors.gainRed else WColors.gainGreen
     val loss = if (upIsRed) WColors.gainGreen else WColors.gainRed
     Row(verticalAlignment = Alignment.CenterVertically) {
         WText("净资产", 12.sp, WColors.auroraMuted, medium = true)
-        // The eye: a bigger target than the icon.
         Box(
             GlanceModifier.padding(start = 4.dp).size(24.dp).cornerRadius(12.dp).clickable(actionRunCallback<ToggleHideAction>()),
             contentAlignment = Alignment.Center,
@@ -268,43 +274,74 @@ private fun Header(b: Board, hide: Boolean, upIsRed: Boolean, fig: Pair<String, 
         }
     }
     Row(verticalAlignment = Alignment.Bottom) {
-        WText("¥", 15.sp, WColors.flame, bold = true, modifier = GlanceModifier.padding(bottom = (fig.second * 0.12f).dp, end = 2.dp))
+        WText("¥", 15.sp, WColors.auroraAccent, bold = true, modifier = GlanceModifier.padding(bottom = (fig.second * 0.12f).dp, end = 2.dp))
         WText(fig.first, fig.second.sp, WColors.auroraFigure, bold = true)
     }
     val c = b.change
     if (showChange && c != null) {
+        Spacer(GlanceModifier.height(2.dp))
+        val color = if (hide || c == 0L) WColors.auroraMuted else if (c > 0) gain else loss
+        val chipBg = when {
+            hide || c == 0L -> R.drawable.widget_chip_muted
+            (c > 0 && upIsRed) || (c < 0 && !upIsRed) -> R.drawable.widget_chip_alert
+            else -> R.drawable.widget_chip_primary
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!hide && c != 0L) WIcon(if (c > 0) R.drawable.ic_w_trend_up else R.drawable.ic_w_trend_down, if (c > 0) gain else loss, 13.dp, GlanceModifier.padding(end = 3.dp))
-            WText(
-                if (c == 0L) "与上次盘点持平" else if (hide) MASKED else Money.format(c, signed = true),
-                12.sp, if (hide || c == 0L) WColors.auroraMuted else if (c > 0) gain else loss, bold = c != 0L,
-            )
-            if (wide && c != 0L) WText(" 较上次盘点", 11.sp, WColors.auroraMuted)
+            Row(
+                GlanceModifier.background(ImageProvider(chipBg)).padding(horizontal = 7.dp, vertical = 1.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!hide && c != 0L) {
+                    WIcon(if (c > 0) R.drawable.ic_w_trend_up else R.drawable.ic_w_trend_down, color, 11.dp, GlanceModifier.padding(end = 3.dp))
+                }
+                WText(
+                    if (c == 0L) "与上次盘点持平" else if (hide) MASKED else Money.format(c, signed = true),
+                    11.sp, color, bold = c != 0L && !hide,
+                )
+            }
+            if (wide && c != 0L && !hide) WText(" 较上次盘点", 10.sp, WColors.auroraMuted)
         }
     }
 }
 
 @Composable
-private fun Goal(b: Board, amount: (String) -> String) {
+private fun Goal(b: Board, hide: Boolean, amount: (String) -> String) {
     val goal = b.goal ?: return
-    val p = (b.netWorth.toDouble() / goal).coerceIn(0.0, 1.0).toFloat()
-    Row(GlanceModifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val p = if (hide) 0f else (b.netWorth.toDouble() / goal).coerceIn(0.0, 1.0).toFloat()
+    Row(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         WText("目标 ${amount(Money.short(goal))}", 10.sp, WColors.auroraMuted, modifier = GlanceModifier.padding(end = 8.dp))
-        LinearProgressIndicator(p, GlanceModifier.defaultWeight().height(4.dp).cornerRadius(2.dp), color = WColors.flame, backgroundColor = WColors.auroraTrack)
-        WText(" " + amount("${(p * 100).toInt()}%"), 10.sp, WColors.auroraMuted, bold = true)
+        LinearProgressIndicator(
+            progress = p,
+            modifier = GlanceModifier.defaultWeight().height(4.dp).cornerRadius(2.dp),
+            color = WColors.auroraAccent,
+            backgroundColor = WColors.auroraTrack,
+        )
+        WText(" " + amount("${(p * 100).toInt()}%"), 10.sp, WColors.auroraAccent, bold = true)
     }
 }
 
-/** Assets and debts with when the last stocktake was, and 盘点. */
+/** Assets & debts Bento chips paired with the high-contrast stocktake capsule. */
 @Composable
 private fun Footer(b: Board, wide: Boolean, amount: (String) -> String) {
     val last = b.lastStocktakeAt?.let { Dates.relative(it) }
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(GlanceModifier.defaultWeight()) {
-            if (wide) {
-                WText("资产 ${amount(Money.short(b.assets))}  ·  负债 ${amount(Money.short(b.debts))}", 11.sp, WColors.auroraInk, medium = true)
-                WText(last?.let { "上次盘点 $it" } ?: "还没有盘点", 10.sp, WColors.auroraMuted)
-            } else {
+        if (wide) {
+            Row(
+                GlanceModifier
+                    .defaultWeight()
+                    .cornerRadius(R.dimen.widget_subcard_radius)
+                    .background(ImageProvider(R.drawable.widget_tile_tinted))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(GlanceModifier.defaultWeight()) {
+                    WText("资产 ${amount(Money.short(b.assets))} · 负债 ${amount(Money.short(b.debts))}", 10.5.sp, WColors.auroraInk, medium = true)
+                    WText(last?.let { "上次盘点 $it" } ?: "还没有盘点", 9.5.sp, WColors.auroraMuted)
+                }
+            }
+            Spacer(GlanceModifier.width(8.dp))
+        } else {
+            Column(GlanceModifier.defaultWeight()) {
                 WText(if (last == null) "还没有" else "上次盘点", 10.sp, WColors.auroraMuted)
                 WText(last ?: "盘点过", 11.sp, WColors.auroraInk, medium = true)
             }
@@ -313,45 +350,52 @@ private fun Footer(b: Board, wide: Boolean, amount: (String) -> String) {
     }
 }
 
-/** 盘点: a pill when wide, a round button when narrow. */
+/** High-contrast obsidian/snow stocktake pill (or round button when narrow), matching the in-app hero card. */
 @Composable
 private fun StocktakeButton(wide: Boolean) {
     val stocktake = appAction(LocalContext.current, MainActivity.OPEN_STOCKTAKE)
     if (wide) {
         Row(
-            GlanceModifier.background(ImageProvider(R.drawable.widget_btn_flame)).cornerRadius(16.dp)
-                .clickable(stocktake).padding(horizontal = 12.dp, vertical = 6.dp),
+            GlanceModifier.background(ImageProvider(R.drawable.widget_btn_ink)).cornerRadius(16.dp)
+                .clickable(stocktake).padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WIcon(R.drawable.ic_w_stocktake, WColors.white, 14.dp, GlanceModifier.padding(end = 4.dp))
-            WText("盘点", 12.sp, WColors.white, bold = true)
+            WIcon(R.drawable.ic_w_stocktake, WColors.onInkBtn, 13.dp, GlanceModifier.padding(end = 4.dp))
+            WText("盘点", 11.5.sp, WColors.onInkBtn, bold = true)
         }
     } else {
-        RoundButton(R.drawable.ic_w_stocktake, "盘点", R.drawable.widget_btn_flame, stocktake, size = 34.dp, iconSize = 17.dp)
+        RoundButton(R.drawable.ic_w_stocktake, "盘点", R.drawable.widget_btn_ink, stocktake, size = 34.dp, iconSize = 16.dp, tint = WColors.onInkBtn)
     }
 }
 
-/** The first [rows] groups: a coloured bar for each one's share when wide, a dot and the amount when narrow. */
+/** The first [rows] groups inside a clean Bento container. */
 @Composable
 private fun Groups(b: Board, rows: Int, wide: Boolean, fs: Float, amount: (String) -> String) {
     val total = b.groups.sumOf { abs(it.second) }.coerceAtLeast(1)
     val nameW = (11f * fs * 4 + 6).dp.coerceIn(56.dp, 84.dp)
     val valueW = (11f * fs * 5 + 10).dp.coerceIn(60.dp, 90.dp)
-    Column(GlanceModifier.fillMaxWidth()) {
+    Column(
+        GlanceModifier
+            .fillMaxWidth()
+            .cornerRadius(R.dimen.widget_subcard_radius)
+            .background(ImageProvider(R.drawable.widget_tile_tinted))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
         for ((name, value, index) in b.groups.take(rows)) {
-            Row(GlanceModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(GlanceModifier.fillMaxWidth().padding(vertical = 2.5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(GlanceModifier.size(6.dp).cornerRadius(3.dp).background(WColors.group(index))) {}
+                Spacer(GlanceModifier.width(6.dp))
                 if (wide) {
                     WText(name, 11.sp, WColors.auroraInk, medium = true, modifier = GlanceModifier.width(nameW))
                     LinearProgressIndicator(
                         (abs(value).toDouble() / total).toFloat(),
-                        GlanceModifier.defaultWeight().height(6.dp).cornerRadius(3.dp),
+                        GlanceModifier.defaultWeight().height(5.dp).cornerRadius(3.dp),
                         color = WColors.group(index),
                         backgroundColor = WColors.auroraTrack,
                     )
                     WText(amount(Money.short(value)), 11.sp, WColors.auroraMuted, modifier = GlanceModifier.width(valueW).padding(start = 8.dp))
                 } else {
-                    Box(GlanceModifier.size(6.dp).cornerRadius(3.dp).background(WColors.group(index))) {}
-                    WText(name, 11.sp, WColors.auroraInk, medium = true, modifier = GlanceModifier.defaultWeight().padding(start = 6.dp))
+                    WText(name, 11.sp, WColors.auroraInk, medium = true, modifier = GlanceModifier.defaultWeight())
                     WText(amount(Money.short(value)), 11.sp, WColors.auroraMuted)
                 }
             }
@@ -360,11 +404,8 @@ private fun Groups(b: Board, rows: Int, wide: Boolean, fs: Float, amount: (Strin
 }
 
 /**
- * The net worth line as a mask the widget tints: a line over a fill fading down, and a dot on
- * today. Only alpha, so one picture serves light and dark at a quarter of the bytes: each of the
- * widget's sizes carries its own, all in one parcel under the launcher's bitmap budget. Kept
- * under 900 px a side, scaled down whole so it stretches back without distortion. The curve is
- * monotone between points, so a jump does not overshoot into a hook.
+ * Smooth monotone trend curve rendered as an ALPHA_8 mask with a subtle baseline rule, soft
+ * gradient area wash, and a glowing terminal dot.
  */
 internal fun sparkline(context: Context, values: List<Long>, width: Dp, height: Dp): Bitmap {
     val wDp = width.value.coerceAtLeast(1f)
@@ -376,14 +417,24 @@ internal fun sparkline(context: Context, values: List<Long>, width: Dp, height: 
     val c = Canvas(bmp)
     val min = values.min()
     val max = values.max()
-    // Padded so a flat line sits in the middle and the stroke never touches the edge.
     val span = (max - min).toDouble().takeIf { it > 0 } ?: 1.0
     val pad = 5f * density
     val usable = h - 2 * pad
     val n = values.size
     val xs = FloatArray(n) { pad + (w - 2 * pad) * it / (n - 1).toFloat() }
     val ys = FloatArray(n) { if (max == min) h / 2f else (pad + usable * (1 - ((values[it] - min) / span))).toFloat() }
-    // Fritsch–Carlson tangents: each segment's slope, averaged at a point unless it turns there.
+
+    // Subtle mid reference dashed line
+    c.drawLine(
+        pad, h / 2f, w - pad, h / 2f,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f * density
+            color = 0x24FFFFFF
+            pathEffect = DashPathEffect(floatArrayOf(3f * density, 3f * density), 0f)
+        },
+    )
+
     val d = FloatArray(n - 1) { (ys[it + 1] - ys[it]) / (xs[it + 1] - xs[it]) }
     val m = FloatArray(n) { i ->
         when (i) {
@@ -418,17 +469,17 @@ internal fun sparkline(context: Context, values: List<Long>, width: Dp, height: 
         close()
     }
     c.drawPath(fill, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0x48FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
     })
     c.drawPath(line, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f * density
+        strokeWidth = 2.2f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = 0xFFFFFFFF.toInt()
     })
-    c.drawCircle(xs[n - 1], ys[n - 1], 4.5f * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF })
-    c.drawCircle(xs[n - 1], ys[n - 1], 2.6f * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+    c.drawCircle(xs[n - 1], ys[n - 1], 5f * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x45FFFFFF })
+    c.drawCircle(xs[n - 1], ys[n - 1], 2.7f * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
     return bmp
 }
 

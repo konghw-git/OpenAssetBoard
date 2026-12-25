@@ -3,6 +3,7 @@ package com.assetboard.ui.todo
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import com.assetboard.AppContainer
+import com.assetboard.data.ExtractPlacement
 import com.assetboard.data.InlineItem
 import com.assetboard.data.TimeChange
 import com.assetboard.data.Todo
@@ -157,8 +158,8 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
     }
 
     /** A checklist item dragged out of its todo becomes a todo of its own. */
-    fun extractChecklistItem(itemId: String) = action {
-        val extract = repo.extractChecklistItem(itemId) ?: return@action
+    fun extractChecklistItem(itemId: String, placement: ExtractPlacement? = null) = action {
+        val extract = repo.extractChecklistItem(itemId, placement) ?: return@action
         _events.tryEmit(TodoEvent("「${extract.item.text.take(14)}」已变成独立待办") { repo.undoExtract(extract) })
     }
 

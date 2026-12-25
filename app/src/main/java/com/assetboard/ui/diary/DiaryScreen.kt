@@ -92,10 +92,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.PushPin
 import com.assetboard.ui.notes.LocalSaveStatus
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOn
@@ -201,11 +206,14 @@ import com.assetboard.data.DiaryEntry
 import com.assetboard.data.DiarySession
 import com.assetboard.data.net.Place
 import com.assetboard.data.net.WeatherService
+import com.assetboard.domain.CountdownState
+import com.assetboard.domain.Countdowns
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Money
 import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.domain.todo.Recurrence
 import com.assetboard.ui.LocalContainer
+import com.assetboard.ui.widget.CountdownEditorSheet
 import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.RecoveryDraftPreview
@@ -613,11 +621,20 @@ private fun DayCard(
     val completed by vm.completed.collectAsStateWithLifecycle()
     val onThisDay by vm.onThisDay.collectAsStateWithLifecycle()
     val fromDay by vm.fromDay.collectAsStateWithLifecycle()
+    val countdowns by vm.countdowns.collectAsStateWithLifecycle()
+    val countdownStates = remember(countdowns, date, today) {
+        val ordered = Countdowns.ordered(countdowns, date)
+        if (date == today) ordered else ordered.filter { it.isToday }
+    }
+    var editingCountdown by remember { mutableStateOf<Pair<Boolean, String?>>(false to null) }
     var open by rememberSaveable(date) { mutableStateOf<DayFold?>(null) }
     fun toggle(f: DayFold) { open = if (open == f) null else f }
     val chosenMood = Mood.of(entry?.mood)
     val canMood = !date.isAfter(today)
     val shape = RoundedCornerShape(if (collapsed) 18.dp else 22.dp)
+    if (editingCountdown.first) {
+        CountdownEditorSheet(id = editingCountdown.second, onDismiss = { editingCountdown = false to null })
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -641,6 +658,7 @@ private fun DayCard(
                 mood = chosenMood.takeIf { canMood },
                 canMood = canMood,
                 habits = habits,
+                featuredCountdown = countdownStates.firstOrNull(),
                 stocktakes = stocktakes,
                 completedCount = completed.size,
                 notesCount = fromDay.size,
@@ -679,6 +697,18 @@ private fun DayCard(
                     )
                 }
             }
+            if (countdownStates.isNotEmpty()) {
+                androidx.compose.runtime.key(date) {
+                    DiaryCountdowns(
+                        date = date,
+                        isTodayView = date == today,
+                        states = countdownStates,
+                        onEdit = { editingCountdown = true to it },
+                        onAdd = { editingCountdown = true to null },
+                        onTogglePin = vm::toggleCountdownPin,
+                    )
+                }
+            }
             // Two compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
             DayFigures { tile, inline ->
                 val last = stocktakes.lastOrNull()
@@ -714,8 +744,25 @@ private fun DayCard(
                     onClick = if (completed.isNotEmpty()) ({ toggle(DayFold.DONE) }) else null,
                 )
             }
-            if (fromDay.isNotEmpty() || onThisDay.isNotEmpty()) {
+            val showEmptyCountdownChip = date == today && countdownStates.isEmpty()
+            if (fromDay.isNotEmpty() || onThisDay.isNotEmpty() || showEmptyCountdownChip) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (showEmptyCountdownChip) {
+                        val chipShape = RoundedCornerShape(50)
+                        Row(
+                            Modifier
+                                .clip(chipShape)
+                                .background(cs.secondary.copy(alpha = if (dark) 0.14f else 0.08f))
+                                .border(0.6.dp, cs.secondary.copy(alpha = if (dark) 0.30f else 0.20f), chipShape)
+                                .clickable(role = Role.Button) { editingCountdown = true to null }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Event, null, tint = cs.secondary, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("添加倒数日", style = MaterialTheme.typography.labelSmall, color = cs.secondary, fontWeight = FontWeight.Medium)
+                        }
+                    }
                     if (fromDay.isNotEmpty()) FoldChip(Icons.Outlined.AutoStories, "提炼的笔记 ${fromDay.size}", open == DayFold.NOTES) { toggle(DayFold.NOTES) }
                     if (onThisDay.isNotEmpty()) FoldChip(Icons.Outlined.History, "那年今日 ${onThisDay.size}", open == DayFold.YEARS) { toggle(DayFold.YEARS) }
                 }
@@ -780,6 +827,7 @@ private fun CollapsedDayStrip(
     mood: Mood?,
     canMood: Boolean,
     habits: HabitDay?,
+    featuredCountdown: CountdownState?,
     stocktakes: List<DayStocktake>,
     completedCount: Int,
     notesCount: Int,
@@ -808,6 +856,22 @@ private fun CollapsedDayStrip(
             withStyle(SpanStyle(color = cs.primary, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")) {
                 append(if (h.due == 0) "休息日" else "指标 ${h.done} / ${h.due}")
             }
+        }
+        featuredCountdown?.let { c ->
+            sep()
+            val shortTitle = c.countdown.title.take(6)
+            val label = when {
+                c.isToday -> "$shortTitle 就是今天"
+                c.passed -> "$shortTitle 已${-c.days}天"
+                else -> "$shortTitle ${c.days}天"
+            }
+            withStyle(
+                SpanStyle(
+                    color = if (c.isToday) cs.secondary else cs.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+            ) { append(label) }
         }
         netWorth?.let { w ->
             sep()
@@ -1059,6 +1123,316 @@ private fun FoldList(content: @Composable () -> Unit) {
 @Composable
 private fun FoldRule() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(0.5.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)))
+}
+
+/**
+ * Countdowns surfaced directly inside the diary mood card: a compact single-row strip showing the
+ * featured (pinned or nearest) countdown, expanding inline to display every countdown with its
+ * progress bar, one-tap pin toggle for the home widget, edit sheet, and quick add.
+ */
+@Composable
+private fun DiaryCountdowns(
+    date: LocalDate,
+    isTodayView: Boolean,
+    states: List<CountdownState>,
+    onEdit: (String) -> Unit,
+    onAdd: () -> Unit,
+    onTogglePin: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    var expanded by rememberSaveable(date) { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.SHORT), label = "countdownTurn")
+    val featured = states.first()
+    val hasTodayHit = states.any { it.isToday }
+    val accent = if (hasTodayHit) cs.secondary else cs.primary
+    val shape = RoundedCornerShape(12.dp)
+    val stripBg = when {
+        hasTodayHit -> cs.secondary.copy(alpha = if (dark) 0.14f else 0.085f)
+        else -> cs.onSurface.copy(alpha = if (dark) 0.055f else 0.032f)
+    }
+    val stripBorder = when {
+        hasTodayHit -> cs.secondary.copy(alpha = if (dark) 0.36f else 0.28f)
+        else -> cs.outlineVariant.copy(alpha = 0.42f)
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(stripBg)
+            .border(0.55.dp, stripBorder, shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .testTag("diary-countdown-strip")
+                .clickable(role = Role.Button, onClickLabel = if (expanded) "收起倒数日" else "展开倒数日") { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.Outlined.Event,
+                null,
+                tint = accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                featured.countdown.title,
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (states.size > 1) {
+                Text(
+                    "+${states.size - 1}",
+                    style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                        .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            val badgeText = when {
+                featured.isToday -> if (featured.nth != null) "第 ${featured.nth} 年 · 今天" else "就是今天"
+                featured.passed -> "已过 ${-featured.days} 天"
+                else -> "还有 ${featured.days} 天"
+            }
+            val badgeColor = when {
+                featured.isToday -> cs.secondary
+                featured.passed -> cs.onSurfaceVariant
+                else -> cs.primary
+            }
+            Text(
+                badgeText,
+                style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                fontWeight = FontWeight.SemiBold,
+                color = badgeColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(badgeColor.copy(alpha = if (dark) 0.16f else 0.10f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+            Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp).rotate(turn), tint = cs.onSurfaceVariant)
+        }
+        AnimatedVisibility(
+            expanded,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(0.5.dp).background(cs.outlineVariant.copy(alpha = 0.45f)))
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    states.forEach { s ->
+                        DiaryCountdownRow(
+                            state = s,
+                            referenceDate = date,
+                            canPin = isTodayView,
+                            onEdit = { onEdit(s.countdown.id) },
+                            onTogglePin = { onTogglePin(s.countdown.id) },
+                        )
+                    }
+                    if (isTodayView) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "点图钉可置顶到桌面小组件",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            val pillShape = RoundedCornerShape(50)
+                            Row(
+                                Modifier
+                                    .clip(pillShape)
+                                    .background(cs.primary.copy(alpha = 0.11f))
+                                    .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
+                                    .clickable(role = Role.Button, onClick = onAdd)
+                                    .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Outlined.Add, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                Text("添加倒数日", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiaryCountdownRow(
+    state: CountdownState,
+    referenceDate: LocalDate,
+    canPin: Boolean,
+    onEdit: () -> Unit,
+    onTogglePin: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val pinned = state.countdown.pinned
+    val highlight = state.isToday || pinned
+    val accent = when {
+        state.isToday -> cs.secondary
+        pinned -> cs.primary
+        state.passed -> cs.onSurfaceVariant
+        else -> cs.primary
+    }
+    val progress = remember(state, referenceDate) { Countdowns.progress(state, referenceDate) }
+    val rowShape = RoundedCornerShape(10.dp)
+    val rowBg = when {
+        state.isToday -> cs.secondary.copy(alpha = if (dark) 0.16f else 0.09f)
+        pinned -> cs.primary.copy(alpha = if (dark) 0.13f else 0.065f)
+        dark -> cs.surfaceContainerHigh.copy(alpha = 0.44f)
+        else -> cs.surfaceContainerLowest.copy(alpha = 0.90f)
+    }
+    val rowBorder = when {
+        state.isToday -> cs.secondary.copy(alpha = if (dark) 0.38f else 0.28f)
+        pinned -> cs.primary.copy(alpha = if (dark) 0.34f else 0.24f)
+        else -> cs.outlineVariant.copy(alpha = if (dark) 0.36f else 0.42f)
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(rowBg)
+            .border(0.55.dp, rowBorder, rowShape)
+            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (canPin) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (pinned) accent.copy(alpha = if (dark) 0.20f else 0.12f) else Color.Transparent)
+                    .clickable(role = Role.Button, onClick = onTogglePin),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = (if (pinned) "取消置顶：" else "置顶倒数日：") + state.countdown.title,
+                    tint = if (pinned) accent else cs.outline.copy(alpha = 0.62f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        Column(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onEdit)
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            state.countdown.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Medium,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (state.countdown.yearly) {
+                            Icon(
+                                Icons.Outlined.EventRepeat,
+                                contentDescription = "每年重复",
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        Countdowns.subtitle(state, referenceDate),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when {
+                    state.isToday -> Text(
+                        "就是今天",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.secondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    state.passed -> Text(
+                        "已 ${-state.days} 天",
+                        style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    else -> Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            "${state.days}",
+                            style = MaterialTheme.typography.titleMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            " 天",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            // Subtle progress bar along the bottom of the row to visualize how close the date is.
+            val trackShape = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .clip(trackShape)
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .clip(trackShape)
+                        .background(accent.copy(alpha = if (state.passed) 0.45f else 0.85f)),
+                )
+            }
+        }
+    }
 }
 
 /** How long the 撤销 of an AI edit, or a note just extracted into, stays offered: long enough to read and reach. */
