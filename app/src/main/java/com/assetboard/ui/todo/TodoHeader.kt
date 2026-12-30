@@ -34,11 +34,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,14 +56,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
@@ -82,13 +80,13 @@ import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.SettingsAction
 import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.glassControlSurface
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -190,7 +188,7 @@ internal fun TodoArtHeader(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (compact) TextButton(onClick = onCheckIn) { Text("打卡") }
+                if (compact) CompactCheckInPill(onClick = onCheckIn)
                 HeaderAction(
                     if (compact) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.FormatListBulleted,
                     if (compact) "显示转盘和习惯" else "切换为紧凑列表",
@@ -216,6 +214,56 @@ internal fun TodoArtHeader(
             buttons.placeRelative(
                 (width - buttons.width).coerceAtLeast(0),
                 if (stackActions) topHeight + stackGap else (topHeight - buttons.height) / 2,
+            )
+        }
+    }
+}
+
+/**
+ * 48dp touch-target Liquid Glass capsule action chip for the compact Todo header's check-in shortcut,
+ * visually matching the neighbouring 36dp [HeaderAction] circular chips.
+ */
+@Composable
+private fun CompactCheckInPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val pillShape = RoundedCornerShape(50)
+    val style = glass
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .padding(end = 2.dp)
+            .clip(pillShape)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .height(36.dp)
+                .pressScale(source, 0.94f)
+                .glassControlSurface(pillShape, style)
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                Icons.Outlined.TaskAlt,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                "打卡",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -256,7 +304,7 @@ private fun SunCheckSeal(dark: Boolean, modifier: Modifier = Modifier) {
             drawRect(
                 Brush.verticalGradient(
                     listOf(
-                        Color(if (dark) 0x1EFFFFFF else 0x36FFFFFF),
+                        if (dark) Color(0x1EFFFFFF) else Color(0x36FFFFFF),
                         Color(0x00FFFFFF),
                     ),
                     startY = 0f,
@@ -1135,11 +1183,11 @@ private fun WaterDropBadge(
 }
 
 /**
- * Refined pocket button for opening the project lists deck. Supports a compact 42dp default
+ * Refined pocket button for opening the project lists sheet. Supports a compact 42dp default
  * beneath the daily check-in battery as well as taller sidebar layouts (e.g. 50dp on wide
- * screens). Stays clean translucent glass when inactive, and transforms into a luminous
- * flowing-light gem pill with rotating multi-color border and sweeping diagonal sheen when a
- * custom list view is active.
+ * screens). Stays clean translucent glass when inactive, and adopts a calm deep-gem gradient
+ * surface with a directional specular bevel and a single entrance sheen sweep when a custom list
+ * is active (eliminating continuous 60fps infinite border animations).
  */
 @Composable
 internal fun ListsPocketButton(
@@ -1160,155 +1208,107 @@ internal fun ListsPocketButton(
     val source = remember { MutableInteractionSource() }
     val leadColor = activeAccent ?: cs.primary
 
-    val glowSweep = remember { Animatable(0f) }
+    val sheenAnim = remember { Animatable(0f) }
     var lastAccent by remember { mutableStateOf(activeAccent) }
     LaunchedEffect(activeAccent, reducedMotion) {
         if (activeAccent != null && activeAccent != lastAccent && !reducedMotion) {
-            glowSweep.snapTo(0f)
-            glowSweep.animateTo(1f, tween(durationMillis = 720, easing = Motion.Decelerate))
-        } else if (activeAccent == null) {
-            glowSweep.snapTo(0f)
+            sheenAnim.snapTo(0f)
+            sheenAnim.animateTo(1f, tween(durationMillis = 760, easing = Motion.Decelerate))
+        } else {
+            sheenAnim.snapTo(if (activeAccent != null) 1f else 0f)
         }
         lastAccent = activeAccent
     }
 
-    val gemColors = remember(activeAccent) {
+    val gemColors = remember(activeAccent, dark) {
         if (activeAccent != null) {
+            val anchor = Color(0xFF0C221C)
             listOf(
-                lerp(activeAccent, Color(0xFF0E2B24), 0.20f),
-                activeAccent,
-                lerp(activeAccent, Color(0xFF47C7A8), 0.35f),
+                lerp(activeAccent, anchor, if (dark) 0.50f else 0.24f),
+                lerp(activeAccent, anchor, if (dark) 0.36f else 0.10f),
+                lerp(activeAccent, Color(0xFF1F6E5A), if (dark) 0.42f else 0.22f),
             )
         } else {
             emptyList()
         }
     }
-    val borderStops = remember(activeAccent) {
-        if (activeAccent != null) {
-            val accentGlow = lerp(activeAccent, Color(0xFFFFFFFF), 0.25f)
-            arrayOf(
-                0.00f to Color(0xFFFFFFFF).copy(alpha = 0.85f),
-                0.16f to Color(0xFFF6E7C1),
-                0.34f to Color(0xFF8EF0D6),
-                0.52f to activeAccent.copy(alpha = 0.88f),
-                0.68f to Color(0xFFFFFFFF).copy(alpha = 0.85f),
-                0.84f to Color(0xFF8EF0D6).copy(alpha = 0.92f),
-                0.93f to accentGlow,
-                1.00f to Color(0xFFFFFFFF).copy(alpha = 0.85f),
-            )
-        } else {
-            emptyArray()
-        }
-    }
 
     val surfaceModifier = if (activeAccent != null) {
+        val rimHighlight = lerp(activeAccent, Color.White, 0.45f)
+        val rimMid = activeAccent.copy(alpha = 0.72f)
+        val rimLow = Color.White.copy(alpha = 0.24f)
         Modifier
             .shadow(
-                elevation = 10.dp,
+                elevation = 8.dp,
                 shape = shape,
-                ambientColor = activeAccent.copy(alpha = 0.45f),
-                spotColor = activeAccent.copy(alpha = 0.50f),
+                ambientColor = activeAccent.copy(alpha = if (dark) 0.38f else 0.28f),
+                spotColor = activeAccent.copy(alpha = if (dark) 0.44f else 0.34f),
             )
             .clip(shape)
             .drawWithContent {
                 val w = size.width
                 val h = size.height
-                val sweepProgress = glowSweep.value
-                val borderAngle = 35f + 360f * sweepProgress
                 if (w > 0f && h > 0f) {
-                    val sheenProgress = if (glowSweep.isRunning) {
-                        -0.25f + sweepProgress * 1.40f
-                    } else {
-                        0.42f
-                    }
-
-                    // Rich multi-stop diagonal gem surface
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = gemColors,
-                            start = Offset(0f, h * 0.10f),
-                            end = Offset(w, h * 0.90f),
+                            start = Offset(0f, 0f),
+                            end = Offset(w, h),
                         ),
                     )
-
-                    // Subtle top crystal sheen + warm-gold / mint corner glow
                     drawRect(
                         brush = Brush.verticalGradient(
-                            0f to Color(0xFFFFFFFF).copy(alpha = 0.16f),
-                            0.44f to Color(0x00FFFFFF),
+                            0f to Color.White.copy(alpha = 0.16f),
+                            0.45f to Color.Transparent,
                             startY = 0f,
                             endY = h,
                         ),
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFF6E7C1).copy(alpha = 0.18f), Color(0x00F6E7C1)),
-                            center = Offset(w * 0.86f, h * 0.14f),
-                            radius = w * 0.46f,
+                            colors = listOf(rimHighlight.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(w * 0.88f, h * 0.12f),
+                            radius = w * 0.48f,
                         ),
-                        radius = w * 0.46f,
-                        center = Offset(w * 0.86f, h * 0.14f),
+                        radius = w * 0.48f,
+                        center = Offset(w * 0.88f, h * 0.12f),
                     )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF8EF0D6).copy(alpha = 0.16f), Color(0x008EF0D6)),
-                            center = Offset(w * 0.14f, h * 0.92f),
-                            radius = w * 0.44f,
-                        ),
-                        radius = w * 0.44f,
-                        center = Offset(w * 0.14f, h * 0.92f),
-                    )
-
-                    // Sweeping diagonal iridescent sheen band
-                    val sheenCx = w * sheenProgress
-                    val halfSpanX = (w * 0.22f).coerceAtLeast(24.dp.toPx())
-                    val slantY = h * 0.32f
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0.00f to Color(0x00FFFFFF),
-                            0.26f to Color(0xFFF6E7C1).copy(alpha = 0.12f),
-                            0.50f to Color(0xFFFFFFFF).copy(alpha = 0.22f),
-                            0.74f to Color(0xFF8EF0D6).copy(alpha = 0.14f),
-                            1.00f to Color(0x00FFFFFF),
-                            start = Offset(sheenCx - halfSpanX, h * 0.5f - slantY),
-                            end = Offset(sheenCx + halfSpanX, h * 0.5f + slantY),
-                        ),
-                    )
+                    val sweep = sheenAnim.value
+                    if (sweep > 0f && sweep < 1f) {
+                        val sheenCx = w * (-0.30f + sweep * 1.60f)
+                        val halfSpanX = (w * 0.26f).coerceAtLeast(24.dp.toPx())
+                        val slantY = h * 0.32f
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                0.00f to Color.Transparent,
+                                0.50f to Color.White.copy(alpha = 0.22f * (1f - sweep * 0.4f)),
+                                1.00f to Color.Transparent,
+                                start = Offset(sheenCx - halfSpanX, h * 0.5f - slantY),
+                                end = Offset(sheenCx + halfSpanX, h * 0.5f + slantY),
+                            ),
+                        )
+                    }
                 }
 
                 drawContent()
 
-                // Rotating 1.8dp multi-color flowing-light border
-                val strokePx = 1.8.dp.toPx()
-                if (w > strokePx * 2f && h > strokePx * 2f) {
-                    val cornerPx = cornerRadius.toPx()
-                    val innerCornerPx = (cornerPx - strokePx).coerceAtLeast(0f)
-                    val innerPath = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                left = strokePx,
-                                top = strokePx,
-                                right = w - strokePx,
-                                bottom = h - strokePx,
-                                cornerRadius = CornerRadius(innerCornerPx, innerCornerPx),
-                            ),
-                        )
-                    }
-                    val center = Offset(w / 2f, h / 2f)
-                    val sweepRadius = hypot(w, h) * 0.55f
-                    clipPath(innerPath, clipOp = ClipOp.Difference) {
-                        rotate(degrees = borderAngle, pivot = center) {
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    *borderStops,
-                                    center = center,
-                                ),
-                                radius = sweepRadius,
-                                center = center,
-                            )
-                        }
-                    }
-                }
+                // Restrained directional bevel rim instead of a continuous spinning rainbow border
+                val strokePx = 1.15.dp.toPx()
+                val half = strokePx / 2f
+                val cr = (cornerRadius.toPx() - half).coerceAtLeast(1f)
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        0.0f to rimHighlight.copy(alpha = 0.82f),
+                        0.48f to rimMid,
+                        1.0f to rimLow,
+                        start = Offset.Zero,
+                        end = Offset(w, h),
+                    ),
+                    topLeft = Offset(half, half),
+                    size = Size((w - strokePx).coerceAtLeast(1f), (h - strokePx).coerceAtLeast(1f)),
+                    cornerRadius = CornerRadius(cr, cr),
+                    style = Stroke(width = strokePx),
+                )
             }
     } else {
         Modifier
@@ -1322,82 +1322,89 @@ internal fun ListsPocketButton(
     val countFontSize = if (spacious) 12.5.sp else 11.5.sp
     val chevronSize = if (spacious) 18.dp else 16.dp
 
-    Row(
+    Box(
         modifier = modifier
-            .height(height)
-            .pressScale(source, 0.96f)
-            .then(surfaceModifier)
+            .heightIn(min = 48.dp)
             .clickable(
                 interactionSource = source,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick,
-            )
-            .padding(
-                start = if (spacious) 11.dp else 8.dp,
-                end = if (spacious) 10.dp else 7.dp,
             ),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        ListsFolderBadge(
-            leadColor = leadColor,
-            tabAccent = activeAccent ?: accents.firstOrNull(),
-            dark = dark,
-            active = isActive,
-            size = badgeSize,
-        )
-        Spacer(Modifier.width(if (spacious) 9.dp else 7.dp))
-        Text(
-            text = "清单",
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = titleFontSize,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-            ),
-            color = if (isActive) Color.White else cs.onSurface,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Spacer(Modifier.weight(1f))
-        val hasAccentBadge = count > 0 || isActive
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(50))
-                .background(
-                    when {
-                        isActive -> Color.White.copy(alpha = 0.24f)
-                        hasAccentBadge -> leadColor.copy(alpha = if (dark) 0.22f else 0.12f)
-                        else -> cs.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)
-                    },
-                )
-                .widthIn(min = if (spacious) 24.dp else 20.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(height)
+                .pressScale(source, 0.96f)
+                .then(surfaceModifier)
                 .padding(
-                    horizontal = if (spacious) 7.dp else 6.dp,
-                    vertical = if (spacious) 2.dp else 1.5.dp,
+                    start = if (spacious) 11.dp else 8.dp,
+                    end = if (spacious) 10.dp else 7.dp,
                 ),
-            contentAlignment = Alignment.Center,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            ListsFolderBadge(
+                leadColor = leadColor,
+                tabAccent = activeAccent ?: accents.firstOrNull(),
+                dark = dark,
+                active = isActive,
+                size = badgeSize,
+            )
+            Spacer(Modifier.width(if (spacious) 9.dp else 7.dp))
             Text(
-                text = count.toString(),
-                style = NumberStyle.copy(
-                    fontSize = countFontSize,
+                text = "清单",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = titleFontSize,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                 ),
-                color = when {
-                    isActive -> Color.White
-                    hasAccentBadge -> leadColor
-                    else -> cs.onSurfaceVariant
-                },
+                color = if (isActive) Color.White else cs.onSurface,
                 maxLines = 1,
                 softWrap = false,
             )
+            Spacer(Modifier.weight(1f))
+            val hasAccentBadge = count > 0 || isActive
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        when {
+                            isActive -> Color.White.copy(alpha = 0.24f)
+                            hasAccentBadge -> leadColor.copy(alpha = if (dark) 0.22f else 0.12f)
+                            else -> cs.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)
+                        },
+                    )
+                    .widthIn(min = if (spacious) 24.dp else 20.dp)
+                    .padding(
+                        horizontal = if (spacious) 7.dp else 6.dp,
+                        vertical = if (spacious) 2.dp else 1.5.dp,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = NumberStyle.copy(
+                        fontSize = countFontSize,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                    ),
+                    color = when {
+                        isActive -> Color.White
+                        hasAccentBadge -> leadColor
+                        else -> cs.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (isActive) Color.White.copy(alpha = 0.92f) else cs.onSurfaceVariant.copy(alpha = 0.78f),
+                modifier = Modifier.size(chevronSize),
+            )
         }
-        Spacer(Modifier.width(2.dp))
-        Icon(
-            Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = if (isActive) Color.White.copy(alpha = 0.92f) else cs.onSurfaceVariant.copy(alpha = 0.78f),
-            modifier = Modifier.size(chevronSize),
-        )
     }
 }
 

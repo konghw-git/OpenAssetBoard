@@ -1,5 +1,14 @@
 package com.assetboard.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,24 +23,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.ViewAgenda
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,14 +85,23 @@ import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.LocalDust
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
+import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.dissolvable
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.scrollIndicator
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -109,7 +132,6 @@ class TrashViewModel(private val container: AppContainer) : ActionViewModel(cont
                     restored.value = "已恢复「${describe(b)}」"
                 }
             }
-            // Notes never collide with a live one; restoreBatch below knows only lists, sections and todos.
             b.notes.isNotEmpty() -> {
                 notes.restore(b.batch)
                 restored.value = "已恢复「${describe(b)}」"
@@ -181,6 +203,7 @@ private fun batchTypeVisual(b: TrashBatch): BatchTypeVisual {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashScreen(onBack: () -> Unit) {
     val container = LocalContainer.current
@@ -204,8 +227,8 @@ fun TrashScreen(onBack: () -> Unit) {
 
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val warnAmber = if (dark) Color(0xFFEBC06A) else Color(0xFFC27A2C)
-    // A batch leaving the trash goes in dust: drifting left when purged, right when it comes back.
     val dust = LocalDust.current
     val scope = rememberCoroutineScope()
     fun batchKey(batch: String) = "trash:$batch"
@@ -298,7 +321,7 @@ fun TrashScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
-            items(list, key = { it.batch }) { b ->
+            itemsIndexed(list, key = { _, b -> b.batch }) { index, b ->
                 val left = (TodoRepository.TRASH_DAYS - Dates.daysBetween(b.deletedAt, AppClock.millis())).coerceAtLeast(0)
                 val visual = batchTypeVisual(b)
                 val expiryColor = when {
@@ -306,9 +329,25 @@ fun TrashScreen(onBack: () -> Unit) {
                     left <= 3 -> warnAmber
                     else -> cs.onSurfaceVariant
                 }
+                val isExpanded = b.batch in expanded
+                val chevronTurn by animateFloatAsState(
+                    targetValue = if (isExpanded) 180f else 0f,
+                    animationSpec = if (reducedMotion) snap() else Motion.soft(),
+                    label = "trashExpandChevron",
+                )
                 val restoreInteraction = remember { MutableInteractionSource() }
+                val purgeInteraction = remember { MutableInteractionSource() }
+                val expandInteraction = remember { MutableInteractionSource() }
+
                 SectionCard(
-                    Modifier.dissolvable(batchKey(b.batch)),
+                    Modifier
+                        .animateItem(
+                            fadeInSpec = null,
+                            fadeOutSpec = null,
+                            placementSpec = Motion.soft(),
+                        )
+                        .appear(index)
+                        .dissolvable(batchKey(b.batch)),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Row(
@@ -360,25 +399,55 @@ fun TrashScreen(onBack: () -> Unit) {
                     }
 
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(
-                            onClick = { vm.askPurge(b) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(purgeInteraction, 0.96f)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(
+                                    interactionSource = purgeInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = { vm.askPurge(b) },
+                                )
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("彻底删除", color = cs.error)
+                            Text("彻底删除", style = MaterialTheme.typography.labelLarge, color = cs.error)
                         }
                         Spacer(Modifier.weight(1f))
                         val multi = b.todos.size + b.sections.size > 1 || (b.lists.isNotEmpty() && b.todos.isNotEmpty())
                         if (multi) {
-                            TextButton(
-                                onClick = { expanded = if (b.batch in expanded) expanded - b.batch else expanded + b.batch },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
+                            Row(
+                                Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(expandInteraction, 0.96f)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(
+                                        interactionSource = expandInteraction,
+                                        indication = LocalIndication.current,
+                                        role = Role.Button,
+                                    ) {
+                                        expanded = if (isExpanded) expanded - b.batch else expanded + b.batch
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text(if (b.batch in expanded) "收起" else "展开")
+                                Text(
+                                    if (isExpanded) "收起" else "展开",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.primary,
+                                )
+                                Icon(
+                                    Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(18.dp).rotate(chevronTurn),
+                                )
                             }
                             Spacer(Modifier.width(4.dp))
                         }
@@ -391,16 +460,20 @@ fun TrashScreen(onBack: () -> Unit) {
                             },
                             shape = RoundedCornerShape(50),
                             interactionSource = restoreInteraction,
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 48.dp)
                                 .pressScale(restoreInteraction, 0.96f),
                         ) {
                             Text("恢复", style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
-                    if (b.batch in expanded) {
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
                         Column(Modifier.padding(top = 4.dp)) {
                             b.sections.forEach { s ->
                                 RowDivider(0.dp)
@@ -417,15 +490,136 @@ fun TrashScreen(onBack: () -> Unit) {
         }
     }
 
-    conflict?.let { (_, current) ->
-        AlertDialog(
+    conflict?.let { (batchId, current) ->
+        val trashDiary = batches?.firstOrNull { it.batch == batchId }?.diary?.firstOrNull()
+        GlassSheet(
             onDismissRequest = { vm.diaryConflict.value = null },
-            title = { Text("${current.date} 已经有一篇日记") },
-            text = { Text("保留现有的那篇，或者用回收站里的替换它（现有的那篇会进回收站）。两篇不会合并。") },
-            confirmButton = { TextButton(onClick = { vm.resolveDiary(replace = true) }) { Text("用回收站里的替换") } },
-            dismissButton = { TextButton(onClick = { vm.resolveDiary(replace = false) }) { Text("保留现有的") } },
-        )
+            accent = cs.secondary,
+        ) {
+            val dismiss = rememberSheetDismiss { vm.diaryConflict.value = null }
+            val runAfterHide = rememberSheetAction()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "${current.date} 已经有一篇日记",
+                    subtitle = "两篇日记不会合并，替换时现有日记也会安全移入回收站",
+                    icon = Icons.Outlined.EditNote,
+                    accent = cs.secondary,
+                    onClose = dismiss,
+                )
+
+                SheetGroupCard(contentPadding = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Pill("现有日记", cs.primary)
+                            Text(
+                                current.body.trim().ifBlank { "（正文为空）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (trashDiary != null) {
+                            RowDivider(0.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Pill("回收站版本", cs.secondary)
+                                Text(
+                                    trashDiary.body.trim().ifBlank { "（正文为空）" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val replaceSource = remember { MutableInteractionSource() }
+                val keepSource = remember { MutableInteractionSource() }
+                val cardShape = RoundedCornerShape(16.dp)
+
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .pressScale(replaceSource, 0.98f)
+                        .clip(cardShape)
+                        .background(cs.secondary.copy(alpha = if (dark) 0.20f else 0.11f))
+                        .border(0.7.dp, cs.secondary.copy(alpha = 0.36f), cardShape)
+                        .clickable(
+                            interactionSource = replaceSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                        ) {
+                            runAfterHide { vm.resolveDiary(replace = true) }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingsIconTile(Icons.Outlined.Restore, cs.secondary, size = 34.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "用回收站里的替换",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            "现有的那篇会移进回收站，随时还能再换回来",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .pressScale(keepSource, 0.98f)
+                        .clip(cardShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), cardShape)
+                        .clickable(
+                            interactionSource = keepSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                        ) {
+                            runAfterHide { vm.resolveDiary(replace = false) }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingsIconTile(Icons.Outlined.CheckCircle, cs.primary, size = 34.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "保留现有的",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            "不改动当前日记，回收站版本继续保留",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
+
     purge?.let { (batch, sections) ->
         ConfirmDialog(
             title = "彻底删除？",

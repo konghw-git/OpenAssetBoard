@@ -1,11 +1,19 @@
 package com.assetboard.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,8 +44,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
-import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -77,6 +87,7 @@ import java.time.LocalDate
 
 private const val RESULTS_PER_PAGE = 50
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun <T> EntrySearch(
     title: String,
@@ -98,6 +109,7 @@ internal fun <T> EntrySearch(
     var autoFocus by rememberSaveable { mutableStateOf(true) }
     val term = query.trim()
     var limit by rememberSaveable(term, from, to) { mutableIntStateOf(RESULTS_PER_PAGE) }
+    // Declared outside AnimatedContent so entering and exiting the reader never loses scroll position.
     val list = key(term, from, to) { rememberLazyListState() }
     val hits by key(term, from, to) {
         produceState<List<T>?>(null, limit) {
@@ -112,110 +124,253 @@ internal fun <T> EntrySearch(
     val keyboard = LocalSoftwareKeyboardController.current
     val rows = hits
     val selected = selectedId?.let { id -> rows?.firstOrNull { rowKey(it) == id } }
-    if (selected != null) {
-        val close = { selectedId = null }
-        BackHandler(onBack = close)
-        key(rowKey(selected)) { reader(selected, term, close) }
-        return
-    }
+
     LaunchedEffect(selectedId, rows) {
         if (rows != null && selectedId != null && selected == null) selectedId = null
     }
-    LaunchedEffect(Unit) {
-        if (autoFocus) {
-            focus.requestFocus()
-            autoFocus = false
-        }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) autoFocus = false
     }
-    if (rangePicker) {
+    DelayedFocusEffect(
+        focusRequester = focus,
+        enabled = autoFocus && selected == null && query.isEmpty(),
+        onFocused = { autoFocus = false },
+    )
+    BackHandler(enabled = selected != null) { selectedId = null }
+
+    if (rangePicker && selected == null) {
         val range = rememberDateRangePickerState(
             initialSelectedStartDateMillis = from?.let { Dates.dateToPicker(LocalDate.parse(it)) },
             initialSelectedEndDateMillis = to?.let { Dates.dateToPicker(LocalDate.parse(it)) },
         )
-        DatePickerDialog(onDismissRequest = { rangePicker = false }, confirmButton = {
-            TextButton(enabled = range.selectedEndDateMillis != null, onClick = {
-                from = range.selectedStartDateMillis?.let { Dates.pickerToDate(it).toString() }
-                to = range.selectedEndDateMillis?.let { Dates.pickerToDate(it).toString() }
-                rangePicker = false
-            }) { Text("应用") }
-        }, dismissButton = { TextButton(onClick = { rangePicker = false }) { Text("取消") } }) {
-            DateRangePicker(state = range, title = { Text(dateLabel, Modifier.padding(16.dp)) }, modifier = Modifier.weight(1f, fill = false))
-        }
-    }
-    val hasRange = from != null && to != null
-    GlassScaffold(topBar = {
-        EntrySearchBar(title, query, { query = it }, focus, onBack, actions = {
-            HeaderAction(
-                Icons.Outlined.DateRange,
-                dateLabel,
-                onClick = { keyboard?.hide(); rangePicker = true },
-                tint = if (hasRange) cs.primary else cs.onSurface,
-            )
-        })
-    }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            if (hasRange) {
-                Row(
-                    Modifier
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(cs.primaryContainer.copy(alpha = 0.78f))
-                        .border(0.75.dp, cs.primary.copy(alpha = 0.35f), RoundedCornerShape(50))
-                        .clickable(role = Role.Button) { from = null; to = null }
-                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Outlined.DateRange, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
-                    Text(
-                        "$dateLabel · $from 至 $to",
-                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                        color = cs.onPrimaryContainer,
-                        fontWeight = FontWeight.Medium,
+        GlassSheet(
+            onDismissRequest = { rangePicker = false },
+            accent = cs.primary,
+        ) {
+            val dismissRange = rememberSheetDismiss { rangePicker = false }
+            val runAfterRangeHide = rememberSheetAction { rangePicker = false }
+            val applySource = remember { MutableInteractionSource() }
+            val cancelSource = remember { MutableInteractionSource() }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SheetHeader(
+                    title = dateLabel,
+                    icon = Icons.Outlined.DateRange,
+                    accent = cs.primary,
+                    onClose = dismissRange,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    DateRangePicker(
+                        state = range,
+                        title = null,
+                        showModeToggle = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                     )
-                    Icon(Icons.Default.Close, "清除日期范围", tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (from != null || to != null) {
+                        val clearBtnSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .pressScale(clearBtnSource, 0.96f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.errorContainer.copy(alpha = 0.55f))
+                                .clickable(
+                                    interactionSource = clearBtnSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) {
+                                    runAfterRangeHide {
+                                        from = null
+                                        to = null
+                                        rangePicker = false
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("不限日期", style = MaterialTheme.typography.labelLarge, color = cs.error)
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .pressScale(cancelSource, 0.96f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.onSurface.copy(alpha = 0.06f))
+                                .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                .clickable(
+                                    interactionSource = cancelSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = dismissRange,
+                                )
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取消", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                        }
+                    }
+                    Button(
+                        enabled = range.selectedEndDateMillis != null,
+                        onClick = {
+                            val pickedFrom = range.selectedStartDateMillis?.let { Dates.pickerToDate(it).toString() }
+                            val pickedTo = range.selectedEndDateMillis?.let { Dates.pickerToDate(it).toString() }
+                            runAfterRangeHide {
+                                from = pickedFrom
+                                to = pickedTo
+                                rangePicker = false
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        interactionSource = applySource,
+                        modifier = Modifier.weight(1.3f).heightIn(min = 48.dp).pressScale(applySource, 0.96f),
+                    ) { Text("应用", style = MaterialTheme.typography.labelLarge) }
                 }
             }
-            if (term.isNotEmpty() && rows == null) {
-                Text("搜索中…", Modifier.padding(horizontal = 20.dp, vertical = 14.dp), style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-            } else LazyColumn(
-                Modifier.fillMaxSize().scrollIndicator(list), state = list,
-                contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val visible = rows.orEmpty().take(limit)
-                val more = rows != null && rows.size > limit
-                if (term.isEmpty() || visible.isEmpty()) {
-                    item {
-                        val message = if (term.isEmpty()) prompt else "没有找到「$term」"
-                        SearchEmptyState(
-                            icon = if (term.isEmpty()) Icons.Outlined.Search else Icons.Outlined.SearchOff,
-                            message = message,
-                        )
+        }
+    }
+
+    val reducedMotion = rememberReducedMotion()
+    AnimatedContent(
+        targetState = selected,
+        contentKey = { it?.let(rowKey) },
+        transitionSpec = {
+            if (reducedMotion) {
+                fadeIn(tween(120)) togetherWith fadeOut(tween(120))
+            } else if (targetState != null) {
+                (slideInHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { it } +
+                    fadeIn(tween(Motion.SHORT, easing = Motion.Decelerate), initialAlpha = 0.92f)) togetherWith
+                    (slideOutHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { -it / 5 } +
+                        fadeOut(tween(Motion.MEDIUM, easing = Motion.Emphasized), targetAlpha = 0.88f))
+            } else {
+                (slideInHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { -it / 5 } +
+                    fadeIn(tween(Motion.MEDIUM, easing = Motion.Emphasized), initialAlpha = 0.88f)) togetherWith
+                    (slideOutHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { it } +
+                        fadeOut(tween(Motion.SHORT, easing = Motion.Accelerate), targetAlpha = 0.92f))
+            }.apply {
+                targetContentZIndex = if (targetState != null) 1f else 0f
+            }
+        },
+        label = "entrySearchReaderTransition",
+    ) { activeSelection ->
+        if (activeSelection != null) {
+            val close = { selectedId = null }
+            key(rowKey(activeSelection)) { reader(activeSelection, term, close) }
+        } else {
+            val hasRange = from != null && to != null
+            GlassScaffold(topBar = {
+                EntrySearchBar(title, query, { query = it }, focus, onBack, actions = {
+                    HeaderAction(
+                        Icons.Outlined.DateRange,
+                        dateLabel,
+                        onClick = { keyboard?.hide(); rangePicker = true },
+                        tint = if (hasRange) cs.primary else cs.onSurface,
+                    )
+                })
+            }) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (hasRange) {
+                        val clearRangeSource = remember { MutableInteractionSource() }
+                        Row(
+                            Modifier
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .heightIn(min = 48.dp)
+                                .pressScale(clearRangeSource, 0.97f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.primaryContainer.copy(alpha = 0.78f))
+                                .border(0.75.dp, cs.primary.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                .clickable(
+                                    interactionSource = clearRangeSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { from = null; to = null }
+                                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.DateRange, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
+                            Text(
+                                "$dateLabel · $from 至 $to",
+                                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                color = cs.onPrimaryContainer,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Icon(Icons.Default.Close, "清除日期范围", tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
+                        }
                     }
-                } else {
-                    item {
-                        val message = if (more) "已显示 " + countLabel(visible.size) else countLabel(visible.size)
+                    if (term.isNotEmpty() && rows == null) {
                         Text(
-                            message,
-                            style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                            "搜索中…",
+                            Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                            style = MaterialTheme.typography.labelLarge,
                             color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxSize().scrollIndicator(list),
+                            state = list,
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val visible = rows.orEmpty().take(limit)
+                            val more = rows != null && rows.size > limit
+                            if (term.isEmpty() || visible.isEmpty()) {
+                                item {
+                                    val message = if (term.isEmpty()) prompt else "没有找到「$term」"
+                                    SearchEmptyState(
+                                        icon = if (term.isEmpty()) Icons.Outlined.Search else Icons.Outlined.SearchOff,
+                                        message = message,
+                                    )
+                                }
+                            } else {
+                                item {
+                                    val message = if (more) "已显示 " + countLabel(visible.size) else countLabel(visible.size)
+                                    Text(
+                                        message,
+                                        style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                    )
+                                }
+                            }
+                            items(visible, key = rowKey) { entry ->
+                                row(entry, term) {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    selectedId = rowKey(entry)
+                                }
+                            }
+                            if (more) {
+                                item {
+                                    val moreSource = remember { MutableInteractionSource() }
+                                    OutlinedButton(
+                                        onClick = { limit += RESULTS_PER_PAGE },
+                                        shape = RoundedCornerShape(50),
+                                        interactionSource = moreSource,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp)
+                                            .heightIn(min = 48.dp)
+                                            .pressScale(moreSource, 0.97f),
+                                    ) { Text("加载更多") }
+                                }
+                            }
+                        }
                     }
-                }
-                items(visible, key = rowKey) { entry ->
-                    row(entry, term) {
-                        focusManager.clearFocus()
-                        keyboard?.hide()
-                        selectedId = rowKey(entry)
-                    }
-                }
-                if (more) item {
-                    OutlinedButton(
-                        onClick = { limit += RESULTS_PER_PAGE },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 44.dp),
-                    ) { Text("加载更多") }
                 }
             }
         }
@@ -281,10 +436,10 @@ internal fun EntrySearchBar(
             Modifier
                 .weight(1f)
                 .heightIn(min = 44.dp)
-                .glass(pillShape, glass, elevation = 4.dp)
+                .frosted(LocalBackdrop.current, pillShape, glass, elevation = 6.dp)
                 .clip(pillShape)
                 .border(1.2.dp, borderColor, pillShape)
-                .padding(start = 14.dp, end = if (query.isEmpty()) 14.dp else 4.dp),
+                .padding(start = 14.dp, end = if (query.isEmpty()) 14.dp else 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -319,13 +474,19 @@ internal fun EntrySearchBar(
                 )
             }
             if (query.isNotEmpty()) {
+                val clearSource = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .size(36.dp)
+                        .size(48.dp)
+                        .pressScale(clearSource, 0.92f)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) {
+                        .clickable(
+                            interactionSource = clearSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                        ) {
                             onQueryChange("")
-                            focus.requestFocus()
+                            runCatching { focus.requestFocus() }
                             keyboard?.show()
                         },
                     contentAlignment = Alignment.Center,

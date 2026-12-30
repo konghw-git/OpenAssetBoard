@@ -97,9 +97,9 @@ internal fun NoteContent(
                     text = if (n?.pinned == true) "置顶笔记" else "笔记",
                     color = WColors.brass,
                     chip = R.drawable.widget_chip_brass,
-                    size = 10.sp,
+                    size = 11.sp,
                     horizontalPad = 7.dp,
-                    verticalPad = 2.dp,
+                    verticalPad = 1.5.dp,
                 )
                 Spacer(GlanceModifier.defaultWeight())
                 RoundButton(
@@ -112,7 +112,7 @@ internal fun NoteContent(
                     tint = WColors.ink,
                 )
             }
-            Spacer(GlanceModifier.height(6.dp))
+            Spacer(GlanceModifier.height(5.dp))
             if (n == null) {
                 EmptyState("还没有笔记", "点这里写第一篇", GlanceModifier.fillMaxSize())
             } else {
@@ -124,7 +124,7 @@ internal fun NoteContent(
                 } else {
                     Spacer(GlanceModifier.defaultWeight())
                 }
-                WText(Dates.relative(n.updatedAt), 10.sp, WColors.faint)
+                WText(Dates.relative(n.updatedAt), 11.sp, WColors.faint)
             }
         }
         return
@@ -137,10 +137,10 @@ internal fun NoteContent(
                     WText("笔记", 17.sp, WColors.ink, bold = true)
                     if (notes.isNotEmpty()) {
                         Spacer(GlanceModifier.width(6.dp))
-                        Chip("${notes.size} 篇", WColors.brass, R.drawable.widget_chip_brass, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
+                        Chip("${notes.size} 篇", WColors.brass, R.drawable.widget_chip_brass, size = 11.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
                     }
                 }
-                WText(if (notes.any { it.pinned }) "置顶在前 · 轻点即改" else "轻点卡片直接编辑", 10.5.sp, WColors.muted)
+                WText(if (notes.any { it.pinned }) "置顶在前 · 轻点即改" else "轻点卡片直接编辑", 11.sp, WColors.muted)
             }
             RoundButton(R.drawable.ic_w_add, "写笔记", R.drawable.widget_btn_brass, add, size = 30.dp, iconSize = 15.dp)
         }
@@ -204,7 +204,7 @@ private fun NoteTile(n: Note, lines: Int) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (n.pinned) WIcon(R.drawable.ic_w_pin, WColors.brass, 11.dp, GlanceModifier.padding(end = 4.dp))
                 WText(NoteText.title(n.body), 13.5.sp, WColors.ink, medium = true, modifier = GlanceModifier.defaultWeight())
-                WText(Dates.relative(n.updatedAt), 10.sp, WColors.faint, modifier = GlanceModifier.padding(start = 6.dp))
+                WText(Dates.relative(n.updatedAt), 11.sp, WColors.faint, modifier = GlanceModifier.padding(start = 6.dp))
             }
             if (preview.isNotEmpty()) {
                 Spacer(GlanceModifier.height(2.dp))

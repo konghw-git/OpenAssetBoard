@@ -1,6 +1,7 @@
 package com.assetboard.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.ScrollableState
@@ -33,9 +34,14 @@ private val MinThumb = 28.dp
 
 /**
  * Where the viewport sits in the content: its top and its length, both as fractions of the
- * whole. Null when everything fits and there is nothing to show.
+ * whole, plus optional content-padding insets to keep clear of floating top/bottom chrome.
  */
-private class Window(val start: Float, val length: Float)
+private class Window(
+    val start: Float,
+    val length: Float,
+    val topInsetPx: Float = 0f,
+    val bottomInsetPx: Float = 0f,
+)
 
 /**
  * [verticalScroll] with the app's scroll bar: a slim thumb on the right edge, showing how far
@@ -52,34 +58,73 @@ fun Modifier.verticalScrollWithIndicator(state: ScrollState): Modifier =
     }.verticalScroll(state)
 
 /**
- * The same bar over a lazy list. Rows off screen are not measured, so the content's length is
- * an estimate from the ones that are: good enough for a bar that only says roughly where.
+ * Scroll bar over a [LazyListState]. Caches every measured item's real pixel height in a map keyed
+ * by index and estimates still-unseen items via the median of known heights, eliminating thumb
+ * length jumps and backward hops when large hero cards scroll off screen.
  */
-fun Modifier.scrollIndicator(state: LazyListState): Modifier =
+fun Modifier.scrollIndicator(state: LazyListState): Modifier = composed {
+    val knownSizes = remember(state) { mutableMapOf<Int, Int>() }
     scrollIndicator(state) {
         val info = state.layoutInfo
         val items = info.visibleItemsInfo
-        val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
-        if (items.isEmpty() || viewport <= 0f) null
-        else {
-            val each = items.sumOf { it.size }.toFloat() / items.size + info.mainAxisItemSpacing
-            val total = each * info.totalItemsCount + info.beforeContentPadding + info.afterContentPadding
-            if (total <= viewport + 1f || (!state.canScrollForward && !state.canScrollBackward)) null
-            else {
-                // Pinned to the ends when the list is at an end, so the bar never stops short.
-                val start = when {
+        val totalCount = info.totalItemsCount
+        val beforePad = info.beforeContentPadding.toFloat().coerceAtLeast(0f)
+        val afterPad = info.afterContentPadding.toFloat().coerceAtLeast(0f)
+        val containerHeight = info.viewportSize.height.toFloat()
+        val innerViewport = if (containerHeight > beforePad + afterPad) {
+            containerHeight - beforePad - afterPad
+        } else {
+            (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+        }
+        if (items.isEmpty() || totalCount <= 0 || innerViewport <= 0f) {
+            null
+        } else {
+            for (item in items) {
+                if (item.size > 0) knownSizes[item.index] = item.size
+            }
+            if (knownSizes.size > totalCount) {
+                knownSizes.keys.removeAll { it >= totalCount }
+            }
+            val sortedKnown = knownSizes.values.sorted()
+            val medianSize = when {
+                sortedKnown.isEmpty() -> items.sumOf { it.size }.toFloat() / items.size
+                sortedKnown.size % 2 == 1 -> sortedKnown[sortedKnown.size / 2].toFloat()
+                else -> (sortedKnown[sortedKnown.size / 2 - 1] + sortedKnown[sortedKnown.size / 2]) * 0.5f
+            }
+            val spacing = info.mainAxisItemSpacing.toFloat()
+            var totalSpan = spacing * (totalCount - 1).coerceAtLeast(0)
+            var scrolledBeforeFirst = 0f
+            val firstIndex = state.firstVisibleItemIndex.coerceIn(0, totalCount - 1)
+            for (idx in 0 until totalCount) {
+                val h = knownSizes[idx]?.toFloat() ?: medianSize
+                totalSpan += h
+                if (idx < firstIndex) scrolledBeforeFirst += h + spacing
+            }
+            if (totalSpan <= innerViewport + 1f || (!state.canScrollForward && !state.canScrollBackward)) {
+                null
+            } else {
+                val lengthFraction = (innerViewport / totalSpan).coerceIn(0.03f, 0.96f)
+                val maxScroll = (totalSpan - innerViewport).coerceAtLeast(1f)
+                val progress = when {
                     !state.canScrollBackward -> 0f
-                    !state.canScrollForward -> 1f - viewport / total
-                    else -> (state.firstVisibleItemIndex * each + state.firstVisibleItemScrollOffset) / total
+                    !state.canScrollForward -> 1f
+                    else -> ((scrolledBeforeFirst + state.firstVisibleItemScrollOffset) / maxScroll).coerceIn(0f, 1f)
                 }
-                Window(start, viewport / total)
+                Window(
+                    start = progress * (1f - lengthFraction),
+                    length = lengthFraction,
+                    topInsetPx = beforePad,
+                    bottomInsetPx = afterPad,
+                )
             }
         }
     }
+}
 
 private fun Modifier.scrollIndicator(state: ScrollableState, window: () -> Window?): Modifier = composed {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val color = if (dark) Color.White.copy(alpha = 0.40f) else cs.onSurface.copy(alpha = 0.38f)
     val moving = state.isScrollInProgress
     var shown by remember { mutableStateOf(false) }
@@ -90,7 +135,11 @@ private fun Modifier.scrollIndicator(state: ScrollableState, window: () -> Windo
             shown = false
         }
     }
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 120 else 420), label = "scrollbar")
+    val alpha by animateFloatAsState(
+        if (shown) 1f else 0f,
+        if (reducedMotion) snap() else tween(if (shown) 120 else 420),
+        label = "scrollbar",
+    )
     drawWithContent {
         drawContent()
         if (alpha > 0f) window()?.let { drawBar(it, color.copy(alpha = color.alpha * alpha)) }
@@ -98,11 +147,18 @@ private fun Modifier.scrollIndicator(state: ScrollableState, window: () -> Windo
 }
 
 private fun ContentDrawScope.drawBar(w: Window, color: Color) {
-    val inset = EndInset.toPx()
-    val track = size.height - inset * 2
+    val baseInset = EndInset.toPx()
+    val minThumbPx = MinThumb.toPx()
+    val paddedTop = baseInset + w.topInsetPx
+    val paddedBottom = baseInset + w.bottomInsetPx
+    val usePadded = size.height - paddedTop - paddedBottom >= minThumbPx * 1.4f
+    val topBound = if (usePadded) paddedTop else baseInset
+    val bottomBound = if (usePadded) paddedBottom else baseInset
+    val track = size.height - topBound - bottomBound
     if (track <= 0f) return
-    val length = (track * w.length).coerceIn(MinThumb.toPx().coerceAtMost(track), track)
-    val top = inset + (track - length) * (w.start / (1f - w.length).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+    val length = (track * w.length).coerceIn(minThumbPx.coerceAtMost(track), track)
+    val fraction = (w.start / (1f - w.length).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+    val top = topBound + (track - length) * fraction
     val width = BarWidth.toPx()
     drawRoundRect(
         color,

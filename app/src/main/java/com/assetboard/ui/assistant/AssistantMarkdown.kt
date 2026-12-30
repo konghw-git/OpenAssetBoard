@@ -1,8 +1,11 @@
 package com.assetboard.ui.assistant
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -32,12 +36,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.delay
+
+internal enum class MdTableAlign { LEFT, CENTER, RIGHT }
 
 internal sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -47,7 +56,11 @@ internal sealed interface MdBlock {
     data class CheckItem(val indent: Int, val checked: Boolean, val text: String) : MdBlock
     data class Quote(val lines: List<String>) : MdBlock
     data class CodeBlock(val lang: String, val code: String) : MdBlock
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
+    data class Table(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<MdTableAlign> = List(headers.size) { MdTableAlign.LEFT },
+    ) : MdBlock
     data object Divider : MdBlock
 }
 
@@ -85,9 +98,10 @@ internal object ChatMarkdownParser {
                 out += MdBlock.CodeBlock(lang, buf.joinToString("\n"))
                 continue
             }
-            // Table: header row + separator row
+            // Table: header row + GFM separator row
             if ('|' in line && i + 1 < lines.size && TABLE_SEP.matches(lines[i + 1])) {
                 val headers = splitTableRow(line)
+                val sepLine = lines[i + 1]
                 i += 2
                 val rows = mutableListOf<List<String>>()
                 while (i < lines.size && lines[i].trim().isNotEmpty() && '|' in lines[i]) {
@@ -95,7 +109,9 @@ internal object ChatMarkdownParser {
                     i++
                 }
                 if (headers.isNotEmpty()) {
-                    out += MdBlock.Table(headers, rows)
+                    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+                    val alignments = parseTableAlignments(sepLine, colCount)
+                    out += MdBlock.Table(headers, rows, alignments)
                     continue
                 }
             }
@@ -154,6 +170,18 @@ internal object ChatMarkdownParser {
 
     private fun splitTableRow(line: String): List<String> =
         line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+
+    private fun parseTableAlignments(sepLine: String, colCount: Int): List<MdTableAlign> {
+        val cells = splitTableRow(sepLine)
+        return List(colCount) { idx ->
+            val token = cells.getOrNull(idx)?.trim().orEmpty()
+            when {
+                token.startsWith(":") && token.endsWith(":") -> MdTableAlign.CENTER
+                token.endsWith(":") -> MdTableAlign.RIGHT
+                else -> MdTableAlign.LEFT
+            }
+        }
+    }
 
     private val INLINE_TOKEN = Regex(
         """`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|(?<![*\p{IsLatin}\p{N}_])\*([^*\n]+?)\*(?!\*)""",
@@ -348,7 +376,7 @@ private fun RenderMarkdownBlock(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                Text(block.marker, style = MaterialTheme.typography.bodyLarge, color = accent, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
+                Text(block.marker, style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = accent, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
                 Text(
                     text = remember(block.text, accent, codeBg) { ChatMarkdownParser.inline(block.text, accent, codeBg) },
                     style = MaterialTheme.typography.bodyLarge,
@@ -412,7 +440,7 @@ private fun RenderMarkdownBlock(
             }
         }
         is MdBlock.CodeBlock -> CodeBlockCard(block.lang, block.code)
-        is MdBlock.Table -> MarkdownTable(block.headers, block.rows)
+        is MdBlock.Table -> MarkdownTable(block.headers, block.rows, block.alignments)
         MdBlock.Divider -> HorizontalDivider(
             thickness = 0.5.dp,
             color = pal.replyBorder,
@@ -445,7 +473,7 @@ private fun CodeBlockCard(lang: String, code: String) {
                     Modifier
                         .fillMaxWidth()
                         .background(pal.codeHeader)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(start = 12.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -454,21 +482,42 @@ private fun CodeBlockCard(lang: String, code: String) {
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 28.dp),
+                    val copySource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .widthIn(min = 48.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = copySource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) {
+                                clipboard.setText(AnnotatedString(code))
+                                copied = true
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelSmall)
+                        Row(
+                            Modifier
+                                .pressScale(copySource, 0.94f)
+                                .clip(RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = if (copied) pal.brandEmerald else cs.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (copied) "已复制" else "复制",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) pal.brandEmerald else cs.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -492,7 +541,11 @@ private fun CodeBlockCard(lang: String, code: String) {
 }
 
 @Composable
-private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
+private fun MarkdownTable(
+    headers: List<String>,
+    rows: List<List<String>>,
+    alignments: List<MdTableAlign>,
+) {
     val cs = MaterialTheme.colorScheme
     val pal = assistantPalette
     val codeBg = pal.codeBg
@@ -502,6 +555,7 @@ private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
     val headerBg = pal.codeHeader.copy(alpha = 0.72f)
     val zebraBg = pal.codeBg.copy(alpha = 0.55f)
     val dividerColor = pal.replyBorder
+    val colDividerColor = pal.replyBorder.copy(alpha = 0.65f)
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = pal.replyCard,
@@ -513,7 +567,7 @@ private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
             Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 Layout(
                     content = {
-                        // First [rowCount] children render per-row backgrounds and hairline dividers.
+                        // 1. [rowCount] children render per-row backgrounds and horizontal hairline dividers.
                         for (r in 0 until rowCount) {
                             val bg = when {
                                 r == 0 -> headerBg
@@ -529,41 +583,54 @@ private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
                                                 color = dividerColor,
                                                 start = Offset(0f, 0f),
                                                 end = Offset(size.width, 0f),
-                                                strokeWidth = 0.5.dp.toPx(),
+                                                strokeWidth = (if (r == 1) 0.85.dp else 0.5.dp).toPx(),
                                             )
                                         }
                                     },
                             )
                         }
-                        // Remaining [rowCount * colCount] children are the table cells in row-major order.
+                        // 2. [colCount - 1] children render vertical inter-column hairline dividers.
+                        for (c in 1 until colCount) {
+                            Box(Modifier.background(colDividerColor))
+                        }
+                        // 3. [rowCount * colCount] children are the table cells in row-major order.
                         for (r in 0 until rowCount) {
                             val row = allRows[r]
                             for (c in 0 until colCount) {
                                 val cell = row.getOrElse(c) { "" }
+                                val align = alignments.getOrElse(c) { MdTableAlign.LEFT }
+                                val textAlign = when (align) {
+                                    MdTableAlign.LEFT -> TextAlign.Start
+                                    MdTableAlign.CENTER -> TextAlign.Center
+                                    MdTableAlign.RIGHT -> TextAlign.End
+                                }
                                 Text(
                                     text = remember(cell, cs.primary, codeBg) {
                                         ChatMarkdownParser.inline(cell, cs.primary, codeBg)
                                     },
-                                    style = if (r == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
+                                    style = (if (r == 0) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall).merge(NumberStyle),
                                     fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
                                     color = cs.onSurface,
+                                    textAlign = textAlign,
                                 )
                             }
                         }
                     },
                 ) { measurables, constraints ->
                     val minColPx = 72.dp.roundToPx()
-                    val maxColPx = 180.dp.roundToPx()
-                    val padHPx = 10.dp.roundToPx()
-                    val colGapPx = 12.dp.roundToPx()
+                    val maxColPx = 190.dp.roundToPx()
+                    val padHPx = 11.dp.roundToPx()
+                    val colGapPx = 14.dp.roundToPx()
                     val headerPadVPx = 8.dp.roundToPx()
                     val dataPadVPx = 7.dp.roundToPx()
                     val minTablePx = minTableWidth.roundToPx()
+                    val vDividerOffset = rowCount
+                    val cellsOffset = rowCount + (colCount - 1)
 
-                    val cellConstraints = Constraints(minWidth = minColPx, maxWidth = maxColPx)
+                    val cellConstraints = Constraints(minWidth = 0, maxWidth = maxColPx)
                     val cells = Array(rowCount) { r ->
                         Array(colCount) { c ->
-                            measurables[rowCount + r * colCount + c].measure(cellConstraints)
+                            measurables[cellsOffset + r * colCount + c].measure(cellConstraints)
                         }
                     }
                     val colWidths = IntArray(colCount) { c ->
@@ -592,14 +659,35 @@ private fun MarkdownTable(headers: List<String>, rows: List<List<String>>) {
                     val rowBackgrounds = Array(rowCount) { r ->
                         measurables[r].measure(Constraints.fixed(totalWidth, rowHeights[r]))
                     }
+                    val vDividerWidth = 0.5.dp.roundToPx().coerceAtLeast(1)
+                    val vDividers = Array(colCount - 1) { c ->
+                        measurables[vDividerOffset + c].measure(Constraints.fixed(vDividerWidth, totalHeight))
+                    }
                     layout(totalWidth, totalHeight) {
                         var y = 0
                         for (r in 0 until rowCount) {
                             rowBackgrounds[r].placeRelative(0, y)
+                            y += rowHeights[r]
+                        }
+                        var vx = padHPx
+                        for (c in 0 until colCount - 1) {
+                            vx += colWidths[c]
+                            vDividers[c].placeRelative(vx + colGapPx / 2, 0)
+                            vx += colGapPx
+                        }
+                        y = 0
+                        for (r in 0 until rowCount) {
                             val padV = if (r == 0) headerPadVPx else dataPadVPx
                             var x = padHPx
                             for (c in 0 until colCount) {
-                                cells[r][c].placeRelative(x, y + padV)
+                                val cellPlaceable = cells[r][c]
+                                val align = alignments.getOrElse(c) { MdTableAlign.LEFT }
+                                val cellX = when (align) {
+                                    MdTableAlign.LEFT -> x
+                                    MdTableAlign.CENTER -> x + (colWidths[c] - cellPlaceable.width) / 2
+                                    MdTableAlign.RIGHT -> x + (colWidths[c] - cellPlaceable.width)
+                                }
+                                cellPlaceable.placeRelative(cellX, y + padV)
                                 x += colWidths[c] + colGapPx
                             }
                             y += rowHeights[r]

@@ -1,10 +1,8 @@
 package com.assetboard.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,8 +29,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,6 +55,7 @@ import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HabitCheckInSheet(
     date: LocalDate,
@@ -69,28 +69,29 @@ internal fun HabitCheckInSheet(
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val spacing = AppTheme.spacing
+    val reducedMotion = rememberReducedMotion()
+    val targetProgress = if (day.due <= 0) 0f else (day.done.toFloat() / day.due).coerceIn(0f, 1f)
     val progress by animateFloatAsState(
-        if (day.due <= 0) 0f else (day.done.toFloat() / day.due).coerceIn(0f, 1f),
-        tween(320),
+        targetProgress,
+        if (reducedMotion) snap() else Motion.soft(),
         label = "habitSheetProgress",
     )
-    GlassSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = spacing.lg)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        if (isToday) "今日打卡" else "补打卡 · ${date.monthValue}月${date.dayOfMonth}日",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
+            SheetHeader(
+                title = if (isToday) "今日打卡" else "补打卡 · ${date.monthValue}月${date.dayOfMonth}日",
+                icon = Icons.Outlined.TaskAlt,
+                accent = cs.primary,
+                closeDescription = "关闭打卡",
+                onClose = dismiss,
+                trailing = {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
                             .background(cs.primary.copy(alpha = if (dark) 0.20f else 0.12f))
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                            .border(0.65.dp, cs.primary.copy(alpha = if (dark) 0.34f else 0.22f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -100,16 +101,15 @@ internal fun HabitCheckInSheet(
                             color = cs.primary,
                         )
                     }
-                }
-                HeaderAction(Icons.Default.Close, "关闭打卡", onDismiss)
-            }
+                },
+            )
             if (day.due > 0) {
                 val trackShape = RoundedCornerShape(50)
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 12.dp)
-                        .height(4.dp)
+                        .padding(top = 8.dp, bottom = 12.dp)
+                        .height(5.dp)
                         .clip(trackShape)
                         .background(cs.outlineVariant.copy(alpha = 0.45f)),
                 ) {
@@ -119,7 +119,7 @@ internal fun HabitCheckInSheet(
                                 .fillMaxWidth(progress)
                                 .fillMaxHeight()
                                 .clip(trackShape)
-                                .background(Brush.horizontalGradient(listOf(cs.primary, cs.primary.copy(alpha = 0.72f)))),
+                                .background(Brush.horizontalGradient(listOf(cs.primary, cs.primary.copy(alpha = 0.76f)))),
                         )
                     }
                 }
@@ -147,17 +147,17 @@ internal fun HabitCheckInSheet(
                             !active -> cs.surfaceContainerLow.copy(alpha = 0.6f)
                             else -> cs.surfaceContainerLow
                         },
-                        tween(200),
+                        if (reducedMotion) snap() else tween(Motion.SHORT),
                         label = "habitCardBg",
                     )
                     val cardBorder by animateColorAsState(
                         if (checked) accent.copy(alpha = if (dark) 0.52f else 0.42f) else cs.outlineVariant.copy(alpha = 0.65f),
-                        tween(200),
+                        if (reducedMotion) snap() else tween(Motion.SHORT),
                         label = "habitCardBorder",
                     )
                     val checkScale by animateFloatAsState(
-                        if (checked) 1f else 0.90f,
-                        spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+                        if (checked) 1f else 0.92f,
+                        if (reducedMotion) snap() else Motion.snappy(),
                         label = "habitCheckScale",
                     )
                     Row(
@@ -284,10 +284,19 @@ internal fun HabitCheckInSheet(
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
                                 checked,
-                                enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(),
-                                exit = fadeOut(),
+                                enter = if (reducedMotion) {
+                                    fadeIn(tween(80))
+                                } else {
+                                    scaleIn(Motion.snappy(), initialScale = 0.72f) + fadeIn(tween(Motion.SHORT))
+                                },
+                                exit = fadeOut(tween(110)),
                             ) {
-                                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    null,
+                                    tint = contrastingInkOn(accent),
+                                    modifier = Modifier.size(15.dp),
+                                )
                             }
                         }
                     }

@@ -61,7 +61,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -116,12 +115,14 @@ import com.assetboard.ui.components.Backdrop
 import com.assetboard.ui.components.DustHost
 import com.assetboard.ui.components.DustState
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.LocalBackdrop
 import com.assetboard.ui.components.LocalDust
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.backdropSource
 import com.assetboard.ui.components.frosted
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.rememberBackdrop
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.account.AccountEditScreen
 import com.assetboard.ui.diary.DiaryCalendarScreen
 import com.assetboard.ui.diary.DiaryScreen
@@ -303,21 +304,42 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
     val dust = remember { DustState() }
     val backdrop = rememberBackdrop()
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalDust provides dust) { key(generation) { Shell(open, onOpenHandled, backdrop, snackbar) } }
+        CompositionLocalProvider(LocalDust provides dust, LocalBackdrop provides backdrop) {
+            key(generation) { Shell(open, onOpenHandled, backdrop, snackbar, frozen) }
+        }
         // Above every page, so a deleted card's dust can drift over the rest of the list.
         DustHost(dust)
         GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = BarHeight + BarMargin + 10.dp), backdrop)
         UpdatePrompt()
         if (frozen) {
+            val cs = MaterialTheme.colorScheme
+            val frozenShape = RoundedCornerShape(24.dp)
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.38f))
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
                 contentAlignment = Alignment.Center,
             ) {
-                Surface(shape = MaterialTheme.shapes.large) {
-                    Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                        Text("正在恢复数据…", modifier = Modifier.padding(start = 16.dp))
-                    }
+                Row(
+                    Modifier
+                        .frosted(backdrop, frozenShape, glass)
+                        .clip(frozenShape)
+                        .padding(horizontal = 26.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        Modifier.size(22.dp),
+                        strokeWidth = 2.6.dp,
+                        color = cs.primary,
+                    )
+                    Text(
+                        "正在恢复数据…",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        modifier = Modifier.padding(start = 16.dp),
+                    )
                 }
             }
         }
@@ -326,7 +348,13 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backdrop, snackbar: SnackbarHostState) {
+private fun Shell(
+    open: OpenRequest?,
+    onOpenHandled: () -> Unit,
+    backdrop: Backdrop,
+    snackbar: SnackbarHostState,
+    frozen: Boolean,
+) {
     val nav = rememberNavController()
     // Todo requests are handed to the todo tab, which shows them in place (sheet, view, composer).
     var todoRequest by remember { mutableStateOf<OpenRequest?>(null) }
@@ -386,7 +414,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
     val hasSnackbar by remember(snackbar) {
         derivedStateOf { snackbar.currentSnackbarData != null }
     }
-    val recordBackdrop = showBar || hasSnackbar
+    val recordBackdrop = showBar || hasSnackbar || frozen
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     // A finger sliding along the bar drags the pages with it, a tab's width per page, the
@@ -413,27 +441,51 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
             contentWindowInsets = WindowInsets(0),
         ) { padding ->
             val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
+            val reducedMotion = rememberReducedMotion()
             NavHost(
                 navController = nav,
                 startDestination = Routes.HOME,
                 modifier = Modifier.padding(bottom).consumeWindowInsets(bottom),
-                // Symmetric spatial path: pushed pages arrive from the right and scale gently into
-                // place; pop exits along the same reverse trajectory.
+                // Symmetric spatial path: underlying page shifts gently left with subtle parallax
+                // recession (never fading to 0 alpha to expose bare scaffold ground) while pushed
+                // pages glide in from the right; pop mirrors the exact reverse trajectory.
                 enterTransition = {
-                    slideInHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it / 6 } +
-                        scaleIn(tween(Motion.LONG, easing = Motion.Emphasized), initialScale = 0.96f) +
-                        fadeIn(tween(Motion.MEDIUM, easing = Motion.Decelerate))
+                    if (reducedMotion) {
+                        fadeIn(tween(120))
+                    } else {
+                        slideInHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it } +
+                            fadeIn(tween(Motion.SHORT, easing = Motion.Decelerate), initialAlpha = 0.92f)
+                    }
                 },
-                exitTransition = { fadeOut(tween(Motion.MEDIUM)) },
-                popEnterTransition = { fadeIn(tween(Motion.MEDIUM, delayMillis = 40)) },
+                exitTransition = {
+                    if (reducedMotion) {
+                        fadeOut(tween(120), targetAlpha = 0.92f)
+                    } else {
+                        slideOutHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { -it / 5 } +
+                            scaleOut(tween(Motion.LONG, easing = Motion.Emphasized), targetScale = 0.97f) +
+                            fadeOut(tween(Motion.LONG, easing = Motion.Emphasized), targetAlpha = 0.88f)
+                    }
+                },
+                popEnterTransition = {
+                    if (reducedMotion) {
+                        fadeIn(tween(120), initialAlpha = 0.92f)
+                    } else {
+                        slideInHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { -it / 5 } +
+                            scaleIn(tween(Motion.LONG, easing = Motion.Emphasized), initialScale = 0.97f) +
+                            fadeIn(tween(Motion.LONG, easing = Motion.Emphasized), initialAlpha = 0.88f)
+                    }
+                },
                 popExitTransition = {
-                    slideOutHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it / 6 } +
-                        scaleOut(tween(Motion.LONG, easing = Motion.Emphasized), targetScale = 0.96f) +
-                        fadeOut(tween(Motion.MEDIUM, easing = Motion.Accelerate))
+                    if (reducedMotion) {
+                        fadeOut(tween(120))
+                    } else {
+                        slideOutHorizontally(tween(Motion.LONG, easing = Motion.Emphasized)) { it } +
+                            fadeOut(tween(Motion.MEDIUM, easing = Motion.Accelerate), targetAlpha = 0.92f)
+                    }
                 },
             ) {
                 val settings = { nav.navigate(Routes.SETTINGS) }
-                composable(Routes.HOME, enterTransition = { fadeIn() }, exitTransition = { fadeOut() }) { e ->
+                composable(Routes.HOME) { e ->
                     // Back from another tab goes to the assets tab first, as the bar did before.
                     BackHandler(pager.currentPage != Tab.ASSETS.ordinal) { scope.launch { pager.animateScrollToPage(Tab.ASSETS.ordinal) } }
                     // Strokes over a row work the row; everything that is not a row turns the tabs.
@@ -448,6 +500,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                                 onTrend = { nav.navigate(Routes.TREND) },
                                 onSettings = settings,
                                 onRestoreBackup = { nav.navigate("${Routes.SETTINGS}?restore=true") },
+                                onOpenSyncAccount = { nav.navigate(Routes.SYNC_ACCOUNT) },
                                 onAddAccount = { groupId -> nav.navigate(Routes.accountEdit(groupId = groupId)) },
                                 onHealth = { record -> nav.navigate(Routes.health(record)) },
                                 onFood = { record -> nav.navigate(Routes.food(record)) },
@@ -463,6 +516,7 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
                             )
                             Tab.AI -> AssistantScreen(
                                 onEditingChange = { assistantEditing = it },
+                                onSettings = settings,
                                 onOpenSource = { source ->
                                     when (source.kind) {
                                         "note" -> openNote(source.id)

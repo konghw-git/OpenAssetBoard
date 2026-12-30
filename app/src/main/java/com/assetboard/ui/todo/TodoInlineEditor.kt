@@ -63,9 +63,11 @@ import com.assetboard.data.ChecklistItem
 import com.assetboard.data.InlineItem
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoKind
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
 import java.util.UUID
 
 /**
@@ -212,6 +214,7 @@ fun TodoInlineEditor(
     val checklistProgress = if (lines.isNotEmpty()) lines.count { it.done }.toFloat() / lines.size else null
     val threadColor = cs.outline.copy(alpha = 0.34f)
     val doneThreadColor = cs.primary.copy(alpha = 0.50f)
+    val reducedMotion = rememberReducedMotion()
 
     Column(
         modifier
@@ -219,8 +222,8 @@ fun TodoInlineEditor(
             .glass(shape, glass, cs.primary.copy(alpha = 0.05f), elevation = 10.dp)
             .clip(shape)
             .border(1.4.dp, cs.primary.copy(alpha = 0.48f), shape)
-            .animateContentSize()
-            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+            .then(if (reducedMotion) Modifier else Modifier.animateContentSize(Motion.soft()))
+            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
             // The real semantic check control, read-only while editing in place.
@@ -358,9 +361,9 @@ fun TodoInlineEditor(
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 if (lines.isEmpty()) "回车添加检查项" else "回车添加 · 空项回车结束 · 行首退格删除",
@@ -370,50 +373,71 @@ fun TodoInlineEditor(
             )
             if (onOpenDetail != null) {
                 val detailSource = remember { MutableInteractionSource() }
-                Row(
+                Box(
                     Modifier
-                        .heightIn(min = 34.dp)
-                        .pressScale(detailSource, 0.95f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(cs.surfaceContainerHigh)
-                        .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
-                        .clickable(interactionSource = detailSource, indication = LocalIndication.current, role = Role.Button, onClick = onOpenDetail)
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .clickable(interactionSource = detailSource, indication = LocalIndication.current, role = Role.Button, onClick = onOpenDetail),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.OpenInFull, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                    Text("展开详情", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                    Row(
+                        Modifier
+                            .heightIn(min = 34.dp)
+                            .pressScale(detailSource, 0.95f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.surfaceContainerHigh)
+                            .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Outlined.OpenInFull, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                        Text("展开详情", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                    }
                 }
             }
             if (onUndo != null) {
                 val undoSource = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .heightIn(min = 34.dp)
-                        .pressScale(undoSource, 0.95f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(cs.surfaceContainerHigh)
-                        .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
-                        .clickable(interactionSource = undoSource, indication = LocalIndication.current, role = Role.Button, onClick = onUndo)
-                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                        .clickable(interactionSource = undoSource, indication = LocalIndication.current, role = Role.Button, onClick = onUndo),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("撤销", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                    Box(
+                        Modifier
+                            .heightIn(min = 34.dp)
+                            .pressScale(undoSource, 0.95f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.surfaceContainerHigh)
+                            .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
+                            .padding(horizontal = 13.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("撤销", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                    }
                 }
             }
             val saveSource = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .heightIn(min = 34.dp)
-                    .pressScale(saveSource, 0.95f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(cs.primary)
-                    .clickable(interactionSource = saveSource, indication = LocalIndication.current, role = Role.Button, onClick = onDone)
-                    .padding(horizontal = 15.dp, vertical = 6.dp),
+                    .clickable(interactionSource = saveSource, indication = LocalIndication.current, role = Role.Button, onClick = onDone),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
+                Box(
+                    Modifier
+                        .heightIn(min = 34.dp)
+                        .pressScale(saveSource, 0.95f)
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.primary)
+                        .padding(horizontal = 15.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("保存", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
+                }
             }
         }
     }

@@ -3,6 +3,8 @@ package com.assetboard.ui.notes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,18 +57,18 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -81,10 +83,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected as selectedSemantics
@@ -116,11 +118,14 @@ import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.LocalAmbient
+import com.assetboard.ui.components.LocalBackdrop
 import com.assetboard.ui.components.LocalDust
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.PullToCreateBox
 import com.assetboard.ui.components.RecoveryDraftPreview
 import com.assetboard.ui.components.SettingsAction
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.SwipeAction
 import com.assetboard.ui.components.SwipeActionsBox
 import com.assetboard.ui.components.TabHeader
@@ -129,20 +134,26 @@ import com.assetboard.ui.components.UndoMessages
 import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.backdropSource
+import com.assetboard.ui.components.contrastingInkOn
 import com.assetboard.ui.components.dissolvable
 import com.assetboard.ui.components.foldedAway
+import com.assetboard.ui.components.frosted
 import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.rememberAmbient
 import com.assetboard.ui.components.rememberBackdrop
 import com.assetboard.ui.components.rememberPullToCreate
 import com.assetboard.ui.components.rememberReorderState
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.rememberSwipeGroup
 import com.assetboard.ui.components.reorderable
 import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.components.stackUnder
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import com.assetboard.ui.todo.rememberToday
 import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -473,7 +484,6 @@ fun NotesScreen(
                             Modifier.fillMaxSize().scrollIndicator(listState),
                             state = listState,
                             contentPadding = PaddingValues(
-                                top = with(LocalDensity.current) { pull.pulled.toDp() },
                                 bottom = TabPageBottomInset + 84.dp,
                             ),
                             verticalArrangement = Arrangement.Top,
@@ -675,23 +685,39 @@ fun NotesScreen(
                     }
                 }
             }
-            if (selection.isEmpty()) {
-                Row(
+            if (listState.canScrollForward && selection.isEmpty()) {
+                Box(
                     Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = TabPageBottomInset + 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QuickNoteFab(onClick = { quickNoteOpen = true })
-                    PrimaryActionButton(
-                        Icons.Outlined.Edit,
-                        "新建笔记",
-                        newNote,
-                    )
-                }
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(TabPageBottomInset + 72.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                1f to cs.background.copy(alpha = 0.56f),
+                            ),
+                        ),
+                )
             }
-            GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = TabPageBottomInset), backdrop)
+            CompositionLocalProvider(LocalBackdrop provides backdrop) {
+                if (selection.isEmpty()) {
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = TabPageBottomInset + 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        QuickNoteFab(onClick = { quickNoteOpen = true })
+                        PrimaryActionButton(
+                            Icons.Outlined.Edit,
+                            "新建笔记",
+                            newNote,
+                        )
+                    }
+                }
+                GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = TabPageBottomInset), backdrop)
+            }
         }
     }
 
@@ -899,7 +925,7 @@ private fun TopicFilterChip(
         tween(180),
         label = "topicChipBg",
     )
-    val onColor = if (accent.luminance() > 0.5f) Color(0xFF12201C) else Color.White
+    val onColor = contrastingInkOn(accent)
     Box(
         Modifier
             .heightIn(min = 48.dp)
@@ -941,7 +967,7 @@ private fun TopicFilterChip(
             )
             Text(
                 count.toString(),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                 color = if (selected) onColor.copy(alpha = 0.82f) else cs.onSurfaceVariant,
             )
         }
@@ -1014,7 +1040,7 @@ private fun ReviewCard(
             .border(0.75.dp, cs.secondary.copy(alpha = 0.20f), shape)
             .clip(shape)
             .clickable(interactionSource = source, indication = ripple(), onClick = onOpen)
-            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 10.dp),
+            .padding(start = 14.dp, end = 2.dp, top = 2.dp, bottom = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.History, "今日回顾", tint = cs.secondary, modifier = Modifier.size(16.dp))
@@ -1030,11 +1056,11 @@ private fun ReviewCard(
             Spacer(Modifier.width(8.dp))
             Text(
                 ageLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                 color = cs.secondary,
                 maxLines = 1,
             )
-            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Close, "今天不看了", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
@@ -1054,16 +1080,29 @@ private fun ReviewCard(
 @Composable
 private fun DraftBanner(count: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
-    // Glass washed in the tertiary blue, like the page's other notices, not a solid slab.
-    Box(modifier.fillMaxWidth().glass(shape, glass, cs.tertiary.copy(alpha = 0.10f), elevation = 6.dp).clip(shape)) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .pressScale(source, 0.985f)
+            .glass(shape, glass, cs.tertiary.copy(alpha = 0.10f), elevation = 6.dp)
+            .border(0.75.dp, cs.tertiary.copy(alpha = 0.22f), shape)
+            .clip(shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(interactionSource = source, indication = ripple(), onClick = onClick)
+                .padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(Modifier.size(34.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Drafts, null, tint = cs.tertiary, modifier = Modifier.size(18.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("有 $count 份草稿未处理", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                Text("有 $count 份草稿未处理", style = MaterialTheme.typography.titleSmall.merge(NumberStyle), color = cs.onSurface)
                 Text("保存冲突时留下的文字，点开处理", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
@@ -1110,34 +1149,98 @@ private fun DraftsSheet(
     onDiscard: (NoteDraft) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var discarding by remember { mutableStateOf<NoteDraft?>(null) }
-    GlassSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.tertiary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
         Column(
-            Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding(),
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 16.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("未处理的草稿", style = MaterialTheme.typography.titleLarge)
-            Text("这些文字没能存进笔记正文。可以另存成一篇新笔记，或者对照原笔记手动合并。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            SheetHeader(
+                title = "未处理的草稿",
+                subtitle = "这些文字没能存进笔记正文。可以另存成一篇新笔记，或者对照原笔记手动合并。",
+                icon = Icons.Outlined.Drafts,
+                accent = cs.tertiary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
             if (drafts.isEmpty()) {
-                Text("都处理完了", color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp).fillMaxWidth(), textAlign = TextAlign.Center)
+                SheetGroupCard(contentPadding = PaddingValues(vertical = 24.dp, horizontal = 16.dp)) {
+                    Text("都处理完了", color = cs.onSurfaceVariant, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                }
             }
             drafts.forEach { d ->
                 val origin = d.noteId?.let { id -> notes.firstOrNull { it.id == id } }
-                Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(start = 16.dp, end = 6.dp, top = 12.dp)) {
+                SheetGroupCard(contentPadding = PaddingValues(14.dp)) {
+                    Text(
+                        Dates.dateTime(d.createdAt) + " · " + d.reason,
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (origin != null) {
                         Text(
-                            Dates.dateTime(d.createdAt) + " · " + d.reason,
-                            style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(end = 10.dp),
+                            "来自《${origin.title}》",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
-                        if (origin != null) {
-                            Text("来自《${origin.title}》", style = MaterialTheme.typography.labelMedium, color = cs.primary, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    RecoveryDraftPreview(d.id, d.text)
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val discardSource = remember { MutableInteractionSource() }
+                        val pillShape = RoundedCornerShape(50)
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(discardSource, 0.95f)
+                                .clip(pillShape)
+                                .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                                .border(0.65.dp, cs.error.copy(alpha = 0.28f), pillShape)
+                                .clickable(
+                                    interactionSource = discardSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { discarding = d }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("丢弃", style = MaterialTheme.typography.labelLarge, color = cs.error)
                         }
-                        RecoveryDraftPreview(d.id, d.text)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { discarding = d }) { Text("丢弃", color = cs.error) }
-                            if (origin != null) TextButton(onClick = { onOpenNote(origin.id) }) { Text("打开原笔记") }
-                            TextButton(onClick = { onToNote(d) }) { Text("存为新笔记") }
+                        if (origin != null) {
+                            val openSource = remember { MutableInteractionSource() }
+                            OutlinedButton(
+                                onClick = { runAfterHide { onOpenNote(origin.id) } },
+                                interactionSource = openSource,
+                                shape = pillShape,
+                                border = BorderStroke(0.75.dp, cs.primary.copy(alpha = 0.35f)),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).pressScale(openSource, 0.95f),
+                            ) {
+                                Text("打开原笔记", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        val saveSource = remember { MutableInteractionSource() }
+                        Button(
+                            onClick = { runAfterHide { onToNote(d) } },
+                            interactionSource = saveSource,
+                            shape = pillShape,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).pressScale(saveSource, 0.95f),
+                        ) {
+                            Text("存为新笔记", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -1152,7 +1255,7 @@ private fun DraftsSheet(
     }
 }
 
-/** Circular glass quick-capture button placed beside the primary "新建笔记" action. */
+/** Circular frosted glass quick-capture button placed beside the primary "新建笔记" action. */
 @Composable
 private fun QuickNoteFab(onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -1172,8 +1275,8 @@ private fun QuickNoteFab(onClick: () -> Unit) {
         Box(
             Modifier
                 .size(44.dp)
-                .pressScale(source, 0.94f)
-                .glass(CircleShape, glass, tint = cs.primary.copy(alpha = 0.09f), elevation = 8.dp),
+                .pressScale(source, 0.93f)
+                .frosted(LocalBackdrop.current, CircleShape, glass, elevation = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1203,7 +1306,7 @@ private fun TagFilterRailChip(
         tween(180),
         label = "tagRailChipBg",
     )
-    val onColor = if (cs.primary.luminance() > 0.5f) Color(0xFF12201C) else Color.White
+    val onColor = contrastingInkOn(cs.primary)
     Box(
         Modifier
             .heightIn(min = 48.dp)
@@ -1239,7 +1342,7 @@ private fun TagFilterRailChip(
             if (!selected) {
                 Text(
                     tagCount.toString(),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                 )
             }
@@ -1257,15 +1360,17 @@ private fun ActiveTagBanner(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier
             .fillMaxWidth()
+            .pressScale(source, 0.985f)
             .glass(shape, glass, tint = cs.primary.copy(alpha = 0.08f), elevation = 0.dp)
             .border(0.75.dp, cs.primary.copy(alpha = 0.22f), shape)
             .clip(shape)
-            .clickable(onClick = onPickOther)
-            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .clickable(interactionSource = source, indication = ripple(), onClick = onPickOther)
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1280,10 +1385,10 @@ private fun ActiveTagBanner(
         )
         Text(
             "$matchCount 篇",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
             color = cs.onSurfaceVariant,
         )
-        IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Close, "清除标签筛选", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
     }
@@ -1299,91 +1404,149 @@ private fun TagFilterSheet(
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val style = glass
+    val dark = cs.background.luminance() < 0.5f
     var query by rememberSaveable { mutableStateOf("") }
     val q = query.trim().trimStart('#')
     val shown = remember(tags, q) {
         if (q.isEmpty()) tags else tags.filter { it.first.contains(q, ignoreCase = true) }
     }
-    GlassSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 16.dp)
                 .imePadding()
                 .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("按标签筛选", style = MaterialTheme.typography.titleLarge)
-                    Text("共 ${tags.size} 个标签", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                }
-                if (selected != null) {
-                    TextButton(onClick = { onPick(null) }) { Text("清除筛选") }
-                }
-            }
+            SheetHeader(
+                title = "按标签筛选",
+                subtitle = "共 ${tags.size} 个标签",
+                icon = Icons.Outlined.Tag,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+                trailing = {
+                    if (selected != null) {
+                        val clearSource = remember { MutableInteractionSource() }
+                        val pillShape = RoundedCornerShape(50)
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(pillShape)
+                                .clickable(
+                                    interactionSource = clearSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { runAfterHide { onPick(null) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "清除筛选",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.primary,
+                                modifier = Modifier
+                                    .pressScale(clearSource, 0.94f)
+                                    .clip(pillShape)
+                                    .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.10f))
+                                    .border(0.65.dp, cs.primary.copy(alpha = 0.28f), pillShape)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                },
+            )
             if (tags.size > 8) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("找标签") },
                     leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Default.Close, "清空", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(50),
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    colors = glassFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             Column(
                 Modifier
                     .weight(1f, fill = false)
-                    .verticalScrollWithIndicator(rememberScrollState())
-                    .padding(top = 14.dp, bottom = 18.dp),
+                    .verticalScrollWithIndicator(rememberScrollState()),
             ) {
                 if (shown.isEmpty()) {
-                    Text(
-                        "没有匹配的标签",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    )
+                    SheetGroupCard(contentPadding = PaddingValues(vertical = 24.dp, horizontal = 16.dp)) {
+                        Text(
+                            "没有匹配的标签",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        shown.forEach { (tag, count) ->
-                            val isSelected = tag == selected
-                            val chipShape = RoundedCornerShape(50)
-                            val source = remember { MutableInteractionSource() }
-                            val onColor = if (cs.primary.luminance() > 0.5f) Color(0xFF12201C) else Color.White
-                            Row(
-                                Modifier
-                                    .heightIn(min = 38.dp)
-                                    .pressScale(source, 0.96f)
-                                    .clip(chipShape)
-                                    .background(if (isSelected) cs.primary else style.fill)
-                                    .then(if (!isSelected) Modifier.border(0.75.dp, style.cardOutline, chipShape) else Modifier)
-                                    .clickable(interactionSource = source, indication = null) {
-                                        onPick(if (isSelected) null else tag)
+                    SheetGroupCard(contentPadding = PaddingValues(12.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            shown.forEach { (tag, count) ->
+                                val isSelected = tag == selected
+                                val chipShape = RoundedCornerShape(50)
+                                val source = remember { MutableInteractionSource() }
+                                val onColor = contrastingInkOn(cs.primary)
+                                val unselectedFill = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.72f) else cs.surfaceContainer
+                                val unselectedBorder = cs.outlineVariant.copy(alpha = if (dark) 0.45f else 0.65f)
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(chipShape)
+                                        .clickable(
+                                            interactionSource = source,
+                                            indication = LocalIndication.current,
+                                            role = Role.Button,
+                                        ) {
+                                            runAfterHide { onPick(if (isSelected) null else tag) }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 38.dp)
+                                            .pressScale(source, 0.95f)
+                                            .clip(chipShape)
+                                            .background(if (isSelected) cs.primary else unselectedFill)
+                                            .then(if (!isSelected) Modifier.border(0.75.dp, unselectedBorder, chipShape) else Modifier)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "#$tag",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isSelected) onColor else cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 160.dp),
+                                        )
+                                        Text(
+                                            count.toString(),
+                                            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                            color = if (isSelected) onColor.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                                        )
                                     }
-                                    .padding(horizontal = 13.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    "#$tag",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) onColor else cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 160.dp),
-                                )
-                                Text(
-                                    count.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isSelected) onColor.copy(alpha = 0.82f) else cs.onSurfaceVariant,
-                                )
+                                }
                             }
                         }
                     }

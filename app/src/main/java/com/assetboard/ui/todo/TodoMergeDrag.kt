@@ -1,8 +1,8 @@
 package com.assetboard.ui.todo
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -35,10 +35,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -47,19 +55,34 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.assetboard.data.Todo
+import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.theme.NumberStyle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal val LocalTodoMergeDrag = staticCompositionLocalOf<TodoMergeDragState?> { null }
+
+internal data class TodoMergeSettling(
+    val item: Todo,
+    val count: Int,
+    val bounds: Rect,
+    val fromRootTopLeft: Offset,
+    val toRootTopLeft: Offset,
+    val toScale: Float,
+    val merged: Boolean,
+)
 
 /**
  * Root-owned gesture for merging one or more ordinary open todos directly into another open todo
@@ -74,6 +97,7 @@ internal class TodoMergeDragState(
     private val edge: Float,
     private val slop: Float,
     private val maxGrabY: Float,
+    private val maxScrollPxPerSec: Float,
 ) {
     /** The todo held by a long press (even before moving past [slop]). */
     var source by mutableStateOf<Todo?>(null)
@@ -89,6 +113,12 @@ internal class TodoMergeDragState(
     /** The target todo ID the dragged todo(s) will merge into if released now. */
     var targetId by mutableStateOf<String?>(null)
         private set
+    /** Visual-only post-drop settling snapshot (~150ms scale/fade exit after synchronous merge). */
+    var settling by mutableStateOf<TodoMergeSettling?>(null)
+        private set
+    private val settleAnim = Animatable(0f)
+    val settleProgress: Float get() = settleAnim.value
+    var reducedMotion: Boolean = false
     var originalBounds = Rect.Zero
         private set
     var grab = Offset.Zero
@@ -109,8 +139,15 @@ internal class TodoMergeDragState(
 
     private var startPointer = Offset.Zero
     private var scroller: Job? = null
+    private var settleJob: Job? = null
     private var releasedAt = 0L
     private var released: String? = null
+
+    fun cancelSettling() {
+        settleJob?.cancel()
+        settleJob = null
+        settling = null
+    }
 
     fun ownsClick(id: String): Boolean =
         source?.id == id || (released == id && System.nanoTime() - releasedAt < 300_000_000L)
@@ -127,6 +164,7 @@ internal class TodoMergeDragState(
 
     fun start(todo: Todo, point: Offset) {
         val bounds = cards[todo.id] ?: handles[todo.id] ?: return
+        cancelSettling()
         val ids = resolveCarry(todo.id).ifEmpty { listOf(todo.id) }
         originalBounds = bounds
         source = todo
@@ -142,17 +180,22 @@ internal class TodoMergeDragState(
         haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
         scroller?.cancel()
         scroller = scope.launch {
+            var lastNanos = 0L
             while (isActive && source != null) {
-                withFrameNanos { }
+                val dtSec = withFrameNanos { now ->
+                    val dt = if (lastNanos == 0L) (1f / 60f) else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    lastNanos = now
+                    dt
+                }
                 if (!active) continue
                 val vp = viewport ?: continue
-                val speed = when {
+                val factor = when {
                     pointer.x !in vp.left..vp.right -> 0f
-                    pointer.y < vp.top + edge -> -((vp.top + edge - pointer.y) / edge).coerceIn(0f, 1f) * 18f
-                    pointer.y > vp.bottom - edge -> ((pointer.y - vp.bottom + edge) / edge).coerceIn(0f, 1f) * 18f
+                    pointer.y < vp.top + edge -> -((vp.top + edge - pointer.y) / edge).coerceIn(0f, 1f)
+                    pointer.y > vp.bottom - edge -> ((pointer.y - vp.bottom + edge) / edge).coerceIn(0f, 1f)
                     else -> 0f
                 }
-                if (speed != 0f) scroll(speed)
+                if (factor != 0f) scroll(factor * maxScrollPxPerSec * dtSec)
                 updateTarget()
             }
         }
@@ -185,6 +228,8 @@ internal class TodoMergeDragState(
         val wasActive = active
         val into = targetId
         val ids = carriedIds
+        val fromRootTopLeft = pointer - grab
+        val bounds = originalBounds
         scroller?.cancel()
         released = held.id
         releasedAt = System.nanoTime()
@@ -192,12 +237,44 @@ internal class TodoMergeDragState(
         active = false
         carriedIds = emptyList()
         targetId = null
-        if (cancelled) return
-        when {
-            !wasActive -> onHold(held.id)
-            into != null && into in mergeableTargets && into !in ids -> {
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                onMerge(into, ids)
+        val didMerge = !cancelled && wasActive && into != null && into in mergeableTargets && into !in ids
+        if (!cancelled) {
+            when {
+                !wasActive -> onHold(held.id)
+                didMerge -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    onMerge(into!!, ids)
+                }
+            }
+        }
+        if (!reducedMotion && wasActive) {
+            val vp = viewport
+            fun inViewport(r: Rect): Boolean = vp == null || (r.bottom >= vp.top && r.top <= vp.bottom)
+            val toRootTopLeft = if (didMerge) {
+                cards[into!!]?.takeIf(::inViewport)?.let { targetRect ->
+                    Offset(
+                        targetRect.left + (targetRect.width - bounds.width) * 0.5f,
+                        targetRect.center.y - 24f,
+                    )
+                } ?: fromRootTopLeft
+            } else {
+                cards[held.id]?.takeIf(::inViewport)?.topLeft ?: fromRootTopLeft
+            }
+            val toScale = if (didMerge) 0.86f else 0.94f
+            settleJob?.cancel()
+            settling = TodoMergeSettling(
+                item = held,
+                count = ids.size.coerceAtLeast(1),
+                bounds = bounds,
+                fromRootTopLeft = fromRootTopLeft,
+                toRootTopLeft = toRootTopLeft,
+                toScale = toScale,
+                merged = didMerge,
+            )
+            settleJob = scope.launch {
+                settleAnim.snapTo(0f)
+                settleAnim.animateTo(1f, tween(durationMillis = Motion.SHORT, easing = Motion.Emphasized))
+                settling = null
             }
         }
     }
@@ -221,8 +298,10 @@ internal fun rememberTodoMergeDragState(
     val edge = with(density) { 72.dp.toPx() }
     val slop = with(density) { 10.dp.toPx() }
     val maxGrabY = with(density) { 48.dp.toPx() }
-    val state = remember { TodoMergeDragState(scope, haptic, edge, slop, maxGrabY) }
+    val maxScrollPxPerSec = with(density) { 540.dp.toPx() }
+    val state = remember { TodoMergeDragState(scope, haptic, edge, slop, maxGrabY, maxScrollPxPerSec) }
     state.todos = remember(todos) { todos.associateBy { it.id } }
+    state.reducedMotion = rememberReducedMotion()
     state.mergeableSources = mergeableSources
     state.mergeableTargets = mergeableTargets
     state.isBlocked = isBlocked
@@ -231,7 +310,12 @@ internal fun rememberTodoMergeDragState(
     state.onStart = onStart
     state.onHold = onHold
     state.onMerge = onMerge
-    DisposableEffect(state) { onDispose { state.finish(cancelled = true) } }
+    DisposableEffect(state) {
+        onDispose {
+            state.finish(cancelled = true)
+            state.cancelSettling()
+        }
+    }
     return state
 }
 
@@ -287,50 +371,127 @@ internal fun Modifier.todoMergeHandle(todoId: String, enabled: Boolean = true): 
 }
 
 /**
- * Floating compact card preview shown while actively dragging one or more todos to merge into
- * another todo's checklist.
+ * Floating compact Liquid Glass card preview shown while actively dragging one or more todos to
+ * merge into another todo's checklist, preserving the source todo's semantic emblem.
  */
 @Composable
 internal fun TodoMergeDragPreview(state: TodoMergeDragState) {
-    val item = state.source?.takeIf { state.active } ?: return
+    val activeItem = state.source?.takeIf { state.active }
+    val snap = if (activeItem == null) state.settling else null
+    val item = activeItem ?: snap?.item ?: return
+    val isSettling = snap != null
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(16.dp)
+    val reducedMotion = rememberReducedMotion()
+    val shape = RoundedCornerShape(18.dp)
     val cs = MaterialTheme.colorScheme
-    val lift = remember(item.id) { Animatable(0f) }
-    LaunchedEffect(item.id) { lift.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)) }
-    val count = state.carriedIds.size.coerceAtLeast(1)
-    val targetTitle = state.targetId?.let { state.todos[it]?.title?.take(10) }
+    val dark = cs.background.luminance() < 0.5f
+    val glassStyle = glass
+    val lift = remember(item.id) { Animatable(if (reducedMotion || isSettling) 1f else 0f) }
+    LaunchedEffect(item.id, reducedMotion, isSettling) {
+        if (reducedMotion || isSettling) lift.snapTo(1f)
+        else lift.animateTo(1f, Motion.snappy())
+    }
+    val settleP = if (isSettling) state.settleProgress else 0f
+    val bounds = snap?.bounds ?: state.originalBounds
+    val count = snap?.count ?: state.carriedIds.size.coerceAtLeast(1)
+    val targetTitle = if (isSettling) null else state.targetId?.let { state.todos[it]?.title?.take(10) }
+    val activeBorder = snap?.merged ?: (targetTitle != null)
+    val surfaceFill = glassStyle.floatFill.copy(alpha = (glassStyle.floatFill.alpha + 0.10f).coerceAtMost(0.97f))
+    val borderColor = if (activeBorder) {
+        cs.primary.copy(alpha = if (dark) 0.82f else 0.72f)
+    } else {
+        cs.primary.copy(alpha = if (dark) 0.42f else 0.34f)
+    }
+    val shadowElev = if (isSettling) {
+        18.dp * (1f - settleP * 0.7f)
+    } else {
+        8.dp + 10.dp * lift.value
+    }
 
     Column(
         Modifier
             .zIndex(11f)
+            .then(if (isSettling) Modifier.clearAndSetSemantics {} else Modifier)
             .offset {
-                val p = state.pointer - state.grab - state.hostOrigin
+                val p = if (snap != null) {
+                    val rootTopLeft = snap.fromRootTopLeft + (snap.toRootTopLeft - snap.fromRootTopLeft) * settleP
+                    rootTopLeft - state.hostOrigin
+                } else {
+                    state.pointer - state.grab - state.hostOrigin
+                }
                 IntOffset(p.x.roundToInt(), p.y.roundToInt())
             }
-            .width(with(density) { state.originalBounds.width.toDp() }),
+            .width(with(density) { bounds.width.toDp() }),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val s = 1f + 0.03f * lift.value
-                    scaleX = s
-                    scaleY = s
-                    rotationZ = -1.2f * lift.value
+                    if (snap != null) {
+                        val s = 1.028f + (snap.toScale - 1.028f) * settleP
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = -1.0f * (1f - settleP)
+                        alpha = (1f - settleP).coerceIn(0f, 1f)
+                    } else if (!reducedMotion) {
+                        val s = 1f + 0.028f * lift.value
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = -1.0f * lift.value
+                    }
                 }
-                .shadow(8.dp + 10.dp * lift.value, shape, spotColor = cs.primary.copy(alpha = 0.35f))
-                .background(cs.surfaceContainerHigh, shape)
-                .border(1.2.dp, cs.primary.copy(alpha = if (targetTitle != null) 0.72f else 0.35f), shape)
+                .shadow(
+                    shadowElev,
+                    shape,
+                    ambientColor = cs.primary.copy(alpha = 0.25f),
+                    spotColor = cs.primary.copy(alpha = 0.38f),
+                )
+                .clip(shape)
+                .background(surfaceFill)
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = if (dark) 0.08f else 0.36f),
+                            0.5f to Color.Transparent,
+                        ),
+                    )
+                }
+                .border(if (activeBorder) 1.25.dp else 0.85.dp, borderColor, shape)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier
-                    .size(16.dp)
-                    .clip(CheckSquircleShape)
-                    .border(1.5.dp, cs.primary, CheckSquircleShape),
-            )
+            if (item.important) {
+                val errorColor = cs.error
+                Canvas(Modifier.size(18.dp)) {
+                    val side = 13.dp.toPx()
+                    val corner = 3.8.dp.toPx()
+                    val topLeft = Offset((size.width - side) / 2f, (size.height - side) / 2f)
+                    rotate(45f) {
+                        drawRoundRect(
+                            color = errorColor.copy(alpha = 0.12f),
+                            topLeft = topLeft,
+                            size = Size(side, side),
+                            cornerRadius = CornerRadius(corner, corner),
+                        )
+                        drawRoundRect(
+                            color = errorColor,
+                            topLeft = topLeft,
+                            size = Size(side, side),
+                            cornerRadius = CornerRadius(corner, corner),
+                            style = Stroke(width = 1.65.dp.toPx()),
+                        )
+                    }
+                    drawCircle(color = errorColor, radius = 1.3.dp.toPx(), center = center)
+                }
+            } else {
+                Box(
+                    Modifier
+                        .size(17.dp)
+                        .clip(CheckSquircleShape)
+                        .background(cs.primary.copy(alpha = 0.10f))
+                        .border(1.55.dp, cs.primary, CheckSquircleShape),
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Text(
                 item.title,
@@ -344,34 +505,40 @@ internal fun TodoMergeDragPreview(state: TodoMergeDragState) {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "$count 条",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                     fontWeight = FontWeight.SemiBold,
                     color = cs.onPrimary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(cs.primary)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
         }
-        val hint = if (targetTitle != null) {
-            val prefix = if (count > 1) "$count 条并入" else "并入"
-            "$prefix「$targetTitle」"
-        } else {
-            "拖到其他待办上，并入为检查项"
+        if (!isSettling) {
+            val hint = if (targetTitle != null) {
+                val prefix = if (count > 1) "$count 条并入" else "并入"
+                "$prefix「$targetTitle」"
+            } else {
+                "拖到其他待办上，并入为检查项"
+            }
+            val pillShape = RoundedCornerShape(50)
+            val pillBg = if (targetTitle != null) cs.primary else cs.inverseSurface
+            val pillFg = if (targetTitle != null) cs.onPrimary else cs.inverseOnSurface
+            Text(
+                hint,
+                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                fontWeight = FontWeight.SemiBold,
+                color = pillFg,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(start = 12.dp, top = 6.dp)
+                    .shadow(6.dp, pillShape)
+                    .clip(pillShape)
+                    .background(pillBg)
+                    .border(0.65.dp, Color.White.copy(alpha = 0.22f), pillShape)
+                    .padding(horizontal = 11.dp, vertical = 3.5.dp),
+            )
         }
-        Text(
-            hint,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = cs.onPrimary,
-            maxLines = 1,
-            modifier = Modifier
-                .padding(start = 12.dp, top = 6.dp)
-                .shadow(4.dp, RoundedCornerShape(50))
-                .clip(RoundedCornerShape(50))
-                .background(if (targetTitle != null) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.88f))
-                .padding(horizontal = 10.dp, vertical = 3.dp),
-        )
     }
 }

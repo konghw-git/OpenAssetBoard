@@ -1,47 +1,97 @@
 package com.assetboard.reminder
 
-import com.assetboard.domain.AppClock
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Snooze
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.assetboard.data.SettingsStore
+import com.assetboard.data.ThemeMode
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.Dates
+import com.assetboard.domain.todo.Recurrence
+import com.assetboard.domain.todo.TodoViews
+import com.assetboard.ui.components.AmbientPage
+import com.assetboard.ui.components.GlassMode
+import com.assetboard.ui.components.LocalGlassMode
+import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.glassControlSurface
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AssetBoardTheme
+import com.assetboard.ui.theme.NumberStyle
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.lang.ref.WeakReference
 
 /**
  * The full-screen alarm, shown over the lock screen. When it was opened from a boot-time
@@ -74,18 +124,36 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             val theme by container.settings.themeMode.collectAsStateWithLifecycle()
             val upIsRed by container.settings.upIsRed.collectAsStateWithLifecycle()
-            AssetBoardTheme(theme, upIsRed = upIsRed) {
-                val testing = shown?.first?.id == ReminderScheduler.TEST_ID
-                val stop = { act(ReminderActionReceiver.STOP) }
-                val snooze = { act(ReminderActionReceiver.SNOOZE_10) }
-                BackHandler(onBack = if (testing) stop else snooze)
-                AlarmContent(
-                    title = shown?.second.orEmpty(),
-                    testing = testing,
-                    onDone = { act(ReminderActionReceiver.COMPLETE) },
-                    onSnooze = snooze,
-                    onStop = stop,
-                )
+            val glassPref by container.settings.glass.collectAsStateWithLifecycle()
+            val dark = when (theme) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            LaunchedEffect(dark) {
+                val barStyle = if (dark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+            CompositionLocalProvider(
+                LocalGlassMode provides if (glassPref == SettingsStore.GLASS_DEEP) GlassMode.DEEP else GlassMode.CLEAR,
+            ) {
+                AssetBoardTheme(theme, upIsRed = upIsRed) {
+                    val testing = shown?.first?.id == ReminderScheduler.TEST_ID
+                    val stop = { act(ReminderActionReceiver.STOP) }
+                    val snooze = { act(ReminderActionReceiver.SNOOZE_10) }
+                    BackHandler(onBack = if (testing) stop else snooze)
+                    AlarmContent(
+                        title = shown?.second.orEmpty(),
+                        testing = testing,
+                        onDone = { act(ReminderActionReceiver.COMPLETE) },
+                        onSnooze = snooze,
+                        onStop = stop,
+                    )
+                }
             }
         }
     }
@@ -136,34 +204,361 @@ class AlarmActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AlarmContent(title: String, testing: Boolean, onDone: () -> Unit, onSnooze: () -> Unit, onStop: () -> Unit) {
+private fun AlarmContent(
+    title: String,
+    testing: Boolean,
+    onDone: () -> Unit,
+    onSnooze: () -> Unit,
+    onStop: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxSize().background(cs.primaryContainer).safeDrawingPadding().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        // A ring can last five minutes: the clock must not stand still meanwhile.
-        val now by produceState(AppClock.millis()) {
-            while (true) {
-                delay(1_000)
-                value = AppClock.millis()
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
+    // A ring can last five minutes: the clock must not stand still meanwhile.
+    val now by produceState(AppClock.millis()) {
+        while (true) {
+            delay(1_000)
+            value = AppClock.millis()
+        }
+    }
+    val day = remember(now / 60_000L) { TodoViews.localDate(now) }
+    val dateText = remember(day) { "${day.monthValue}月${day.dayOfMonth}日 · ${Recurrence.weekName(day.dayOfWeek)}" }
+    val accent = cs.primary
+    val outerScroll = rememberScrollState()
+    val cardScroll = rememberScrollState()
+    val pillShape = RoundedCornerShape(50)
+    val cardShape = RoundedCornerShape(24.dp)
+
+    AmbientPage {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .verticalScrollWithIndicator(outerScroll)
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                AlarmPulseBadge(accent = accent, dark = dark, reducedMotion = reducedMotion)
+
+                Spacer(Modifier.height(18.dp))
+
+                // Current date & alarm mode capsule
+                Row(
+                    Modifier
+                        .glassControlSurface(pillShape, glass)
+                        .clip(pillShape)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(6.5.dp)
+                            .clip(CircleShape)
+                            .background(if (testing) cs.tertiary else accent),
+                    )
+                    Text(
+                        text = dateText,
+                        style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Text(
+                        text = if (testing) "测试响铃" else "强提醒",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (testing) cs.tertiary else accent,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Bold tabular real-time clock with tight optical tracking
+                Text(
+                    text = Dates.time(now),
+                    style = MaterialTheme.typography.displayLarge.merge(NumberStyle).copy(
+                        fontSize = 76.sp,
+                        lineHeight = 84.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-2.5).sp,
+                    ),
+                    color = cs.onSurface,
+                    maxLines = 1,
+                )
+
+                Spacer(Modifier.height(22.dp))
+
+                // Clean Liquid Glass task hero card with scroll protection for long titles
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .glass(cardShape, glass, tint = accent.copy(alpha = if (dark) 0.06f else 0.03f))
+                        .clip(cardShape)
+                        .drawBehind {
+                            if (size.width > 0f && size.height > 0f) {
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        0f to accent.copy(alpha = if (dark) 0.14f else 0.08f),
+                                        0.45f to Color.Transparent,
+                                    ),
+                                )
+                                drawCircle(
+                                    Brush.radialGradient(
+                                        listOf(accent.copy(alpha = if (dark) 0.16f else 0.09f), Color.Transparent),
+                                        center = Offset(size.width * 0.85f, 0f),
+                                        radius = size.width * 0.65f,
+                                    ),
+                                    radius = size.width * 0.65f,
+                                    center = Offset(size.width * 0.85f, 0f),
+                                )
+                            }
+                        }
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = if (testing) "强提醒预览" else "待办事项",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 168.dp)
+                            .verticalScrollWithIndicator(cardScroll),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title.ifBlank { if (testing) "测试强提醒" else "到点提醒" },
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 31.sp,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                            color = cs.onSurface,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(32.dp))
+
+                if (testing) {
+                    val stopTestSource = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = onStop,
+                        interactionSource = stopTestSource,
+                        shape = pillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .pressScale(stopTestSource, 0.96f),
+                    ) {
+                        Icon(Icons.Outlined.NotificationsOff, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "停止测试响铃",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    val doneSource = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = onDone,
+                        interactionSource = doneSource,
+                        shape = pillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .pressScale(doneSource, 0.96f),
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "完成",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    val snoozeSource = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .pressScale(snoozeSource, 0.96f)
+                            .glassControlSurface(pillShape, glass)
+                            .clip(pillShape)
+                            .clickable(
+                                interactionSource = snoozeSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = onSnooze,
+                            )
+                            .padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Snooze,
+                            contentDescription = null,
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "10 分钟后",
+                            style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    val stopSource = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .pressScale(stopSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                            .clickable(
+                                interactionSource = stopSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = onStop,
+                            )
+                            .padding(horizontal = 22.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.NotificationsOff,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "停止响铃",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
-        Text(Dates.time(now), fontSize = 64.sp, fontWeight = FontWeight.Light, color = cs.onPrimaryContainer)
-        Spacer(Modifier.height(24.dp))
-        Text(title, style = MaterialTheme.typography.headlineSmall, color = cs.onPrimaryContainer, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(64.dp))
-        if (testing) {
-            Button(onClick = onStop, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("停止测试响铃", fontSize = 18.sp) }
-            return@Column
+    }
+}
+
+/** Dual-tone breathing alarm emblem; renders a calm static halo under Reduced Motion. */
+@Composable
+private fun AlarmPulseBadge(accent: Color, dark: Boolean, reducedMotion: Boolean) {
+    val pulseState = if (!reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "alarmPulse")
+        val wave = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "alarmWave",
+        )
+        val swing = transition.animateFloat(
+            initialValue = -7f,
+            targetValue = 7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "bellSwing",
+        )
+        wave to swing
+    } else {
+        null
+    }
+
+    val badgeShape = RoundedCornerShape(22.dp)
+    Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val c = center
+                    val baseR = size.minDimension * 0.34f
+                    if (pulseState != null) {
+                        val p1 = pulseState.first.value
+                        val p2 = (p1 + 0.5f) % 1f
+                        drawCircle(
+                            color = accent.copy(alpha = (1f - p1) * (if (dark) 0.28f else 0.20f)),
+                            radius = baseR + (size.minDimension * 0.16f) * p1,
+                            center = c,
+                        )
+                        drawCircle(
+                            color = accent.copy(alpha = (1f - p2) * (if (dark) 0.24f else 0.17f)),
+                            radius = baseR + (size.minDimension * 0.16f) * p2,
+                            center = c,
+                        )
+                    } else {
+                        drawCircle(
+                            color = accent.copy(alpha = if (dark) 0.16f else 0.11f),
+                            radius = size.minDimension * 0.46f,
+                            center = c,
+                        )
+                    }
+                },
+        )
+        Box(
+            Modifier
+                .size(62.dp)
+                .clip(badgeShape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            accent.copy(alpha = if (dark) 0.34f else 0.22f),
+                            accent.copy(alpha = if (dark) 0.16f else 0.09f),
+                        ),
+                    ),
+                )
+                .border(0.85.dp, accent.copy(alpha = if (dark) 0.48f else 0.32f), badgeShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.NotificationsActive,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier
+                    .size(30.dp)
+                    .graphicsLayer {
+                        rotationZ = pulseState?.second?.value ?: 0f
+                    },
+            )
         }
-        Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("完成", fontSize = 18.sp) }
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(onClick = onSnooze, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onPrimaryContainer)) {
-            Text("10 分钟后", fontSize = 18.sp)
-        }
-        Spacer(Modifier.height(12.dp))
-        TextButton(onClick = onStop) { Text("停止响铃", color = cs.onPrimaryContainer) }
     }
 }

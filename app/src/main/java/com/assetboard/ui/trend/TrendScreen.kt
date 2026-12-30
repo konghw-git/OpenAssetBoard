@@ -3,14 +3,17 @@ package com.assetboard.ui.trend
 import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,14 +41,13 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,8 +60,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,11 +82,13 @@ import com.assetboard.ui.components.ChartRange
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.GroupAvatar
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.MoneyText
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
@@ -88,9 +96,14 @@ import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.glassControlSurface
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
@@ -103,10 +116,17 @@ import kotlin.math.abs
  * stocktake, which groups made the change, and every stocktake. One pick (tap or drag on either
  * chart) is shared by both charts.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit, onOpenAccount: (String, LongRange) -> Unit = { _, _ -> }) {
+fun TrendScreen(
+    onBack: () -> Unit,
+    onOpenStocktake: (String) -> Unit,
+    onNewStocktake: () -> Unit,
+    onOpenAccount: (String, LongRange) -> Unit = { _, _ -> },
+) {
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val groupIcons by container.settings.groupIcons.collectAsStateWithLifecycle()
     val pendingSnapshotUndo by container.repository.pendingSnapshotUndo.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var actionError by remember { mutableStateOf<String?>(null) }
@@ -133,7 +153,7 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text("净值趋势") },
+                title = { Text("净值趋势", fontWeight = FontWeight.Bold) },
                 navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = { StocktakeAction(onNewStocktake) },
                 colors = glassBarColors(),
@@ -143,7 +163,8 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
     ) { padding ->
         val barState = rememberLazyListState()
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).scrollIndicator(barState), state = barState,
+            Modifier.fillMaxSize().padding(padding).scrollIndicator(barState),
+            state = barState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -155,29 +176,38 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
             item { RangeTabs(range) { range = it } }
             item {
                 ChartCard(Modifier.appear(1), "净资产走势", if (period.points.size > 1) "虚线标记期初净资产" else null) {
-                    NetWorthChart(period.points, selected, { selected = it }, Modifier.fillMaxWidth().height(230.dp))
+                    NetWorthChart(period.points, selected, { selected = it }, Modifier.fillMaxWidth().height(234.dp))
                     if (period.points.size > 1) {
                         val index = selected ?: period.points.lastIndex
                         val point = period.points[index]
                         val spacing = AppTheme.spacing
-                        Row(Modifier.fillMaxWidth().padding(top = spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(Modifier.weight(1f)) {
-                                Text(Dates.date(point.snapshot.at), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                                MoneyText(point.netWorth, style = MaterialTheme.typography.titleSmall, showCurrency = true)
+                                Text(Dates.date(point.snapshot.at), style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant)
+                                MoneyText(point.netWorth, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, showCurrency = true)
                             }
-                            IconButton(enabled = index > 0, onClick = { selected = index - 1 }) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一次盘点")
-                            }
-                            IconButton(enabled = index < period.points.lastIndex, onClick = { selected = index + 1 }) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一次盘点")
-                            }
+                            StepperCircleButton(
+                                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                description = "上一次盘点",
+                                enabled = index > 0,
+                                onClick = { selected = index - 1 },
+                            )
+                            StepperCircleButton(
+                                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                description = "下一次盘点",
+                                enabled = index < period.points.lastIndex,
+                                onClick = { selected = index + 1 },
+                            )
                         }
                     }
                 }
             }
             item { Box(Modifier.appear(2)) { BalanceCard(period, selected) { selected = it } } }
             if (period.points.size > 1) {
-                item { Box(Modifier.appear(3)) { ChangeCard(period, ledger, onOpenAccount) } }
+                item { Box(Modifier.appear(3)) { ChangeCard(period, ledger, groupIcons, onOpenAccount) } }
             }
             item { Box(Modifier.appear(4)) { Stocktakes(all, onOpenStocktake) } }
         }
@@ -185,12 +215,81 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
 }
 
 @Composable
+private fun StepperCircleButton(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val source = remember { MutableInteractionSource() }
+    val fill = cs.onSurface.copy(alpha = if (!enabled) 0.03f else if (dark) 0.10f else 0.06f)
+    val rim = cs.outlineVariant.copy(alpha = if (enabled) 0.52f else 0.25f)
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .pressScale(source, 0.92f)
+                .clip(CircleShape)
+                .background(fill)
+                .border(0.65.dp, rim, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                description,
+                tint = if (enabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.size(19.dp),
+            )
+        }
+    }
+}
+
+/** Liquid Glass header capsule chip matching the left [HeaderAction] family. */
+@Composable
 private fun StocktakeAction(onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    TextButton(onClick = onClick, modifier = Modifier.padding(end = AppTheme.spacing.sm)) {
-        Icon(Icons.Rounded.Checklist, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("盘点", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+    val source = remember { MutableInteractionSource() }
+    val chipStyle = glass
+    val pillShape = RoundedCornerShape(50)
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .padding(end = 8.dp)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .height(36.dp)
+                .pressScale(source, 0.94f)
+                .glassControlSurface(pillShape, chipStyle)
+                .clip(pillShape)
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Checklist, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("盘点", style = MaterialTheme.typography.labelLarge, color = cs.primary, maxLines = 1)
+        }
     }
 }
 
@@ -208,6 +307,8 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
+    val reducedMotion = rememberReducedMotion()
+    val shownEnd = if (hidden || reducedMotion) p.end.netWorth else animatedCents(p.end.netWorth, durationMs = 280)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
         Text("净资产 · ${Dates.date(p.end.snapshot.at)} 盘点", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
@@ -221,7 +322,7 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
                 )
             }
             Text(
-                amount(Money.format(p.end.netWorth)),
+                amount(Money.format(shownEnd)),
                 style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
                 color = extra.onHero,
                 maxLines = 1,
@@ -234,10 +335,12 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
             Text(
                 if (p.anchored) "${range.label}内没有新的盘点，这是最近一次的结果"
                 else "已记录第一次盘点，下次盘点后可以比较净资产变化。",
-                color = extra.onHeroMuted, style = MaterialTheme.typography.bodySmall,
+                color = extra.onHeroMuted,
+                style = MaterialTheme.typography.bodySmall,
             )
         } else {
             val c = p.change
+            val shownChange = if (hidden || reducedMotion) c else animatedCents(c, durationMs = 260)
             val changeColor = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.sm),
@@ -260,7 +363,7 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
                         " (" + (if (it >= 0) "+" else "") + String.format(Locale.US, "%.2f", it * 100) + "%)"
                     }.orEmpty()
                     Text(
-                        amount(Money.format(c, signed = true)) + ratio,
+                        amount(Money.format(shownChange, signed = true)) + ratio,
                         color = changeColor,
                         style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     )
@@ -279,7 +382,8 @@ private fun HeadlineContent(p: NetWorthTrend.Period, range: ChartRange) {
             if (p.anchored) {
                 Text(
                     "从${range.label}前最近的一次盘点算起",
-                    color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall,
+                    color = extra.onHeroMuted,
+                    style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(top = 10.dp),
                 )
             }
@@ -322,10 +426,11 @@ private fun BalanceCard(p: NetWorthTrend.Period, selected: Int?, onSelect: (Int?
     val debts = extra.group(3)
     val net = cs.onSurface
     val shown = selected?.let { p.points.getOrNull(it) } ?: p.end
-    ChartCard(Modifier, "资产与负债", "柱子向上是资产、向下是负债，折线是两者相减的净资产") {
+    ChartCard(Modifier, "资产与负债", "柱子向上是资产、向下是负债，曲线是两者相减的净资产") {
         Text(
             if (selected != null) Dates.date(shown.snapshot.at) else "最近一次 · ${Dates.date(shown.snapshot.at)}",
-            style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+            color = cs.onSurfaceVariant,
         )
         Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp)) {
             Legend("资产", shown.assets, assets, Modifier.weight(1f))
@@ -351,14 +456,21 @@ private fun Legend(label: String, cents: Long, color: Color, modifier: Modifier)
 
 /**
  * Where the period's change came from: the start, what assets and debts each added, the end;
- * then the groups behind it, biggest effect first, with smooth expand/collapse and account avatars.
+ * then the groups behind it, biggest effect first, with [GroupAvatar], animated contribution bars,
+ * and an inset rounded sub-well for expanded accounts.
  */
 @Composable
-private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccount: (String, LongRange) -> Unit) {
+private fun ChangeCard(
+    p: NetWorthTrend.Period,
+    ledger: LedgerData?,
+    groupIcons: Map<String, String>,
+    onOpenAccount: (String, LongRange) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
+    val reducedMotion = rememberReducedMotion()
     val sym = LocalCurrency.current.symbol
     val trackColor = cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
     val rawGroups = remember(p, ledger) { ledger?.let { NetWorthTrend.groupChanges(it, p) }.orEmpty() }
@@ -370,7 +482,7 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
     SectionCard(contentPadding = PaddingValues(vertical = 16.dp)) {
         Column(Modifier.padding(horizontal = 18.dp)) {
             Text("变化来自哪里", style = MaterialTheme.typography.titleMedium)
-            Text("${Dates.date(p.start.snapshot.at)} → ${Dates.date(p.end.snapshot.at)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            Text("${Dates.date(p.start.snapshot.at)} → ${Dates.date(p.end.snapshot.at)}", style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             StepRow("期初净资产", p.start.netWorth, null)
             StepRow(if (hidden) "资产变动" else if (p.assetsChange >= 0) "资产增加" else "资产减少", p.assetsChange, p.assetsChange)
@@ -387,75 +499,135 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
             )
             val biggest = groups.maxOf { abs(it.effect) }.coerceAtLeast(1L)
             groups.forEachIndexed { gi, g ->
-                if (gi > 0) RowDivider(startIndent = 18.dp)
+                if (gi > 0) RowDivider(startIndent = 58.dp)
                 val expanded = expandedGroup == g.group.id
-                val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(220), label = "groupExpand")
+                val groupColor = extra.group(g.group.colorIndex)
+                val turn by animateFloatAsState(
+                    if (expanded) 180f else 0f,
+                    if (reducedMotion) snap() else Motion.soft(),
+                    label = "groupExpand",
+                )
                 val effectColor = if (hidden || g.effect == 0L) cs.onSurfaceVariant else extra.signed(g.effect)
+                val targetBarFraction = if (hidden || g.effect == 0L) 0f else (abs(g.effect).toFloat() / biggest).coerceIn(0.03f, 1f)
+                val barFraction by animateFloatAsState(
+                    targetValue = targetBarFraction,
+                    animationSpec = if (reducedMotion) snap() else Motion.soft(),
+                    label = "contributionBar",
+                )
+                val groupRowSource = remember(g.group.id) { MutableInteractionSource() }
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(onClickLabel = if (expanded) "收起账户" else "展开账户") {
+                        .pressScale(groupRowSource, 0.99f)
+                        .clickable(
+                            interactionSource = groupRowSource,
+                            indication = LocalIndication.current,
+                            onClickLabel = if (expanded) "收起账户" else "展开账户",
+                        ) {
                             expandedGroup = if (expanded) null else g.group.id
                         }
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(extra.group(g.group.colorIndex)))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            g.group.name + if (g.group.isLiability) "（负债）" else "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                        GroupAvatar(
+                            group = g.group,
+                            customIconKey = groupIcons[g.group.id],
+                            color = groupColor,
+                            size = 30.dp,
                         )
-                        MoneyText(g.effect, style = MaterialTheme.typography.bodyMedium, color = effectColor, signed = true, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.ExpandMore, null, Modifier.size(20.dp).rotate(turn), tint = cs.onSurfaceVariant)
-                    }
-                    Row(Modifier.padding(start = 16.dp, top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(trackColor)) {
-                            if (!hidden) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(abs(g.effect).toFloat() / biggest)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(effectColor.copy(alpha = 0.72f)),
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    g.group.name + if (g.group.isLiability) "（负债）" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                MoneyText(
+                                    g.effect,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = effectColor,
+                                    signed = true,
+                                    fontWeight = FontWeight.SemiBold,
+                                    showCurrency = true,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Default.ExpandMore, null, Modifier.size(19.dp).rotate(turn), tint = cs.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)).background(trackColor)) {
+                                    if (!hidden && barFraction > 0f) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth(barFraction)
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        listOf(effectColor.copy(alpha = 0.62f), effectColor.copy(alpha = 0.90f)),
+                                                    ),
+                                                ),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    amount(sym + Money.short(g.start)) + " → " + amount(sym + Money.short(g.end)),
+                                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                    color = cs.onSurfaceVariant,
                                 )
                             }
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            amount(sym + Money.short(g.start)) + " → " + amount(sym + Money.short(g.end)),
-                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                            color = cs.onSurfaceVariant,
-                        )
                     }
                 }
                 AnimatedVisibility(
                     visible = expanded && ledger != null,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
                 ) {
                     if (ledger != null) {
                         val accounts = remember(ledger, p, g.group.id, hidden) {
                             val list = NetWorthTrend.accountsInChange(ledger, p, g.group.id)
                             if (hidden) list.sortedBy { it.account.name } else list
                         }
-                        Column(Modifier.padding(bottom = 4.dp)) {
+                        val drawerShape = RoundedCornerShape(14.dp)
+                        val drawerBg = if (dark) cs.surfaceContainerLowest.copy(alpha = 0.78f) else cs.surfaceContainerLow.copy(alpha = 0.92f)
+                        val drawerRim = groupColor.copy(alpha = if (dark) 0.26f else 0.18f)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp)
+                                .clip(drawerShape)
+                                .background(drawerBg)
+                                .border(0.65.dp, drawerRim, drawerShape)
+                                .padding(vertical = 3.dp),
+                        ) {
                             accounts.forEachIndexed { ai, change ->
-                                if (ai > 0) RowDivider(startIndent = 60.dp)
+                                if (ai > 0) RowDivider(startIndent = 56.dp)
                                 val start = change.start?.let { amount(sym + Money.format(ledger.toDisplay(change.account.id, it))) } ?: "未计入"
                                 val end = change.end?.let { amount(sym + Money.format(ledger.toDisplay(change.account.id, it))) } ?: "未计入"
                                 val accountTone = if (hidden || change.effect == 0L) cs.onSurfaceVariant else extra.signed(change.effect)
+                                val itemSource = remember(change.account.id) { MutableInteractionSource() }
                                 ListRow(
                                     title = change.account.name,
                                     subtitle = "$start → $end",
-                                    leading = { AccountAvatar(change.account, extra.group(g.group.colorIndex), size = 32.dp, muted = change.account.isDisabled) },
+                                    modifier = Modifier.pressScale(itemSource, 0.985f),
+                                    leading = { AccountAvatar(change.account, groupColor, size = 30.dp, muted = change.account.isDisabled) },
                                     onClick = { onOpenAccount(change.account.id, p.start.snapshot.at..p.end.snapshot.at) },
-                                    trailing = { MoneyText(change.effect, signed = true, color = accountTone, fontWeight = FontWeight.Medium) },
+                                    interactionSource = itemSource,
+                                    trailing = {
+                                        MoneyText(
+                                            change.effect,
+                                            signed = true,
+                                            showCurrency = true,
+                                            color = accountTone,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -533,13 +705,29 @@ private fun Stocktakes(all: List<NetWorthPoint>, onOpen: (String) -> Unit) {
 @Composable
 private fun EmptyTrend(onNewStocktake: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val badgeShape = RoundedCornerShape(20.dp)
     SectionCard(contentPadding = PaddingValues(28.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(60.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(60.dp)
+                    .clip(badgeShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                cs.primary.copy(alpha = if (dark) 0.28f else 0.18f),
+                                cs.primary.copy(alpha = if (dark) 0.12f else 0.07f),
+                            ),
+                        ),
+                    )
+                    .border(0.75.dp, cs.primary.copy(alpha = 0.30f), badgeShape),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(Icons.Rounded.Checklist, null, tint = cs.primary, modifier = Modifier.size(30.dp))
             }
             Spacer(Modifier.height(14.dp))
-            Text("还没有盘点", style = MaterialTheme.typography.titleMedium)
+            Text("还没有盘点", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
                 "净值曲线只在盘点时记点：每次盘点记下当时所有账户的余额，连起来就是这里的走势。",
                 style = MaterialTheme.typography.bodyMedium,

@@ -206,9 +206,9 @@ internal fun AssetContent(
 
     val labelH = 24.dp
     val changeH = lineDp(11f, fs) + 6.dp
-    val goalH = lineDp(10f, fs) + 8.dp
-    val footerH = if (wide) maxOf(14.dp + lineDp(12f, fs), lineDp(11f, fs) + lineDp(10f, fs) + 4.dp)
-        else maxOf(34.dp, lineDp(10f, fs) + lineDp(11f, fs))
+    val goalH = lineDp(11f, fs) + 8.dp
+    val footerH = if (wide) maxOf(14.dp + lineDp(12f, fs), lineDp(11f, fs) * 2 + 4.dp)
+        else maxOf(34.dp, lineDp(11f, fs) * 2)
     val rowH = lineDp(11f, fs) + 8.dp
     val symbolWidth = (15f * fs * ems(currencySymbol).coerceAtLeast(0.62f)).dp + 2.dp
 
@@ -222,7 +222,7 @@ internal fun AssetContent(
         when {
             size.height < 150.dp -> {
                 val pillW = if (wide) (44f + 24f * fs).dp else 34.dp
-                val lastLine = lineDp(10f, fs)
+                val lastLine = lineDp(11f, fs)
                 val withLast = avail - labelH - lastLine >= lineDp(20f, fs, latin = true)
                 val figFor = { sparkW: Dp ->
                     figure(
@@ -241,7 +241,7 @@ internal fun AssetContent(
                 Row(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                     Column(GlanceModifier.defaultWeight()) {
                         Header(b, hide, upIsRed, currencySymbol, fig, showChange = false, wide = wide)
-                        if (withLast) WText(b.lastStocktakeAt?.let { "上次盘点 " + Dates.relative(it) } ?: "还没有盘点", 10.sp, WColors.auroraMuted)
+                        if (withLast) WText(b.lastStocktakeAt?.let { "上次盘点 " + Dates.relative(it) } ?: "还没有盘点", 11.sp, WColors.auroraMuted)
                     }
                     if (sparkW > 0.dp) {
                         val sparkH = minOf(40.dp, avail - 8.dp)
@@ -365,7 +365,7 @@ private fun Header(
                     11.sp, color, bold = c != 0L && !hide,
                 )
             }
-            if (wide && c != 0L && !hide) WText(" ${b.changeLabel}", 10.sp, WColors.auroraMuted)
+            if (wide && c != 0L && !hide) WText(" ${b.changeLabel}", 11.sp, WColors.auroraMuted)
         }
     }
 }
@@ -375,14 +375,14 @@ private fun Goal(b: Board, hide: Boolean, amount: (String) -> String) {
     val goal = b.goal ?: return
     val p = if (hide) 0f else (b.netWorth.toDouble() / goal).coerceIn(0.0, 1.0).toFloat()
     Row(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        WText("目标 ${amount(Money.short(goal))}", 10.sp, WColors.auroraMuted, modifier = GlanceModifier.padding(end = 8.dp))
+        WText("目标 ${amount(Money.short(goal))}", 11.sp, WColors.auroraMuted, modifier = GlanceModifier.padding(end = 8.dp))
         LinearProgressIndicator(
             progress = p,
             modifier = GlanceModifier.defaultWeight().height(4.dp).cornerRadius(2.dp),
             color = WColors.auroraAccent,
             backgroundColor = WColors.auroraTrack,
         )
-        WText(" " + amount("${(p * 100).toInt()}%"), 10.sp, WColors.auroraAccent, bold = true)
+        WText(" " + amount("${(p * 100).toInt()}%"), 11.sp, WColors.auroraAccent, bold = true)
     }
 }
 
@@ -397,18 +397,18 @@ private fun Footer(b: Board, wide: Boolean, amount: (String) -> String) {
                     .defaultWeight()
                     .cornerRadius(R.dimen.widget_subcard_radius)
                     .background(ImageProvider(R.drawable.widget_tile_tinted))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(GlanceModifier.defaultWeight()) {
-                    WText("资产 ${amount(Money.short(b.assets))} · 负债 ${amount(Money.short(b.debts))}", 10.5.sp, WColors.auroraInk, medium = true)
-                    WText(last?.let { "上次盘点 $it" } ?: "还没有盘点", 9.5.sp, WColors.auroraMuted)
+                    WText("资产 ${amount(Money.short(b.assets))} · 负债 ${amount(Money.short(b.debts))}", 11.sp, WColors.auroraInk, medium = true)
+                    WText(last?.let { "上次盘点 $it" } ?: "还没有盘点", 11.sp, WColors.auroraMuted)
                 }
             }
             Spacer(GlanceModifier.width(8.dp))
         } else {
             Column(GlanceModifier.defaultWeight()) {
-                WText(if (last == null) "还没有" else "上次盘点", 10.sp, WColors.auroraMuted)
+                WText(if (last == null) "还没有" else "上次盘点", 11.sp, WColors.auroraMuted)
                 WText(last ?: "盘点过", 11.sp, WColors.auroraInk, medium = true)
             }
         }

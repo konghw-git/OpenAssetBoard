@@ -1,11 +1,15 @@
 package com.assetboard.ui.overview
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,15 +26,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -62,11 +69,18 @@ import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.MASKED
 import com.assetboard.ui.components.MoneyText
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.RowDivider
-import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.amount
+import com.assetboard.ui.components.animatedCents
+import com.assetboard.ui.components.groupedCardBorder
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetDismiss
+import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlin.math.abs
@@ -224,6 +238,8 @@ private fun PeriodChangeSheet(
     val dark = cs.background.luminance() < 0.5f
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
+    val haptic = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
 
     var selectedKey by rememberSaveable(initialKey) {
         mutableStateOf(tabs.firstOrNull { it.key == initialKey }?.key ?: tabs.first().key)
@@ -233,42 +249,49 @@ private fun PeriodChangeSheet(
     val rows = remember(activeChange, hidden) {
         if (hidden) activeChange.accounts.sortedBy { it.account.name } else activeChange.accounts
     }
+    val rawAccent = if (hidden || activeChange.effect == 0L) cs.primary else extra.signed(activeChange.effect)
+    val sheetAccent by animateColorAsState(rawAccent, tween(Motion.MEDIUM), label = "changeSheetAccent")
     val deltaColor = if (hidden || activeChange.effect == 0L) cs.onSurface else extra.signed(activeChange.effect)
 
-    GlassSheet(onDismissRequest = onDismiss) {
+    val shownEffect = if (hidden || reducedMotion) activeChange.effect else animatedCents(activeChange.effect, durationMs = 260)
+    val shownBaseline = if (hidden || reducedMotion) activeChange.baseline.netWorth else animatedCents(activeChange.baseline.netWorth, durationMs = 260)
+    val shownCurrent = if (hidden || reducedMotion) activeChange.current else animatedCents(activeChange.current, durationMs = 260)
+
+    val cardBg = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.62f) else cs.surfaceContainerLowest
+    val cardBorder = cs.outlineVariant.copy(alpha = if (dark) 0.42f else 0.52f)
+
+    GlassSheet(onDismissRequest = onDismiss, accent = sheetAccent) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val listState = rememberLazyListState()
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .scrollIndicator(listState),
+            state = listState,
             contentPadding = PaddingValues(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             item(key = "header") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant)
-                    }
-                }
+                SheetHeader(
+                    title = title,
+                    icon = Icons.AutoMirrored.Filled.ShowChart,
+                    accent = sheetAccent,
+                    onClose = dismiss,
+                    modifier = Modifier
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 12.dp),
+                )
             }
 
             if (tabs.size > 1) {
                 item(key = "period-strip") {
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(tabs, key = { it.key }) { tab ->
@@ -276,17 +299,19 @@ private fun PeriodChangeSheet(
                             val effect = tab.change.effect
                             val tabTone = if (hidden || effect == 0L) cs.onSurface else extra.signed(effect)
                             val cardShape = RoundedCornerShape(14.dp)
-                            val cardFill = if (isSelected) {
-                                cs.primary.copy(alpha = if (dark) 0.18f else 0.10f)
-                            } else {
-                                cs.surfaceContainerHigh.copy(alpha = if (dark) 0.55f else 0.55f)
-                            }
-                            val cardBorder = if (isSelected) {
-                                cs.primary.copy(alpha = if (dark) 0.72f else 0.60f)
-                            } else {
-                                cs.outlineVariant.copy(alpha = 0.65f)
-                            }
-                            val source = remember { MutableInteractionSource() }
+                            val cardFill by animateColorAsState(
+                                if (isSelected) sheetAccent.copy(alpha = if (dark) 0.20f else 0.11f)
+                                else cardBg,
+                                tween(Motion.SHORT),
+                                label = "periodFill",
+                            )
+                            val borderTone by animateColorAsState(
+                                if (isSelected) sheetAccent.copy(alpha = if (dark) 0.68f else 0.55f)
+                                else cardBorder,
+                                tween(Motion.SHORT),
+                                label = "periodBorder",
+                            )
+                            val source = remember(tab.key) { MutableInteractionSource() }
                             val compactDelta = if (hidden) {
                                 MASKED
                             } else {
@@ -299,16 +324,22 @@ private fun PeriodChangeSheet(
                             }
                             Column(
                                 modifier = Modifier
-                                    .widthIn(min = 86.dp)
+                                    .widthIn(min = 88.dp)
+                                    .heightIn(min = 48.dp)
                                     .pressScale(source, 0.96f)
                                     .clip(cardShape)
                                     .background(cardFill)
-                                    .border(if (isSelected) 1.2.dp else 0.75.dp, cardBorder, cardShape)
+                                    .border(if (isSelected) 1.15.dp else 0.65.dp, borderTone, cardShape)
                                     .clickable(
                                         interactionSource = source,
                                         indication = LocalIndication.current,
                                         role = Role.Tab,
-                                    ) { selectedKey = tab.key }
+                                    ) {
+                                        if (selectedKey != tab.key) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                            selectedKey = tab.key
+                                        }
+                                    }
                                     .semantics { selected = isSelected }
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -317,7 +348,7 @@ private fun PeriodChangeSheet(
                                     text = tab.shortLabel,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (isSelected) cs.primary else cs.onSurfaceVariant,
+                                    color = if (isSelected) sheetAccent else cs.onSurfaceVariant,
                                     maxLines = 1,
                                 )
                                 Text(
@@ -342,152 +373,177 @@ private fun PeriodChangeSheet(
             }
 
             item(key = "summary") {
-                val summaryShape = RoundedCornerShape(18.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .clip(summaryShape)
-                        .background(cs.surfaceContainerHigh.copy(alpha = if (dark) 0.55f else 0.50f))
-                        .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.65f), summaryShape)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        activeTab.interval,
-                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                        color = cs.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
+                Box(Modifier.padding(horizontal = 18.dp).padding(bottom = 12.dp)) {
+                    SheetGroupCard(
+                        modifier = Modifier.animateContentSize(Motion.soft()),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        MoneyText(
-                            cents = activeChange.effect,
-                            signed = true,
-                            showCurrency = true,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = deltaColor,
-                        )
-                        if (!hidden && activeTab.changeRatio != null) {
-                            Pill(
-                                text = NetWorthTrend.formatRatio(activeTab.changeRatio, activeChange.effect),
-                                color = if (activeChange.effect == 0L) cs.onSurfaceVariant else deltaColor,
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                activeTab.interval,
+                                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MoneyText(
+                                    cents = shownEffect,
+                                    signed = true,
+                                    showCurrency = true,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = deltaColor,
+                                )
+                                if (!hidden && activeTab.changeRatio != null) {
+                                    Pill(
+                                        text = NetWorthTrend.formatRatio(activeTab.changeRatio, activeChange.effect),
+                                        color = if (activeChange.effect == 0L) cs.onSurfaceVariant else deltaColor,
+                                    )
+                                }
+                            }
+                            val sym = if (hidden) "" else currency.symbol
+                            Text(
+                                text = "净资产 $sym${amount(Money.format(shownBaseline))} → $sym${amount(Money.format(shownCurrent))}",
+                                style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
                             )
                         }
                     }
-                    val sym = if (hidden) "" else currency.symbol
-                    Text(
-                        text = "净资产 $sym${amount(Money.format(activeChange.baseline.netWorth))} → $sym${amount(Money.format(activeChange.current))}",
-                        style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
-                        color = cs.onSurfaceVariant,
-                    )
                 }
             }
 
-            item(key = "accounts") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (rows.isNotEmpty()) {
-                        Text(
-                            "变动账户 · ${rows.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                    }
-                    SectionCard(contentPadding = PaddingValues(0.dp)) {
-                        if (rows.isEmpty()) {
+            if (rows.isEmpty()) {
+                item(key = "accounts-empty") {
+                    Box(Modifier.padding(horizontal = 18.dp)) {
+                        SheetGroupCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp)) {
                             Text(
                                 "与该基准盘点相比，各账户余额均无变化。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = cs.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                        } else {
-                            rows.forEachIndexed { index, row ->
-                                if (index > 0) RowDivider(startIndent = 56.dp)
-                                val id = row.account.id
-                                val colorIndex = ledger.groupById[row.account.groupId]?.colorIndex ?: 0
-                                val from = row.start?.let { amount(Money.format(ledger.toDisplay(id, it))) } ?: "未计入"
-                                val to = row.end?.let { amount(Money.format(ledger.toDisplay(id, it))) } ?: "未计入"
-                                val label = when {
-                                    row.start == null -> "新增计入"
-                                    row.end == null -> "移出统计"
-                                    ledger.isLiability(id) -> "欠款"
-                                    else -> "余额"
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onOpenAccount(id, activeChange) }
-                                        .heightIn(min = 52.dp)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AccountAvatar(row.account, extra.group(colorIndex), size = 30.dp)
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            row.account.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            "$label · $from → $to",
-                                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    MoneyText(
-                                        cents = row.effect,
-                                        signed = true,
-                                        showCurrency = true,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (hidden || row.effect == 0L) cs.onSurface else extra.signed(row.effect),
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        null,
-                                        tint = cs.onSurfaceVariant.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                        }
+                    }
+                }
+            } else {
+                item(key = "accounts-heading") {
+                    Text(
+                        "变动账户 · ${rows.size}",
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(horizontal = 22.dp)
+                            .padding(bottom = 6.dp),
+                    )
+                }
+                itemsIndexed(rows, key = { _, row -> "change-${row.account.id}" }) { index, row ->
+                    val isFirst = index == 0
+                    val isLast = index == rows.lastIndex
+                    val itemShape = RoundedCornerShape(
+                        topStart = if (isFirst) 18.dp else 0.dp,
+                        topEnd = if (isFirst) 18.dp else 0.dp,
+                        bottomStart = if (isLast) 18.dp else 0.dp,
+                        bottomEnd = if (isLast) 18.dp else 0.dp,
+                    )
+                    val id = row.account.id
+                    val colorIndex = ledger.groupById[row.account.groupId]?.colorIndex ?: 0
+                    val from = row.start?.let { amount(Money.format(ledger.toDisplay(id, it))) } ?: "未计入"
+                    val to = row.end?.let { amount(Money.format(ledger.toDisplay(id, it))) } ?: "未计入"
+                    val label = when {
+                        row.start == null -> "新增计入"
+                        row.end == null -> "移出统计"
+                        ledger.isLiability(id) -> "欠款"
+                        else -> "余额"
+                    }
+                    val rowSource = remember(id) { MutableInteractionSource() }
+                    Column(
+                        Modifier
+                            .then(if (reducedMotion) Modifier else Modifier.animateItem(placementSpec = Motion.soft()))
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .clip(itemShape)
+                            .background(cardBg)
+                            .groupedCardBorder(
+                                isFirst = isFirst,
+                                isLast = isLast,
+                                borderWidth = 0.65.dp,
+                                color = cardBorder,
+                                cornerRadius = 18.dp,
+                            ),
+                    ) {
+                        if (!isFirst) RowDivider(startIndent = 56.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(rowSource, 0.985f)
+                                .clickable(
+                                    interactionSource = rowSource,
+                                    indication = LocalIndication.current,
+                                ) { onOpenAccount(id, activeChange) }
+                                .heightIn(min = 54.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AccountAvatar(row.account, extra.group(colorIndex), size = 30.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    row.account.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "$label · $from → $to",
+                                    style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
+                            Spacer(Modifier.width(10.dp))
+                            MoneyText(
+                                cents = row.effect,
+                                signed = true,
+                                showCurrency = true,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hidden || row.effect == 0L) cs.onSurface else extra.signed(row.effect),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                null,
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
             }
 
             item(key = "done") {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(14.dp))
+                val doneSource = remember { MutableInteractionSource() }
                 Button(
-                    onClick = onDismiss,
+                    onClick = dismiss,
                     shape = RoundedCornerShape(50),
+                    interactionSource = doneSource,
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = cs.primaryContainer,
-                        contentColor = cs.onPrimaryContainer,
+                        containerColor = cs.onSurface.copy(alpha = if (dark) 0.09f else 0.06f),
+                        contentColor = cs.onSurface,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .heightIn(min = 48.dp),
+                        .padding(horizontal = 18.dp)
+                        .heightIn(min = 48.dp)
+                        .pressScale(doneSource, 0.97f),
                 ) {
                     Text("完成", fontWeight = FontWeight.SemiBold)
                 }

@@ -57,6 +57,10 @@ enum class GlassMode(val label: String) { CLEAR("清透"), DEEP("深色") }
 
 val LocalGlassMode = staticCompositionLocalOf { GlassMode.CLEAR }
 
+/** High-contrast foreground ink for arbitrary accent surfaces across light and dark themes. */
+fun contrastingInkOn(bg: Color): Color =
+    if (bg.luminance() > 0.45f) Color(0xFF0E1A16) else Color.White
+
 /**
  * The content card has a single outline. A floating control has a denser fill, a lit rim and
  * a blurred backdrop so its label stays legible over scrolling text.
@@ -297,7 +301,11 @@ fun Modifier.ambientSlice(a: Ambient): Modifier = composed {
 @Stable
 class Backdrop internal constructor(internal val layer: GraphicsLayer) {
     internal var origin by mutableStateOf(Offset.Zero)
+    internal var isRecording: Boolean = false
 }
+
+/** The active page [Backdrop] for floating toolbars, pills and controls to frost against. */
+val LocalBackdrop = compositionLocalOf<Backdrop?> { null }
 
 @Composable
 fun rememberBackdrop(): Backdrop {
@@ -309,7 +317,12 @@ fun rememberBackdrop(): Backdrop {
 fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
     .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
     .drawWithContent {
-        backdrop.layer.record { this@drawWithContent.drawContent() }
+        backdrop.isRecording = true
+        try {
+            backdrop.layer.record { this@drawWithContent.drawContent() }
+        } finally {
+            backdrop.isRecording = false
+        }
         drawLayer(backdrop.layer)
     }
 
@@ -346,10 +359,11 @@ fun Modifier.frosted(backdrop: Backdrop?, shape: Shape, style: GlassStyle, blur:
                 }
             }
             clipPath(path) {
-                if (canBlur && blurEffect != null) {
+                val liveBackdrop = backdrop?.takeIf { canBlur && blurEffect != null && !it.isRecording }
+                if (liveBackdrop != null && blurEffect != null) {
                     blurred.renderEffect = blurEffect
                     blurred.record(size.toIntSize()) {
-                        translate(backdrop!!.origin.x - origin.x, backdrop.origin.y - origin.y) { drawLayer(backdrop.layer) }
+                        translate(liveBackdrop.origin.x - origin.x, liveBackdrop.origin.y - origin.y) { drawLayer(liveBackdrop.layer) }
                     }
                     drawLayer(blurred)
                     drawRect(style.floatFill)

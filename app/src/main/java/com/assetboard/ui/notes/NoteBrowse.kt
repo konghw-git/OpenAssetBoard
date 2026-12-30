@@ -1,7 +1,9 @@
 package com.assetboard.ui.notes
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,10 +56,13 @@ import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.EntrySearch
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.RowDivider
-import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.SheetCloseButton
+import com.assetboard.ui.components.SheetGroupCard
 import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.components.snippet
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.flow.map
 
 private val WHITESPACE_SPLIT = Regex("\\s+")
@@ -153,7 +158,14 @@ fun NoteSearchScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
  * typed. A page of the diary's extract sheet, so there is never a dialog over the sheet.
  */
 @Composable
-fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, onPick: (Note) -> Unit, modifier: Modifier = Modifier) {
+fun NotePicker(
+    notes: List<Note>,
+    topics: List<NoteTopic>,
+    onBack: () -> Unit,
+    onPick: (Note) -> Unit,
+    modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
+) {
     var q by rememberSaveable { mutableStateOf("") }
     val cs = MaterialTheme.colorScheme
     val shown = remember(notes, q) {
@@ -164,7 +176,15 @@ fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, o
         Row(verticalAlignment = Alignment.CenterVertically) {
             HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回勾选", onBack)
             Spacer(Modifier.width(4.dp))
-            Text("追加到哪篇笔记？", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "追加到哪篇笔记？",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            if (onClose != null) {
+                SheetCloseButton(onClick = onClose, description = "关闭")
+            }
         }
         OutlinedTextField(
             q, { q = it }, singleLine = true, placeholder = { Text("搜索笔记") },
@@ -184,18 +204,24 @@ fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, o
             )
         } else {
             val barState = rememberLazyListState()
-            SectionCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                LazyColumn(Modifier.heightIn(max = 420.dp).scrollIndicator(barState), state = barState) {
+            SheetGroupCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
+                LazyColumn(Modifier.heightIn(max = 400.dp).scrollIndicator(barState), state = barState) {
                     itemsIndexed(shown, key = { _, n -> n.id }) { index, n ->
                         if (index > 0) RowDivider(startIndent = 44.dp)
                         val topic = topics.firstOrNull { it.id == n.topicId }
                         val dotColor = topicColor(topics, topic?.id)
+                        val rowSource = remember { MutableInteractionSource() }
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { onPick(n) }
+                                .pressScale(rowSource, 0.985f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    interactionSource = rowSource,
+                                    indication = LocalIndication.current,
+                                ) { onPick(n) }
                                 .heightIn(min = 54.dp)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -206,14 +232,29 @@ fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, o
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    n.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Text(
                                     listOf(topic?.name ?: "未归类", whenLabel(n.updatedAt)).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                    color = cs.onSurfaceVariant,
                                 )
                             }
                             if (n.pinned) {
-                                Icon(Icons.Filled.PushPin, "已置顶", tint = cs.secondary, modifier = Modifier.size(15.dp))
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(cs.primary.copy(alpha = 0.11f))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Filled.PushPin, "已置顶", tint = cs.primary, modifier = Modifier.size(13.dp))
+                                }
                             }
                         }
                     }
@@ -222,7 +263,6 @@ fun NotePicker(notes: List<Note>, topics: List<NoteTopic>, onBack: () -> Unit, o
         }
     }
 }
-
 
 /** The title a note extracted from [date] gets when none is typed. */
 fun extractTitle(date: java.time.LocalDate): String = "${dayLabel(date)} 日记摘录"

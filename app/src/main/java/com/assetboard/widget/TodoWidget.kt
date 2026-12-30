@@ -120,10 +120,11 @@ internal fun TodoContent(
                     WText("今天", if (compact) 15.sp else 17.sp, WColors.ink, bold = true)
                     if (rows.isNotEmpty()) {
                         Spacer(GlanceModifier.width(6.dp))
+                        val chipHPad = if (compact) 6.dp else 7.dp
                         if (remaining == 0) {
-                            Chip("全部完成", WColors.primary, R.drawable.widget_chip_primary, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
+                            Chip("全部完成", WColors.primary, R.drawable.widget_chip_primary, size = 11.sp, horizontalPad = chipHPad, verticalPad = 1.dp)
                         } else {
-                            Chip("剩 $remaining 项", WColors.primary, R.drawable.widget_chip_primary, size = 10.sp, horizontalPad = 7.dp, verticalPad = 1.dp)
+                            Chip("剩 $remaining 项", WColors.primary, R.drawable.widget_chip_primary, size = 11.sp, horizontalPad = chipHPad, verticalPad = 1.dp)
                         }
                     }
                 }
@@ -134,7 +135,7 @@ internal fun TodoContent(
                     progress.showDual -> Countdowns.dateLabel(today, today) + " · 细项 ${progress.itemDone}/${progress.itemTotal}"
                     else -> Countdowns.dateLabel(today, today) + " · 已完成 $done/${rows.size}"
                 }
-                WText(sub, 10.5.sp, WColors.muted)
+                WText(sub, 11.sp, WColors.muted)
             }
             RoundButton(
                 icon = R.drawable.ic_w_add,
@@ -253,7 +254,7 @@ private fun TodoRow(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (badge != null) {
                             WText(
-                                badge.text.replace(" · ", " "), 10.5.sp,
+                                badge.text.replace(" · ", " "), 11.sp,
                                 when (badge.tone) {
                                     DateBadge.Tone.ALERT -> WColors.alert
                                     DateBadge.Tone.WARN -> WColors.warn
@@ -262,8 +263,8 @@ private fun TodoRow(
                                 medium = badge.tone != DateBadge.Tone.PLAIN, maxLines = 1,
                             )
                         }
-                        if (badge != null && meta.isNotEmpty()) WText(" · ", 10.5.sp, WColors.faint)
-                        if (meta.isNotEmpty()) WText(meta, 10.5.sp, WColors.muted)
+                        if (badge != null && meta.isNotEmpty()) WText(" · ", 11.sp, WColors.faint)
+                        if (meta.isNotEmpty()) WText(meta, 11.sp, WColors.muted)
                     }
                 }
             }
@@ -274,7 +275,7 @@ private fun TodoRow(
                 text = "$checkDone/$checkTotal",
                 color = if (checkDone == checkTotal) WColors.primary else WColors.muted,
                 chip = if (checkDone == checkTotal) R.drawable.widget_chip_primary else R.drawable.widget_chip_muted,
-                size = 10.sp,
+                size = 11.sp,
                 bold = checkDone == checkTotal,
                 horizontalPad = 6.dp,
                 verticalPad = 1.dp,

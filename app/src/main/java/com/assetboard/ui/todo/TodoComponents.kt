@@ -3,10 +3,16 @@ package com.assetboard.ui.todo
 import java.time.ZonedDateTime
 import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.rememberReducedMotion
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -42,8 +48,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -55,16 +63,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
@@ -73,12 +85,12 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StickyNote2
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -119,10 +131,16 @@ import com.assetboard.domain.todo.TodoStamp
 import com.assetboard.domain.todo.TodoStampKind
 import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.components.DatePickDialog
+import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.SwipeActionsBox
 import com.assetboard.ui.components.SwipeGroup
 import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -226,25 +244,36 @@ fun CheckCircle(
     checklistProgress: Float? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
         if (checked) 1f else 0.94f,
-        spring(dampingRatio = 0.48f, stiffness = Spring.StiffnessMediumLow),
+        if (reducedMotion) snap() else Motion.snappy(),
         label = "check",
     )
-    val fill by animateColorAsState(if (checked) cs.primary else Color.Transparent, tween(200), label = "fill")
-    val uncheckedAlpha by animateFloatAsState(if (checked) 0f else 1f, tween(160), label = "uncheckedAlpha")
+    val fill by animateColorAsState(
+        if (checked) cs.primary else Color.Transparent,
+        if (reducedMotion) snap() else tween(200),
+        label = "fill",
+    )
+    val uncheckedAlpha by animateFloatAsState(
+        if (checked) 0f else 1f,
+        if (reducedMotion) snap() else tween(160),
+        label = "uncheckedAlpha",
+    )
     val shownProgress by animateFloatAsState(
         (checklistProgress ?: 0f).coerceIn(0f, 1f),
-        tween(360),
+        if (reducedMotion) snap() else tween(360),
         label = "checkProgress",
     )
     // The burst runs only on a tick made while on screen, not for a box composed already checked.
     val burst = remember { Animatable(1f) }
     var seen by remember { mutableStateOf(checked) }
-    LaunchedEffect(checked) {
-        if (checked && !seen) {
+    LaunchedEffect(checked, reducedMotion) {
+        if (checked && !seen && !reducedMotion) {
             burst.snapTo(0f)
             burst.animateTo(1f, tween(520, easing = Motion.Decelerate))
+        } else {
+            burst.snapTo(1f)
         }
         seen = checked
     }
@@ -496,8 +525,8 @@ fun CheckCircle(
             ) {
                 AnimatedVisibility(
                     checked,
-                    enter = scaleIn(spring(dampingRatio = 0.42f)) + fadeIn(),
-                    exit = fadeOut(),
+                    enter = if (reducedMotion) EnterTransition.None else scaleIn(Motion.snappy()) + fadeIn(tween(Motion.SHORT)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(Motion.SHORT)),
                 ) {
                     Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(15.dp))
                 }
@@ -1042,19 +1071,37 @@ internal fun TodoDragHandle(
         label = "dragHandleTint",
     )
     Box(
-        modifier
-            .size(width = 32.dp, height = 30.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
+        Modifier
+            .layout { measurable, _ ->
+                val touchW = 46.dp.roundToPx()
+                val touchH = 48.dp.roundToPx()
+                val layoutW = 32.dp.roundToPx()
+                val layoutH = 30.dp.roundToPx()
+                val p = measurable.measure(Constraints.fixed(touchW, touchH))
+                layout(layoutW, layoutH) {
+                    p.placeRelative((layoutW - touchW) / 2, (layoutH - touchH) / 2)
+                }
+            }
+            .heightIn(min = 48.dp)
+            .widthIn(min = 46.dp)
+            .then(modifier)
             .semantics { contentDescription = "拖动排序：$label" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            Icons.Outlined.DragHandle,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(17.dp),
-        )
+        Box(
+            Modifier
+                .size(width = 32.dp, height = 30.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.DragHandle,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(17.dp),
+            )
+        }
     }
 }
 
@@ -1161,12 +1208,25 @@ private val CheckPointShape = RoundedCornerShape(10.dp)
 @Composable
 private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: ((String) -> Unit)?) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     val dust = LocalDust.current
     val density = LocalDensity.current
     val hidden = dust?.isHidden(checklistKey(item.id)) == true
-    val scale by animateFloatAsState(if (item.done) 1f else 0.86f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium), label = "node")
-    val fill by animateColorAsState(if (item.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f), tween(200), label = "nodeFill")
-    val into by animateColorAsState(if (item.done) cs.primary.copy(alpha = 0.55f) else cs.outline.copy(alpha = 0.42f), tween(260), label = "thread")
+    val scale by animateFloatAsState(
+        if (item.done) 1f else 0.86f,
+        if (reducedMotion) snap() else Motion.snappy(),
+        label = "node",
+    )
+    val fill by animateColorAsState(
+        if (item.done) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f),
+        if (reducedMotion) snap() else tween(200),
+        label = "nodeFill",
+    )
+    val into by animateColorAsState(
+        if (item.done) cs.primary.copy(alpha = 0.55f) else cs.outline.copy(alpha = 0.42f),
+        if (reducedMotion) snap() else tween(260),
+        label = "thread",
+    )
     val rest = cs.outline.copy(alpha = 0.42f)
     val source = remember { MutableInteractionSource() }
     val nodeMidY = CheckPointTopPad + (10f * density.fontScale).dp
@@ -1206,7 +1266,11 @@ private fun CheckNode(item: ChecklistItem, above: Dp, last: Boolean, onToggle: (
                 .border(if (item.done) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
             contentAlignment = Alignment.Center,
         ) {
-            androidx.compose.animation.AnimatedVisibility(item.done, enter = scaleIn(spring(dampingRatio = 0.4f)) + fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(
+                item.done,
+                enter = if (reducedMotion) EnterTransition.None else scaleIn(Motion.snappy()) + fadeIn(tween(Motion.SHORT)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(Motion.SHORT)),
+            ) {
                 Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
             }
         }
@@ -1282,7 +1346,7 @@ internal fun ChecklistStampBadge(stamp: TodoStamp, label: String, inline: Boolea
             Spacer(Modifier.width(2.5.dp))
             Text(
                 text,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp).merge(NumberStyle),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp).merge(NumberStyle),
                 color = cs.primary,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -1302,13 +1366,13 @@ internal fun ChecklistStampBadge(stamp: TodoStamp, label: String, inline: Boolea
                     if (stamp.kind == TodoStampKind.EDITED) Icons.Outlined.Edit else Icons.Outlined.Schedule,
                     contentDescription = null,
                     tint = color,
-                    modifier = Modifier.size(10.5.dp),
+                    modifier = Modifier.size(11.dp),
                 )
                 Spacer(Modifier.width(3.dp))
             }
             Text(
                 text,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp).merge(NumberStyle),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp).merge(NumberStyle),
                 color = color,
                 maxLines = 1,
                 softWrap = false,
@@ -1375,6 +1439,7 @@ internal fun DateChip(badge: DateBadge, singleLineFullWidth: Boolean = false, mo
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimePickDialog(
     initial: LocalTime?,
@@ -1384,20 +1449,143 @@ fun TimePickDialog(
     title: String = "提醒时刻",
     clearLabel: String = "不提醒",
 ) {
-    val t = initial ?: LocalTime.of(9, 0)
-    val state = rememberTimePickerState(t.hour, t.minute, is24Hour = true)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { TimePicker(state) },
-        confirmButton = { TextButton(onClick = { onPick(LocalTime.of(state.hour, state.minute)) }) { Text("确定") } },
-        dismissButton = {
-            Row {
-                if (onClear != null) TextButton(onClick = onClear) { Text(clearLabel, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("取消") }
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    var seed by remember { mutableStateOf(initial ?: LocalTime.of(9, 0)) }
+    var presetKey by remember { mutableIntStateOf(0) }
+    val state = key(presetKey) { rememberTimePickerState(seed.hour, seed.minute, is24Hour = true) }
+    val selectedTime = LocalTime.of(state.hour, state.minute)
+
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = title,
+                subtitle = "当前已选 ${timeLabel(selectedTime)} · 到点准时提醒",
+                icon = Icons.Outlined.Schedule,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                QuickTimes.forEach { qt ->
+                    SelectionPill(
+                        label = timeLabel(qt),
+                        selected = selectedTime == qt,
+                        tabular = true,
+                        onClick = {
+                            seed = qt
+                            presetKey++
+                        },
+                    )
+                }
             }
-        },
-    )
+
+            SheetGroupCard(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = state)
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onClear != null) {
+                    val clearSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .pressScale(clearSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                            .border(0.75.dp, cs.error.copy(alpha = if (dark) 0.42f else 0.28f), pillShape)
+                            .clickable(
+                                interactionSource = clearSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) { runAfterHide { onClear() } }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            clearLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.error,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                    )
+                }
+
+                val confirmSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { runAfterHide { onPick(LocalTime.of(state.hour, state.minute)) } },
+                    interactionSource = confirmSource,
+                    shape = pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(confirmSource, 0.96f),
+                ) {
+                    Text(
+                        "确定",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** The times offered as one tap; any other goes through the clock face. */
@@ -1414,9 +1602,9 @@ private sealed interface DayChoice {
 }
 
 /**
- * Emerald-themed Liquid Glass selection pill replacing muddy M3 [FilterChip]s across todo dialogs
- * and compact filter bars: crisp primaryContainer fill & hairline accent ring when selected,
- * quiet tonal surface when off, and tactile pressScale feedback.
+ * Emerald-themed Liquid Glass selection pill replacing muddy M3 [FilterChip]s across todo sheets,
+ * quick-add rows and compact filter bars: crisp primaryContainer fill & hairline accent ring when
+ * selected, quiet tonal surface when off, optional leading [icon], and tactile [pressScale] feedback.
  */
 @Composable
 internal fun SelectionPill(
@@ -1424,6 +1612,7 @@ internal fun SelectionPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
     tint: Color? = null,
     tabular: Boolean = false,
 ) {
@@ -1453,32 +1642,51 @@ internal fun SelectionPill(
     }
     Box(
         modifier
-            .heightIn(min = 36.dp)
-            .pressScale(source, 0.96f)
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .clip(shape)
-            .background(bg)
-            .border(if (selected) 1.2.dp else 0.75.dp, borderColor, shape)
             .semantics { this.selected = selected }
-            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp),
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = if (tabular) MaterialTheme.typography.labelLarge.merge(NumberStyle) else MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-        )
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .pressScale(source, 0.96f)
+                .clip(shape)
+                .background(bg)
+                .border(if (selected) 1.2.dp else 0.75.dp, borderColor, shape)
+                .padding(horizontal = 12.5.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (icon != null) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = if (selected) fg else (tint ?: cs.onSurfaceVariant),
+                    modifier = Modifier.size(14.5.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = label,
+                style = if (tabular) MaterialTheme.typography.labelLarge.merge(NumberStyle) else MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 /**
- * 安排时间: the day (quick ones, a date picker, someday, no day) and, once there is a day, the
- * time of day, which is when the reminder goes off. Nothing changes until 确定. [current] and
- * [currentTime] are the todo's own when there is one; for several at once ([batch]) the time
- * starts as 保持原时间. [allowSomeday] and [allowClear] are false for repeat sources.
+ * 安排时间: Liquid Glass bottom sheet for picking the plan day (quick presets, calendar picker,
+ * someday, or clear) and reminder time (quick presets or inline expandable clock dial without
+ * stacked dialog nesting). Nothing commits until 确定.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RescheduleDialog(
     today: LocalDate,
@@ -1490,79 +1698,259 @@ fun RescheduleDialog(
     currentTime: LocalTime? = null,
     batch: Boolean = false,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     var day by remember { mutableStateOf<DayChoice?>(current?.let { DayChoice.On(it) }) }
-    var time by remember { mutableStateOf(if (batch) TimeChange.Keep else currentTime?.let { TimeChange.At(it) } ?: TimeChange.Clear) }
-    var picking by remember { mutableStateOf<String?>(null) }
+    var time by remember {
+        mutableStateOf(
+            if (batch) TimeChange.Keep else currentTime?.let { TimeChange.At(it) } ?: TimeChange.Clear,
+        )
+    }
+    var pickingDate by remember { mutableStateOf(false) }
+    var customClockOpen by remember { mutableStateOf(false) }
+    var clockSeed by remember {
+        mutableStateOf((time as? TimeChange.At)?.time ?: currentTime ?: LocalTime.of(9, 0))
+    }
+    var presetKey by remember { mutableIntStateOf(0) }
+    val clockState = key(presetKey) {
+        rememberTimePickerState(clockSeed.hour, clockSeed.minute, is24Hour = true)
+    }
     val date = (day as? DayChoice.On)?.date
     val quickDates = remember(today) { distinctQuickDates(today) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("安排时间", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("哪天", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    LaunchedEffect(customClockOpen, clockState.hour, clockState.minute) {
+        if (customClockOpen) {
+            time = TimeChange.At(LocalTime.of(clockState.hour, clockState.minute))
+            if (day !is DayChoice.On) day = DayChoice.On(today)
+        }
+    }
+
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = "安排时间",
+                subtitle = if (batch) "批量调整所选待办的计划日与提醒" else "设定计划日期与到点提醒时刻",
+                icon = Icons.Outlined.CalendarMonth,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
+
+            SheetGroupCard {
+                Text(
+                    "哪天",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     quickDates.forEach { (q, d) ->
-                        SelectionPill(q.label, selected = date == d, onClick = { day = DayChoice.On(d) })
+                        SelectionPill(
+                            label = q.label,
+                            selected = date == d,
+                            onClick = { day = DayChoice.On(d) },
+                        )
                     }
                     val custom = date != null && quickDates.none { it.second == date }
                     SelectionPill(
-                        if (custom) TodoViews.shortDate(date!!, today) else "选日期…",
+                        label = if (custom) TodoViews.shortDate(date!!, today) else "选日期…",
                         selected = custom,
-                        onClick = { picking = "date" },
+                        icon = Icons.Outlined.CalendarToday,
+                        onClick = { pickingDate = true },
                         tabular = custom,
                     )
-                    if (allowSomeday) SelectionPill("以后再说", selected = day == DayChoice.Someday, onClick = { day = DayChoice.Someday })
-                    if (allowClear) SelectionPill("不定日期", selected = day == DayChoice.Clear, onClick = { day = DayChoice.Clear })
+                    if (allowSomeday) {
+                        SelectionPill(
+                            label = "以后再说",
+                            selected = day == DayChoice.Someday,
+                            onClick = {
+                                day = DayChoice.Someday
+                                customClockOpen = false
+                            },
+                        )
+                    }
+                    if (allowClear) {
+                        SelectionPill(
+                            label = "不定日期",
+                            selected = day == DayChoice.Clear,
+                            onClick = {
+                                day = DayChoice.Clear
+                                customClockOpen = false
+                            },
+                        )
+                    }
                 }
-                // A time needs a day: picking one first puts the todo on today.
-                Text("几点 · 到点提醒", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            }
+
+            SheetGroupCard {
+                Text(
+                    "几点 · 到点提醒",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     fun choose(t: TimeChange) {
+                        customClockOpen = false
                         time = t
-                        if (t is TimeChange.At && date == null) day = DayChoice.On(today)
+                        if (t is TimeChange.At) {
+                            clockSeed = t.time
+                            presetKey++
+                            if (date == null) day = DayChoice.On(today)
+                        }
                     }
-                    if (batch) SelectionPill("保持原时间", selected = time == TimeChange.Keep, onClick = { choose(TimeChange.Keep) })
-                    SelectionPill("不定时", selected = time == TimeChange.Clear, onClick = { choose(TimeChange.Clear) })
-                    QuickTimes.forEach { t ->
-                        SelectionPill(timeLabel(t), selected = time == TimeChange.At(t), onClick = { choose(TimeChange.At(t)) }, tabular = true)
+                    if (batch) {
+                        SelectionPill(
+                            label = "保持原时间",
+                            selected = !customClockOpen && time == TimeChange.Keep,
+                            onClick = { choose(TimeChange.Keep) },
+                        )
                     }
-                    val other = (time as? TimeChange.At)?.time?.takeIf { it !in QuickTimes }
                     SelectionPill(
-                        other?.let(::timeLabel) ?: "其他时间…",
+                        label = "不定时",
+                        selected = !customClockOpen && time == TimeChange.Clear,
+                        onClick = { choose(TimeChange.Clear) },
+                    )
+                    QuickTimes.forEach { qt ->
+                        SelectionPill(
+                            label = timeLabel(qt),
+                            selected = !customClockOpen && time == TimeChange.At(qt),
+                            onClick = { choose(TimeChange.At(qt)) },
+                            tabular = true,
+                        )
+                    }
+                    val other = (time as? TimeChange.At)?.time?.takeIf { it !in QuickTimes || customClockOpen }
+                    SelectionPill(
+                        label = other?.let(::timeLabel) ?: "其他时间…",
                         selected = other != null,
-                        onClick = { picking = "time" },
+                        icon = Icons.Outlined.Schedule,
+                        onClick = {
+                            if (!customClockOpen) {
+                                val target = (time as? TimeChange.At)?.time ?: currentTime ?: LocalTime.of(9, 0)
+                                if (clockState.hour != target.hour || clockState.minute != target.minute) {
+                                    clockSeed = target
+                                    presetKey++
+                                }
+                            }
+                            customClockOpen = !customClockOpen
+                        },
                         tabular = other != null,
                     )
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = day != null,
-                shape = RoundedCornerShape(50),
-                onClick = {
-                    when (val d = day) {
-                        is DayChoice.On -> onPick(d.date, false, time)
-                        DayChoice.Someday -> onPick(null, true, TimeChange.Clear)
-                        DayChoice.Clear -> onPick(null, false, TimeChange.Clear)
-                        null -> Unit
+
+                AnimatedVisibility(
+                    visible = customClockOpen,
+                    enter = if (reducedMotion) EnterTransition.None else expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TimePicker(state = clockState)
                     }
-                },
-            ) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
-    when (picking) {
-        "date" -> DatePickDialog(initial = date ?: today, maxDate = null, onDismiss = { picking = null }, onPick = { picking = null; day = DayChoice.On(it) })
-        "time" -> TimePickDialog(
-            initial = (time as? TimeChange.At)?.time ?: currentTime,
-            title = "几点",
-            onDismiss = { picking = null },
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                    )
+                }
+
+                val confirmSource = remember { MutableInteractionSource() }
+                Button(
+                    enabled = day != null,
+                    onClick = {
+                        val chosenDay = day ?: return@Button
+                        runAfterHide {
+                            when (chosenDay) {
+                                is DayChoice.On -> onPick(chosenDay.date, false, time)
+                                DayChoice.Someday -> onPick(null, true, TimeChange.Clear)
+                                DayChoice.Clear -> onPick(null, false, TimeChange.Clear)
+                            }
+                        }
+                    },
+                    interactionSource = confirmSource,
+                    shape = pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(confirmSource, 0.96f),
+                ) {
+                    Text(
+                        "确定",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+
+    if (pickingDate) {
+        DatePickDialog(
+            initial = date ?: today,
+            maxDate = null,
+            onDismiss = { pickingDate = false },
             onPick = {
-                picking = null
-                time = TimeChange.At(it)
-                if (date == null) day = DayChoice.On(today)
+                pickingDate = false
+                day = DayChoice.On(it)
             },
         )
     }

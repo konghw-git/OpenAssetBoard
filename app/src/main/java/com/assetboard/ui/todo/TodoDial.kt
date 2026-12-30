@@ -1,26 +1,13 @@
 package com.assetboard.ui.todo
 
-import com.assetboard.ui.components.glass
-import com.assetboard.ui.components.LocalAmbient
-import com.assetboard.ui.components.rim
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,9 +18,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,13 +33,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.runtime.key
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -60,7 +47,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,10 +74,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -93,21 +88,34 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.assetboard.data.TodoData
 import com.assetboard.domain.Habit
 import com.assetboard.domain.todo.TodoView
 import com.assetboard.domain.todo.TodoViews
+import com.assetboard.ui.components.LocalAmbient
+import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.iconVector
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rim
 import com.assetboard.ui.components.tint
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -118,8 +126,8 @@ private const val GAP_DEG = 2.4f
 
 /**
  * The five smart views as one ring of curved segments with Today anchored at 12 o'clock and
- * the new-todo button in the middle. Each label aligns cleanly with its segment, its foot toward
- * the middle like the numbers on a dial; a tap picks the segment under it.
+ * the new-todo button in the middle. Every segment label stays upright and horizontal for effortless
+ * Chinese reading while keeping its position along the dial; tapping picks the segment under it.
  */
 @Composable
 internal fun ViewRing(
@@ -135,36 +143,91 @@ internal fun ViewRing(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
     val outer = size / 2
     val band = outer * 0.46f
     val inner = outer - band
     val spin = 0f
-    val grow = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { grow.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 220f)) }
-    val fills = viewOrder.map { v -> animateFloatAsState(if (selected == ViewKey.of(v)) 1f else 0f, tween(280), label = "fill").value }
+
+    // Play the ring entrance once per saved screen state instead of re-spinning whenever
+    // the ring scrolls off-screen and back into the LazyColumn viewport.
+    var entered by rememberSaveable { mutableStateOf(false) }
+    val grow = remember { Animatable(if (entered || reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            entered = true
+            grow.snapTo(1f)
+        } else if (!entered) {
+            entered = true
+            grow.animateTo(1f, Motion.soft())
+        } else {
+            grow.snapTo(1f)
+        }
+    }
+
+    var pressedIndex by remember { mutableStateOf<Int?>(null) }
+    val fills = viewOrder.map { v ->
+        animateFloatAsState(
+            if (selected == ViewKey.of(v)) 1f else 0f,
+            if (reducedMotion) snap() else tween(Motion.MEDIUM, easing = Motion.Emphasized),
+            label = "fill",
+        ).value
+    }
+    val presses = viewOrder.indices.map { i ->
+        animateFloatAsState(
+            if (pressedIndex == i) 1f else 0f,
+            if (reducedMotion) snap() else Motion.snappy(),
+            label = "sectorPress",
+        ).value
+    }
     val base = cs.surfaceContainer
-    val shade = Color.Black.copy(alpha = 0.06f)
+    val dark = cs.background.luminance() < 0.5f
+    val shade = Color.Black.copy(alpha = if (dark) 0.14f else 0.05f)
     // On a page with colour behind it the wedges are glass too.
     val glassy = if (LocalAmbient.current != null) glass else null
+    val latestOnSelect by rememberUpdatedState(onSelect)
 
     Box(
         modifier
             .size(size)
-            .graphicsLayer { val k = 0.6f + 0.4f * grow.value; scaleX = k; scaleY = k; alpha = grow.value.coerceIn(0f, 1f); rotationZ = (1f - grow.value) * -40f },
+            .graphicsLayer {
+                val p = grow.value
+                val k = 0.90f + 0.10f * p
+                scaleX = k
+                scaleY = k
+                alpha = p.coerceIn(0f, 1f)
+                rotationZ = (1f - p) * -10f
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(
             Modifier
                 .size(size)
                 .pointerInput(size) {
-                    detectTapGestures { p ->
+                    fun sectorAt(p: Offset): Int? {
                         val c = Offset(this.size.width / 2f, this.size.height / 2f)
                         val dist = (p - c).getDistance()
-                        if (dist < inner.toPx() || dist > outer.toPx() + 6.dp.toPx()) return@detectTapGestures
+                        if (dist < inner.toPx() || dist > outer.toPx() + 6.dp.toPx()) return null
                         val deg = Math.toDegrees(atan2((p.y - c.y).toDouble(), (p.x - c.x).toDouble())).toFloat()
-                        val i = (((deg - (-126f + spin)) % 360f + 360f) % 360f / 72f).toInt().coerceIn(0, 4)
-                        onSelect(ViewKey.of(viewOrder[i]))
+                        return (((deg - (-126f + spin)) % 360f + 360f) % 360f / 72f).toInt().coerceIn(0, 4)
                     }
+                    detectTapGestures(
+                        onPress = { p ->
+                            val hit = sectorAt(p)
+                            pressedIndex = hit
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                pressedIndex = null
+                            }
+                        },
+                        onTap = { p ->
+                            val hit = sectorAt(p) ?: return@detectTapGestures
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            latestOnSelect(ViewKey.of(viewOrder[hit]))
+                        },
+                    )
                 },
         ) {
             val c = center
@@ -172,8 +235,8 @@ internal fun ViewRing(
             viewOrder.forEachIndexed { i, v ->
                 val style = viewStyles.getValue(v)
                 val start = -126f + 72f * i + spin + GAP_DEG / 2
-                val pop = 4.dp.toPx() * fills[i]
-                val path = sectorPath(c, r, outer.toPx() - 4.dp.toPx() + pop, start, 72f - GAP_DEG, 7.dp.toPx())
+                val pop = 4.dp.toPx() * fills[i] - 1.8.dp.toPx() * presses[i]
+                val path = sectorPath(c, r, outer.toPx() - 4.dp.toPx() + pop, start, 72f - GAP_DEG, 7.5.dp.toPx())
                 translate(top = 1.5.dp.toPx()) { drawPath(path, shade) }
                 if (glassy != null) {
                     drawPath(path, glassy.fill)
@@ -182,24 +245,51 @@ internal fun ViewRing(
                     drawPath(path, base)
                 }
                 if (fills[i] > 0f) {
-                    drawPath(path, Brush.linearGradient(listOf(style.start, style.end), start = Offset(0f, 0f), end = Offset(this.size.width, this.size.height)), alpha = fills[i])
+                    drawPath(
+                        path,
+                        Brush.linearGradient(
+                            listOf(style.start, style.end),
+                            start = Offset.Zero,
+                            end = Offset(this.size.width, this.size.height),
+                        ),
+                        alpha = fills[i],
+                    )
+                }
+                if (presses[i] > 0.01f) {
+                    drawPath(
+                        path,
+                        if (fills[i] > 0.5f) Color.White.copy(alpha = 0.12f * presses[i])
+                        else style.start.copy(alpha = (if (dark) 0.22f else 0.12f) * presses[i]),
+                    )
                 }
             }
         }
         viewOrder.forEachIndexed { i, v ->
+            val key = ViewKey.of(v)
             SegmentLabel(
-                v, d, today, fills[i],
-                Modifier
+                v = v,
+                d = d,
+                today = today,
+                fill = fills[i],
+                modifier = Modifier
                     .offset {
                         val mid = Math.toRadians((-90.0 + 72.0 * i + spin))
-                        val rr = (inner + band / 2 - 2.dp).toPx()
+                        val rr = (inner + band * 0.5f + 1.5.dp * fills[i] - 0.8.dp * presses[i]).toPx()
                         IntOffset((rr * cos(mid)).roundToInt(), (rr * sin(mid)).roundToInt())
                     }
-                    .graphicsLayer { rotationZ = 72f * i + spin }
+                    .graphicsLayer {
+                        val s = 1f - 0.055f * presses[i]
+                        scaleX = s
+                        scaleY = s
+                    }
                     .semantics {
                         contentDescription = v.label
                         role = Role.Tab
-                        this.selected = selected == ViewKey.of(v)
+                        this.selected = selected == key
+                        onClick {
+                            latestOnSelect(key)
+                            true
+                        }
                     },
             )
         }
@@ -231,33 +321,60 @@ private fun sectorPath(c: Offset, r: Float, rr: Float, start: Float, sweep: Floa
     }
 }
 
-/** Icon and count over the name, white once the segment is filled. */
+/** Upright horizontal icon, tabular count and Chinese view label centered in its sector. */
 @Composable
 private fun SegmentLabel(v: TodoView, d: TodoData?, today: LocalDate, fill: Float, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val style = viewStyles.getValue(v)
     val n = remember(v, d, today) { d?.let { TodoViews.count(v, it.todos, today) } ?: 0 }
     val overdue = remember(v, d, today) {
         v == TodoView.TODAY && d != null && d.todos.any { TodoViews.isOpen(it) && TodoViews.isOverdue(it, today) }
     }
+    val iconUnselected = if (dark) lerp(style.start, Color.White, 0.22f) else style.end
     val fg = lerp(cs.onSurface, Color.White, fill)
-    // Line boxes trimmed to the glyphs, so the two lines sit together in the middle of the band
-    // instead of the icon riding its outer edge and the name its inner one.
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    // Line boxes trimmed to the glyphs, so the two lines sit compactly in the middle of the band.
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.5.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(style.icon, null, tint = lerp(style.end, Color.White, fill), modifier = Modifier.size(14.dp))
+            Icon(style.icon, null, tint = lerp(iconUnselected, Color.White, fill), modifier = Modifier.size(14.dp))
             if (v != TodoView.LOGBOOK) {
                 Spacer(Modifier.width(3.dp))
-                AnimatedContent(n, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "count") {
-                    Text(it.toString(), fontSize = ringSp(13f), fontWeight = FontWeight.Bold, color = fg, style = TightLines)
+                AnimatedContent(
+                    n,
+                    transitionSpec = {
+                        if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                        else fadeIn(tween(Motion.SHORT)) togetherWith fadeOut(tween(Motion.SHORT))
+                    },
+                    label = "count",
+                ) { count ->
+                    Text(
+                        count.toString(),
+                        fontSize = ringSp(13f),
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        style = TightTabularLines,
+                    )
                 }
             }
             if (overdue) {
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(2.5.dp))
                 Box(Modifier.size(6.dp).clip(CircleShape).background(if (fill > 0.5f) Color.White else cs.error))
             }
         }
-        Text(ringLabel(v), fontSize = ringSp(11f), color = lerp(cs.onSurfaceVariant, Color.White.copy(alpha = 0.9f), fill), maxLines = 1, softWrap = false, style = TightLines)
+        Text(
+            ringLabel(v),
+            fontSize = ringSp(11f),
+            fontWeight = if (fill > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
+            color = lerp(cs.onSurfaceVariant, Color.White.copy(alpha = 0.94f), fill),
+            maxLines = 1,
+            softWrap = false,
+            style = TightLines,
+        )
     }
 }
 
@@ -266,6 +383,8 @@ private val TightLines = TextStyle(
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
+
+private val TightTabularLines = TightLines.merge(NumberStyle)
 
 /** Two characters, the same weight as the others; the full name stays in the content description. */
 private fun ringLabel(v: TodoView): String = if (v == TodoView.SOMEDAY) "以后" else v.label
@@ -287,20 +406,39 @@ private const val MAX_RING_FONT_SCALE = 1.15f
 internal fun DialHub(done: Int, total: Int, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
-    val shown by animateFloatAsState(if (total == 0) 0f else done.toFloat() / total, tween(700), label = "progress")
-    val turn by animateFloatAsState(if (open) 45f else 0f, spring(dampingRatio = 0.6f), label = "turn")
+    val reducedMotion = rememberReducedMotion()
+    val shown by animateFloatAsState(
+        if (total == 0) 0f else done.toFloat() / total,
+        if (reducedMotion) snap() else tween(Motion.LONG, easing = Motion.Emphasized),
+        label = "progress",
+    )
+    val turn by animateFloatAsState(
+        if (open) 45f else 0f,
+        if (reducedMotion) snap() else Motion.snappy(),
+        label = "turn",
+    )
     val source = remember { MutableInteractionSource() }
-    val track = cs.outlineVariant
+    val track = cs.outlineVariant.copy(alpha = 0.72f)
     val accent = cs.primary
     Box(
         modifier
-            .pressScale(source, 0.9f)
+            .pressScale(source, 0.91f)
             .drawBehind {
                 val stroke = 4.dp.toPx()
                 val inset = stroke / 2
                 val arc = Size(size.width - stroke, size.height - stroke)
                 drawArc(track, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
-                if (shown > 0f) drawArc(Brush.sweepGradient(listOf(accent.copy(alpha = 0.6f), accent, accent.copy(alpha = 0.6f))), -90f, 360f * shown, false, Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
+                if (shown > 0f) {
+                    drawArc(
+                        Brush.sweepGradient(listOf(accent.copy(alpha = 0.65f), accent, accent.copy(alpha = 0.65f))),
+                        -90f,
+                        360f * shown,
+                        false,
+                        Offset(inset, inset),
+                        arc,
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                }
             }
             .padding(8.dp)
             .shadow(12.dp, CircleShape, ambientColor = extra.heroStart, spotColor = extra.heroStart)
@@ -314,9 +452,27 @@ internal fun DialHub(done: Int, total: Int, open: Boolean, modifier: Modifier, o
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Rounded.Add, if (open) "收起新待办" else "新待办", tint = extra.onHero, modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = turn })
-            AnimatedContent(if (open) "收起" else "新待办", transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "hubLabel") {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = extra.onHero.copy(alpha = 0.9f), maxLines = 1)
+            Icon(
+                Icons.Rounded.Add,
+                if (open) "收起新待办" else "新待办",
+                tint = extra.onHero,
+                modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = turn },
+            )
+            AnimatedContent(
+                if (open) "收起" else "新待办",
+                transitionSpec = {
+                    if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                    else fadeIn(tween(Motion.SHORT)) togetherWith fadeOut(tween(Motion.SHORT))
+                },
+                label = "hubLabel",
+            ) { label ->
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = extra.onHero.copy(alpha = 0.92f),
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -325,12 +481,10 @@ internal fun DialHub(done: Int, total: Int, open: Boolean, modifier: Modifier, o
 // ---------------------------------------------------------------- the habit battery
 
 /**
- * The daily habits as the cells of an upright battery. Each tap charges a cell; holding one floats
- * its rubric beside the battery until the finger lifts. A rest day taken before rest days were
- * retired ([skipped]) still takes its cell out of the count. The battery's positive terminal cap
- * doubles as the 每日/满格 customize button ([onCustomize]) and lights up solid primary when full.
- * Fewer habits keep their cells at a comfortable height instead of stretching them over the whole
- * body.
+ * The daily habits as the cells of an upright Liquid Glass battery. Each tap charges a cell; holding
+ * one floats its rubric beside the battery until the finger lifts. A rest day taken before rest days
+ * were retired ([skipped]) still takes its cell out of the count. The battery's positive terminal
+ * cap doubles as the 每日/满格 customize button ([onCustomize]) and lights up solid primary when full.
  */
 @Composable
 internal fun HabitBattery(
@@ -342,37 +496,70 @@ internal fun HabitBattery(
     skipped: Set<String> = emptySet(),
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val glassStyle = glass
     val level = habits.count { it.key in checked }
     val total = habits.count { it.key !in skipped || it.key in checked }
     val full = total > 0 && level == total
-    val edge = if (full) cs.primary else cs.outlineVariant
     val body = RoundedCornerShape(18.dp)
-    Column(modifier) {
-        BatteryCapButton(
-            full = full,
-            edge = edge,
-            onClick = onCustomize,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(cs.surfaceContainer, body)
-                .clip(body)
-                .border(1.dp, edge, body)
-                .padding(4.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
-        ) {
-            habits.forEach { h ->
-                key(h.key) {
-                    val on = h.key in checked
-                    HabitCell(
-                        h, on, rest = !on && h.key in skipped, Modifier.weight(1f, fill = false).fillMaxWidth().height(MaxCell),
-                    ) { onToggle(h) }
+    val bodyTint = if (full) cs.primary.copy(alpha = if (dark) 0.10f else 0.05f) else Color.Unspecified
+    val rimColor = if (full) cs.primary.copy(alpha = if (dark) 0.62f else 0.52f) else glassStyle.cardOutline
+
+    BoxWithConstraints(modifier) {
+        val count = habits.size.coerceAtLeast(1)
+        val availForCells = maxHeight - 22.dp - 8.dp - (3.dp * (count - 1).coerceAtLeast(0))
+        val perCell = availForCells / count
+        val labelFontSize = if (perCell < 24.dp) 11.5.sp else 12.5.sp
+
+        Column(Modifier.matchParentSize()) {
+            Spacer(Modifier.height(22.dp))
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .glass(body, glassStyle, tint = bodyTint)
+                    .clip(body)
+                    .then(
+                        if (full) Modifier.border(1.dp, rimColor, body) else Modifier,
+                    )
+                    .padding(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+            ) {
+                habits.forEach { h ->
+                    key(h.key) {
+                        val on = h.key in checked
+                        HabitCell(
+                            h = h,
+                            on = on,
+                            rest = !on && h.key in skipped,
+                            labelFontSize = labelFontSize,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .height(MaxCell),
+                        ) { onToggle(h) }
+                    }
                 }
             }
         }
+        BatteryCapButton(
+            full = full,
+            rimColor = rimColor,
+            onClick = onCustomize,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(min = 88.dp)
+                .layout { measurable, constraints ->
+                    val capTouchH = 48.dp.roundToPx()
+                    val safeBottomH = 26.dp.roundToPx()
+                    val p = measurable.measure(
+                        constraints.copy(minHeight = capTouchH, maxHeight = capTouchH),
+                    )
+                    layout(p.width, safeBottomH) {
+                        p.placeRelative(0, safeBottomH - capTouchH)
+                    }
+                },
+        )
     }
 }
 
@@ -380,97 +567,124 @@ internal fun HabitBattery(
 private val MaxCell = 44.dp
 
 /**
- * The battery's positive terminal cap, flush with the top edge of the shell: tapping opens the
- * habit editor ([onClick]). Lights up solid primary when every active habit is checked ([full]).
+ * The battery's positive terminal cap, flush with the top edge of the glass shell: tapping opens
+ * the habit editor ([onClick]). Lights up solid primary when every active habit is checked ([full]).
  */
 @Composable
 private fun BatteryCapButton(
     full: Boolean,
-    edge: Color,
+    rimColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    val dark = cs.background.luminance() < 0.5f
+    val style = glass
     val source = remember { MutableInteractionSource() }
     val capShape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)
-    val bg = when {
-        full -> cs.primary
-        dark -> cs.surfaceContainerHigh
-        else -> cs.surfaceContainerHighest
-    }
+    val bg = if (full) cs.primary else style.fill
     val fg = if (full) cs.onPrimary else cs.onSurfaceVariant
-    Row(
-        modifier
-            .height(22.dp)
-            .widthIn(min = 66.dp)
-            .pressScale(source, 0.93f)
-            .clip(capShape)
-            .background(bg)
-            .drawWithContent {
-                drawContent()
-                if (!full) {
-                    val stroke = 1.dp.toPx()
-                    val half = stroke / 2f
-                    val r = (9.dp.toPx() - half).coerceAtLeast(0f)
-                    val path = Path().apply {
-                        moveTo(half, size.height)
-                        lineTo(half, half + r)
-                        arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
-                        lineTo(size.width - half - r, half)
-                        arcTo(Rect(size.width - half - 2 * r, half, size.width - half, half + 2 * r), 270f, 90f, false)
-                        lineTo(size.width - half, size.height)
-                    }
-                    drawPath(path, edge, style = Stroke(width = stroke))
-                }
-            }
-            .clickable(
-                interactionSource = source,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = "自定义每日打卡",
-                onClick = onClick,
-            )
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier.clickable(
+            interactionSource = source,
+            indication = null,
+            role = Role.Button,
+            onClickLabel = "自定义每日打卡",
+            onClick = onClick,
+        ),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Text(
-            if (full) "满格" else "每日",
-            fontSize = ringSp(11.5f),
-            fontWeight = FontWeight.SemiBold,
-            color = fg,
-            style = TightLines,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Spacer(Modifier.width(3.dp))
-        Icon(Icons.Rounded.Tune, null, tint = fg, modifier = Modifier.size(11.dp))
+        Row(
+            Modifier
+                .padding(bottom = 4.dp)
+                .height(22.dp)
+                .widthIn(min = 68.dp)
+                .pressScale(source, 0.93f)
+                .clip(capShape)
+                .background(bg)
+                .drawWithContent {
+                    drawContent()
+                    if (!full) {
+                        val stroke = 0.75.dp.toPx()
+                        val half = stroke / 2f
+                        val r = (9.dp.toPx() - half).coerceAtLeast(0f)
+                        val path = Path().apply {
+                            moveTo(half, size.height)
+                            lineTo(half, half + r)
+                            arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
+                            lineTo(size.width - half - r, half)
+                            arcTo(Rect(size.width - half - 2 * r, half, size.width - half, half + 2 * r), 270f, 90f, false)
+                            lineTo(size.width - half, size.height)
+                        }
+                        drawPath(path, rimColor, style = Stroke(width = stroke))
+                    }
+                }
+                .padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (full) "满格" else "每日",
+                fontSize = ringSp(11.5f),
+                fontWeight = FontWeight.SemiBold,
+                color = fg,
+                style = TightLines,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Spacer(Modifier.width(3.dp))
+            Icon(Icons.Rounded.Tune, null, tint = fg, modifier = Modifier.size(11.dp))
+        }
     }
 }
 
 /**
  * One habit's cell: charged when done, hatched and marked 休 on a rest day ([rest]). A tap checks
- * it; held, its rubric floats beside it ([RubricPeek]) until the finger lifts or slides away.
+ * it; held, its rubric floats beside it ([RubricPeek]) and fades cleanly when the finger lifts.
  */
 @Composable
-private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun HabitCell(
+    h: Habit,
+    on: Boolean,
+    rest: Boolean,
+    labelFontSize: TextUnit,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val haptic = LocalHapticFeedback.current
     var peek by remember { mutableStateOf(false) }
+    var mountPeek by remember { mutableStateOf(false) }
+    LaunchedEffect(peek) {
+        if (peek) mountPeek = true
+    }
     val tap by rememberUpdatedState(onClick)
     // The fill moves within the cell so neighbouring labels keep their reading contrast.
-    val level by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 420 else 220, easing = FastOutSlowInEasing), label = "cell")
+    val level by animateFloatAsState(
+        if (on) 1f else 0f,
+        if (reducedMotion) snap() else tween(if (on) 380 else 200, easing = FastOutSlowInEasing),
+        label = "cell",
+    )
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(12.dp)
-    val empty = cs.surfaceContainerHighest.copy(alpha = 0.6f)
+    val emptyFill = if (dark) Color(0x14FFFFFF) else cs.onSurface.copy(alpha = 0.042f)
+    val cellBorder = if (on) {
+        cs.primary.copy(alpha = if (dark) 0.36f else 0.22f)
+    } else {
+        cs.outlineVariant.copy(alpha = if (dark) 0.34f else 0.48f)
+    }
     val hatch = cs.outline.copy(alpha = 0.16f)
+    val chargeStart = cs.primaryContainer
+    val chargeEnd = lerp(cs.primaryContainer, cs.primary, if (dark) 0.16f else 0.10f)
+
     Row(
         modifier
             .pressScale(source, 0.95f)
             .clip(shape)
+            .border(0.5.dp, cellBorder, shape)
             .drawBehind {
-                drawRect(empty)
+                drawRect(emptyFill)
                 if (rest) {
                     // Thin diagonal strokes: a day off, not an empty cell.
                     val step = 7.dp.toPx()
@@ -482,7 +696,10 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, modifier: Modifier, 
                 }
                 if (level > 0f) {
                     val w = size.width * level
-                    drawRect(cs.primaryContainer, size = Size(w, size.height))
+                    drawRect(
+                        Brush.horizontalGradient(listOf(chargeStart, chargeEnd), endX = w.coerceAtLeast(1f)),
+                        size = Size(w, size.height),
+                    )
                 }
             }
             .pointerInput(h.key) {
@@ -518,93 +735,201 @@ private fun HabitCell(h: Habit, on: Boolean, rest: Boolean, modifier: Modifier, 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val fg = lerp(if (rest) cs.onSurfaceVariant else cs.onSurface, cs.onPrimaryContainer, level)
-        Icon(h.iconVector, null, tint = lerp(if (rest) cs.onSurfaceVariant else h.tint, cs.onPrimaryContainer, level), modifier = Modifier.size(15.dp))
+        Icon(
+            h.iconVector,
+            null,
+            tint = lerp(if (rest) cs.onSurfaceVariant else h.tint, cs.onPrimaryContainer, level),
+            modifier = Modifier.size(15.dp),
+        )
         Spacer(Modifier.width(5.dp))
         // Lines as tall as the text, so the name sits in the middle of the cell however short the
-        // cell is: with the body's line height and font padding, a short cell (the unfolded
-        // layout's) trimmed it unevenly above and below.
+        // cell is; Ellipsis avoids slicing half a Chinese character on long custom habit names.
         val tight = LocalTextStyle.current.merge(TightLines)
-        Text(h.label, fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = fg, maxLines = 1, overflow = TextOverflow.Clip, style = tight, modifier = Modifier.weight(1f))
+        Text(
+            h.label,
+            fontSize = labelFontSize,
+            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = tight,
+            modifier = Modifier.weight(1f),
+        )
         if (rest) {
-            Text("休", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = cs.outline, style = tight, modifier = Modifier.width(17.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text(
+                "休",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.outline,
+                style = tight,
+                modifier = Modifier.width(17.dp),
+                textAlign = TextAlign.Center,
+            )
             return@Row
         }
-        val checkShape = RoundedCornerShape(6.dp)
+        val checkShape = RoundedCornerShape(5.5.dp)
         Box(
-            Modifier.size(17.dp).clip(checkShape)
+            Modifier
+                .size(17.dp)
+                .clip(checkShape)
                 .background(if (on) cs.primary else Color.Transparent)
-                .border(1.5.dp, if (on) cs.primary else cs.outline, checkShape),
+                .border(1.4.dp, if (on) cs.primary else cs.outline.copy(alpha = 0.78f), checkShape),
             contentAlignment = Alignment.Center,
         ) {
-            androidx.compose.animation.AnimatedVisibility(on, enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(), exit = scaleOut() + fadeOut()) {
-                Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(13.dp))
+            androidx.compose.animation.AnimatedVisibility(
+                on,
+                enter = if (reducedMotion) EnterTransition.None else scaleIn(Motion.snappy()) + fadeIn(tween(Motion.SHORT)),
+                exit = if (reducedMotion) ExitTransition.None else scaleOut(tween(Motion.SHORT)) + fadeOut(tween(Motion.SHORT)),
+            ) {
+                Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(12.5.dp))
             }
         }
     }
-    if (peek) RubricPeek(h, on)
+    if (mountPeek) {
+        RubricPeek(
+            h = h,
+            done = on,
+            visible = peek,
+            onDismissed = { if (!peek) mountPeek = false },
+        )
+    }
 }
 
 /**
  * A habit's rubric, floating to the left of its cell over the ring while the cell is held: a
- * frosted, see-through card in the habit's colour, gone the moment the finger lifts. It only
- * shows; nothing in it is ticked.
+ * translucent card in the habit's colour that fades and scales out cleanly when the finger lifts.
  */
 @Composable
-private fun RubricPeek(h: Habit, done: Boolean) {
+private fun RubricPeek(
+    h: Habit,
+    done: Boolean,
+    visible: Boolean,
+    onDismissed: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
+    val latestOnDismissed by rememberUpdatedState(onDismissed)
     val gap = with(LocalDensity.current) { 10.dp.roundToPx() }
     val position = remember(gap) {
         object : PopupPositionProvider {
-            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
                 val left = anchorBounds.left - popupContentSize.width - gap
                 val x = if (left >= 0) left else (windowSize.width - popupContentSize.width) / 2
-                val y = (anchorBounds.center.y - popupContentSize.height / 2).coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0))
+                val y = (anchorBounds.center.y - popupContentSize.height / 2)
+                    .coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0))
                 return IntOffset(x, y)
             }
         }
     }
-    val shown = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { shown.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 520f)) }
+    val shown = remember { Animatable(if (reducedMotion && visible) 1f else 0f) }
+    LaunchedEffect(visible, reducedMotion) {
+        if (visible) {
+            if (reducedMotion) shown.snapTo(1f)
+            else shown.animateTo(1f, Motion.snappy())
+        } else {
+            if (reducedMotion) shown.snapTo(0f)
+            else shown.animateTo(0f, tween(Motion.SHORT, easing = Motion.Accelerate))
+            latestOnDismissed()
+        }
+    }
     val conditions = h.conditions
     val shape = RoundedCornerShape(20.dp)
-    Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false, clippingEnabled = false)) {
+    val habitTint = h.tint
+    Popup(
+        popupPositionProvider = position,
+        properties = PopupProperties(focusable = false, clippingEnabled = false),
+    ) {
         // Room around the card for its shadow, which the popup's window would otherwise cut.
         Box(Modifier.padding(12.dp)) {
             Column(
                 Modifier
                     .widthIn(min = 168.dp, max = 236.dp)
                     .graphicsLayer {
-                        val k = 0.88f + 0.12f * shown.value
-                        scaleX = k; scaleY = k
-                        alpha = shown.value
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
+                        val p = shown.value
+                        val k = if (reducedMotion) 1f else (0.92f + 0.08f * p)
+                        scaleX = k
+                        scaleY = k
+                        alpha = p.coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(1f, 0.5f)
                     }
-                    .shadow(18.dp, shape, ambientColor = h.tint.copy(alpha = 0.5f), spotColor = h.tint.copy(alpha = 0.6f))
+                    .shadow(
+                        16.dp,
+                        shape,
+                        ambientColor = habitTint.copy(alpha = if (dark) 0.45f else 0.30f),
+                        spotColor = habitTint.copy(alpha = if (dark) 0.55f else 0.38f),
+                    )
                     .clip(shape)
-                    // See-through at the edges of reading: dense enough that the ring under it never muddles the text.
-                    .background(Brush.linearGradient(listOf(cs.surfaceContainerHigh.copy(alpha = 0.94f), cs.surfaceContainer.copy(alpha = 0.88f))))
-                    .background(Brush.linearGradient(listOf(h.tint.copy(alpha = 0.16f), Color.Transparent)))
-                    .border(1.dp, Brush.linearGradient(listOf(h.tint.copy(alpha = 0.55f), Color.White.copy(alpha = 0.18f))), shape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                cs.surfaceContainerHigh.copy(alpha = if (dark) 0.96f else 0.97f),
+                                cs.surfaceContainer.copy(alpha = if (dark) 0.94f else 0.95f),
+                            ),
+                        ),
+                    )
+                    .background(
+                        Brush.linearGradient(
+                            listOf(habitTint.copy(alpha = if (dark) 0.18f else 0.11f), Color.Transparent),
+                        ),
+                    )
+                    .border(
+                        0.75.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                habitTint.copy(alpha = if (dark) 0.52f else 0.38f),
+                                Color.White.copy(alpha = if (dark) 0.16f else 0.55f),
+                            ),
+                        ),
+                        shape,
+                    )
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(28.dp).clip(CircleShape).background(h.tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                        Icon(h.iconVector, null, tint = h.tint, modifier = Modifier.size(16.dp))
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(habitTint.copy(alpha = if (dark) 0.22f else 0.15f))
+                            .border(0.6.dp, habitTint.copy(alpha = if (dark) 0.36f else 0.24f), RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(h.iconVector, null, tint = habitTint, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f, fill = false)) {
-                        Text(h.label, style = MaterialTheme.typography.titleSmall, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (done) "今天已打卡" else "打卡标准", style = MaterialTheme.typography.labelSmall, color = if (done) h.tint else cs.onSurfaceVariant)
+                        Text(
+                            h.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (done) "今天已打卡" else "打卡标准",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (done) habitTint else cs.onSurfaceVariant,
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 if (conditions.isEmpty()) {
-                    Text("还没有设打卡标准，点「每日」可以添加", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(
+                        "还没有设打卡标准，点「每日」可以添加",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         conditions.forEach { c ->
                             Row {
-                                Box(Modifier.padding(top = 7.dp).size(5.dp).clip(CircleShape).background(h.tint))
+                                Box(Modifier.padding(top = 7.dp).size(5.dp).clip(CircleShape).background(habitTint))
                                 Spacer(Modifier.width(8.dp))
                                 Text(c, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                             }
@@ -620,8 +945,7 @@ private fun RubricPeek(h: Habit, done: Boolean) {
  * The ring and the habit column side by side on narrow screens, or stacked vertically and scaled up
  * when [stacked] is true (wide two-pane sidebar). When [onOpenLists] is supplied, the lists pocket
  * button sits right below the battery; in the side-by-side layout the right column matches the
- * ring's height (and gently expands when there are many habits so each cell stays at least 21dp
- * tall).
+ * ring's height (and gently expands when there are many habits so each cell stays comfortably tall).
  */
 @Composable
 internal fun ViewsAndHabits(
@@ -672,15 +996,15 @@ internal fun ViewsAndHabits(
             }
         } else {
             val ring = (maxWidth * 0.58f).coerceAtMost(236.dp)
-            val capAndChrome = 22 + 8 + (if (onOpenLists != null) 49 else 0)
-            val minCells = habits.size * 21 + (habits.size - 1).coerceAtLeast(0) * 3
+            val capAndChrome = 22 + 8 + (if (onOpenLists != null) 52 else 0)
+            val minCells = habits.size * 26 + (habits.size - 1).coerceAtLeast(0) * 3
             val rightHeight = maxOf(ring, (capAndChrome + minCells).dp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ViewRing(d, today, selected, doneToday, totalToday, composing, onSelect, onHub, ring)
                 Column(Modifier.weight(1f).height(rightHeight)) {
                     HabitBattery(habits, checked, onHabit, onCustomize, Modifier.weight(1f).fillMaxWidth(), skipped)
                     if (onOpenLists != null) {
-                        Spacer(Modifier.height(7.dp))
+                        Spacer(Modifier.height(4.dp))
                         ListsPocketButton(
                             count = listsCount,
                             accents = listAccents,

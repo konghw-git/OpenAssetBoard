@@ -82,13 +82,18 @@ internal fun StocktakeReceiptNotice(
             title = "本次盘点变化",
             interval = Dates.dateTime(activeChange.baseline.snapshot.at) + " → " + endLabel,
             onOpenAccount = { id ->
+                details = false
                 onDismiss()
                 onOpenAccount(id, activeChange.baseline.snapshot.at..receipt.point.snapshot.at)
             },
-            onDismiss = onDismiss,
+            onDismiss = {
+                details = false
+                onDismiss()
+            },
             periods = periods,
             endLabel = endLabel,
             onOpenAccountForChange = { id, chosen ->
+                details = false
                 onDismiss()
                 onOpenAccount(id, chosen.baseline.snapshot.at..receipt.point.snapshot.at)
             },

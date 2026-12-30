@@ -3,8 +3,15 @@ package com.assetboard.ui.settings
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -31,6 +40,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -57,15 +67,15 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.Widgets
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -124,23 +135,31 @@ import com.assetboard.ui.components.AiConfigSheet
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.rememberBackupProblem
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.sync.syncStatus
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
-import com.assetboard.ui.theme.OnAurora
+import com.assetboard.ui.widget.SheetRequest
+import com.assetboard.ui.widget.WidgetSheets
+import java.time.LocalTime
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -199,8 +218,9 @@ internal val SettingsRowIndent = 60.dp
  * 1. Account & AI Assistant (persistent login + account-bound AI key)
  * 2. Data & Fixed-Directory Backup (fixed `Documents/日盈` real-time backup, restore, trash & reset)
  * 3. Appearance & Preferences (theme, up/down colors, account groups, currency, glass depth, network & weather)
- * 4. Reminders, Widgets & System (alarm channel, diary reminder, widgets, countdowns, update, mirror & diagnostics)
+ * 4. Reminders, Widgets & System (alarm channel, diary reminder, in-place widgets & countdowns sheets, update, mirror & diagnostics)
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -223,6 +243,8 @@ fun SettingsScreen(
     val fixedDisplay by settings.fixedBackupDisplay.collectAsStateWithLifecycle()
     val lastBackup by settings.lastBackupAt.collectAsStateWithLifecycle()
     val autoBackupOn by settings.autoBackupEnabled.collectAsStateWithLifecycle()
+    val backupFailure by settings.backupError.collectAsStateWithLifecycle()
+    val mergeGen by container.mergeGeneration.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val account by container.account.state.collectAsStateWithLifecycle()
@@ -250,6 +272,7 @@ fun SettingsScreen(
     var showResetPicker by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf<ResetScope?>(null) }
     var pendingTreeConflict by remember { mutableStateOf<Pair<Uri, Uri>?>(null) }
+    var activeWidgetSheet by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -295,7 +318,6 @@ fun SettingsScreen(
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
 
-    // Domain-coded soft-tinted icon palette calibrated for both light mineral and dark obsidian themes.
     val aiTint = if (dark) Color(0xFF9AA8FF) else Color(0xFF5B6CE2)
     val trashTint = if (dark) Color(0xFFE89AA5) else Color(0xFFB55A67)
     val violetTint = if (dark) Color(0xFFB7A0E2) else Color(0xFF7B5FB8)
@@ -303,6 +325,13 @@ fun SettingsScreen(
     val oceanTint = if (dark) Color(0xFF7BC4FA) else Color(0xFF3376B8)
     val goldTint = if (dark) Color(0xFFEBC06A) else Color(0xFFC28725)
     val steelTint = if (dark) Color(0xFF9AC0E8) else Color(0xFF476999)
+
+    var lastAccountError by remember { mutableStateOf("") }
+    account.error?.let { lastAccountError = it }
+
+    val backupProblem = rememberBackupProblem()
+    var lastBackupProblem by remember { mutableStateOf("") }
+    backupProblem?.let { lastBackupProblem = it }
 
     GlassScaffold(
         snackbarHost = { GlassSnackbarHost(snackbar) },
@@ -344,7 +373,11 @@ fun SettingsScreen(
                         onClick = onSyncAccount,
                     )
                 }
-                account.error?.let { err ->
+                AnimatedVisibility(
+                    visible = account.error != null,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
                     Row(
                         Modifier
                             .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -356,7 +389,12 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Outlined.WarningAmber, null, tint = cs.error, modifier = Modifier.size(16.dp))
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer, modifier = Modifier.weight(1f))
+                        Text(
+                            account.error ?: lastAccountError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
                 RowDivider(startIndent = SettingsRowIndent)
@@ -376,16 +414,21 @@ fun SettingsScreen(
                 )
             }
 
-            // 2. Data & fixed-directory backup: works out of the box in Documents/日盈 and survives uninstall.
+            // 2. Data & fixed-directory backup.
             SectionCard(Modifier.appear(1)) {
                 SectionHeader("数据与备份")
-                rememberBackupProblem()?.let { problem ->
-                    val failure by settings.backupError.collectAsStateWithLifecycle()
-                    val chooseFolder = problem.startsWith("备份目录的授权") ||
-                        (tree == null && (failure?.reason == FixedBackupStorage.PRIVATE_WARNING || failure?.reason == FixedBackupStorage.REINSTALL_CONFLICT_WARNING))
+                AnimatedVisibility(
+                    visible = backupProblem != null,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    val activeProblem = backupProblem ?: lastBackupProblem
+                    val chooseFolder = activeProblem.startsWith("备份目录的授权") ||
+                        (tree == null && (backupFailure?.reason == FixedBackupStorage.PRIVATE_WARNING ||
+                            backupFailure?.reason == FixedBackupStorage.REINSTALL_CONFLICT_WARNING))
                     BackupProblemBanner(
-                        problem = problem,
-                        failedAt = failure?.at,
+                        problem = activeProblem,
+                        failedAt = backupFailure?.at,
                         actionLabel = if (chooseFolder) "选择目录" else "立即备份",
                         onAction = { if (chooseFolder) pickTree.launch(null) else vm.backupNow() },
                     )
@@ -512,26 +555,32 @@ fun SettingsScreen(
                 ) {
                     settings.setBool(settings.networkEnabled, it)
                 }
-                if (networkOn) {
-                    RowDivider(startIndent = SettingsRowIndent)
-                    SwitchRow(
-                        Icons.Outlined.WbSunny,
-                        goldTint,
-                        "日记自动带入天气",
-                        "写日记时自动补充当天天气",
-                        weatherOn,
-                    ) {
-                        settings.setBool(settings.weatherEnabled, it)
-                    }
-                    RowDivider(startIndent = SettingsRowIndent)
-                    SwitchRow(
-                        Icons.Outlined.Event,
-                        tealTint,
-                        "节假日在线更新",
-                        "每年底自动更新下一年度法定节假日与调休安排",
-                        holidayUpdateOn,
-                    ) {
-                        settings.setBool(settings.holidayUpdateEnabled, it)
+                AnimatedVisibility(
+                    visible = networkOn,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    Column {
+                        RowDivider(startIndent = SettingsRowIndent)
+                        SwitchRow(
+                            Icons.Outlined.WbSunny,
+                            goldTint,
+                            "日记自动带入天气",
+                            "写日记时自动补充当天天气",
+                            weatherOn,
+                        ) {
+                            settings.setBool(settings.weatherEnabled, it)
+                        }
+                        RowDivider(startIndent = SettingsRowIndent)
+                        SwitchRow(
+                            Icons.Outlined.Event,
+                            tealTint,
+                            "节假日在线更新",
+                            "每年底自动更新下一年度法定节假日与调休安排",
+                            holidayUpdateOn,
+                        ) {
+                            settings.setBool(settings.holidayUpdateEnabled, it)
+                        }
                     }
                 }
             }
@@ -567,42 +616,50 @@ fun SettingsScreen(
                     settings.setBool(settings.diaryReminderEnabled, it)
                     container.reminders.scheduleDiaryReminder()
                 }
-                if (diaryOn) {
-                    RowDivider(startIndent = SettingsRowIndent)
-                    ListRow(
-                        title = "提醒时间",
-                        modifier = Modifier.padding(start = SettingsRowIndent - 16.dp),
-                        trailing = {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(cs.primary.copy(alpha = 0.12f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    String.format(Locale.US, "%02d:%02d", diaryAt / 60, diaryAt % 60),
-                                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cs.primary,
-                                )
-                            }
-                        },
-                        onClick = { pickDiaryTime = true },
-                    )
+                AnimatedVisibility(
+                    visible = diaryOn,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    Column {
+                        RowDivider(startIndent = SettingsRowIndent)
+                        // Full-width clickable row with internal 32dp leading spacer so the ripple
+                        // spans edge-to-edge without getting chopped off at SettingsRowIndent.
+                        ListRow(
+                            title = "提醒时间",
+                            leading = { Spacer(Modifier.size(32.dp)) },
+                            trailing = {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(cs.primary.copy(alpha = 0.12f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        String.format(Locale.US, "%02d:%02d", diaryAt / 60, diaryAt % 60),
+                                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.primary,
+                                    )
+                                }
+                            },
+                            onClick = { pickDiaryTime = true },
+                        )
+                    }
                 }
                 RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
                     title = "桌面小组件",
-                    subtitle = "待办、笔记与资产看板桌面组件",
+                    subtitle = "待办、笔记、倒数日与资产看板桌面组件",
                     leading = { SettingsIconTile(Icons.Outlined.Widgets, goldTint) },
-                    onClick = { context.startActivity(WidgetSheetActivity.intent(context, WidgetSheetActivity.WIDGET_GALLERY)) },
+                    onClick = { activeWidgetSheet = WidgetSheetActivity.WIDGET_GALLERY },
                 )
                 RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
                     title = "倒数日",
                     subtitle = "管理重要纪念日、目标日与桌面倒数日",
                     leading = { SettingsIconTile(Icons.Outlined.Event, goldTint) },
-                    onClick = { context.startActivity(WidgetSheetActivity.intent(context, WidgetSheetActivity.COUNTDOWN_LIST)) },
+                    onClick = { activeWidgetSheet = WidgetSheetActivity.COUNTDOWN_LIST },
                 )
                 RowDivider(startIndent = SettingsRowIndent)
                 SwitchRow(
@@ -656,6 +713,14 @@ fun SettingsScreen(
         }
     }
 
+    activeWidgetSheet?.let { sheetMode ->
+        WidgetSheets(
+            request = SheetRequest(sheetMode, null),
+            mergeGeneration = mergeGen,
+            onClose = { activeWidgetSheet = null },
+        )
+    }
+
     if (showAiSheet) {
         AiConfigSheet(
             onDismiss = { showAiSheet = false },
@@ -680,109 +745,233 @@ fun SettingsScreen(
     }
 
     pendingTreeConflict?.let { (treeUri, existingDocUri) ->
-        AlertDialog(
+        GlassSheet(
             onDismissRequest = { pendingTreeConflict = null },
-            title = { Text("所选目录已有备份文件", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "检测到所选文件夹中已存在同名备份「${container.backup.activeBackupFileName()}」。为保护重装前或历史备份数据，在你确认恢复或手动覆盖前，日盈不会自动覆写该文件。",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "• 若你想找回旧备份：点击「预览并恢复」，确认恢复后会自动绑定该目录。\n• 若你想用当前本机数据覆盖旧文件：点击「立即备份覆盖」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            pendingTreeConflict = null
-                            settings.setBackupTreeUri(treeUri.toString())
-                            vm.backupNow()
-                        },
-                    ) {
-                        Text("立即备份覆盖", color = cs.error)
+            accent = cs.secondary,
+        ) {
+            val dismiss = rememberSheetDismiss { pendingTreeConflict = null }
+            val runAfterHide = rememberSheetAction()
+            val pillShape = RoundedCornerShape(50)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "所选目录已有备份文件",
+                    subtitle = "检测到同名备份，可先预览恢复或用本机当前数据覆盖",
+                    icon = Icons.Outlined.WarningAmber,
+                    accent = cs.secondary,
+                    onClose = dismiss,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "检测到所选文件夹中已存在同名备份「${container.backup.activeBackupFileName()}」。为保护重装前或历史备份数据，在你确认恢复或手动覆盖前，日盈不会自动覆写该文件。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            "• 若你想找回旧备份：点击「预览并恢复」，确认恢复后会自动绑定该目录。\n• 若你想用当前本机数据覆盖旧文件：点击「立即备份覆盖」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
                     }
-                    TextButton(
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val restoreSource = remember { MutableInteractionSource() }
+                    Button(
                         onClick = {
-                            pendingTreeConflict = null
-                            vm.inspect(existingDocUri, onConfirmed = { settings.setBackupTreeUri(treeUri.toString()) })
+                            runAfterHide {
+                                pendingTreeConflict = null
+                                vm.inspect(existingDocUri, onConfirmed = { settings.setBackupTreeUri(treeUri.toString()) })
+                            }
                         },
+                        shape = pillShape,
+                        interactionSource = restoreSource,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .pressScale(restoreSource, 0.97f),
                     ) {
-                        Text("预览并恢复")
+                        Text("预览并恢复", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val cancelSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .pressScale(cancelSource, 0.96f)
+                                .clip(pillShape)
+                                .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                                .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                                .clickable(
+                                    interactionSource = cancelSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = dismiss,
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取消", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                        }
+                        val overwriteSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 48.dp)
+                                .pressScale(overwriteSource, 0.96f)
+                                .clip(pillShape)
+                                .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                                .border(0.65.dp, cs.error.copy(alpha = 0.32f), pillShape)
+                                .clickable(
+                                    interactionSource = overwriteSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) {
+                                    runAfterHide {
+                                        pendingTreeConflict = null
+                                        settings.setBackupTreeUri(treeUri.toString())
+                                        vm.backupNow()
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("立即备份覆盖", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.error)
+                        }
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingTreeConflict = null }) { Text("取消") }
-            },
-        )
+            }
+        }
     }
 
     if (showDiagnosticsPreview) {
         var logText by remember { mutableStateOf(CrashLog.read(context)) }
-        AlertDialog(
+        GlassSheet(
             onDismissRequest = { showDiagnosticsPreview = false },
-            title = { Text("本机诊断日志", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "仅保存在本机，已自动对本地路径、私有域名参数与凭据做脱敏处理。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
+            accent = steelTint,
+        ) {
+            val dismiss = rememberSheetDismiss { showDiagnosticsPreview = false }
+            val runAfterHide = rememberSheetAction()
+            val pillShape = RoundedCornerShape(50)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "本机诊断日志",
+                    subtitle = "仅保存在本机，已自动对本地路径、私有域名参数与凭据做脱敏处理",
+                    icon = Icons.Outlined.Description,
+                    accent = steelTint,
+                    onClose = dismiss,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(12.dp)) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 96.dp, max = 320.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(cs.surfaceContainerHigh.copy(alpha = if (dark) 0.72f else 0.85f))
-                            .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.5f), MaterialTheme.shapes.medium)
-                            .verticalScrollWithIndicator(rememberScrollState())
-                            .padding(12.dp),
+                            .heightIn(min = 104.dp, max = 340.dp)
+                            .verticalScrollWithIndicator(rememberScrollState()),
                     ) {
                         Text(
                             logText.ifBlank { "当前没有崩溃或异常退出记录。" },
-                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle).copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
                             color = if (logText.isBlank()) cs.onSurfaceVariant else cs.onSurface,
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val closeSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .weight(0.9f)
+                            .heightIn(min = 48.dp)
+                            .pressScale(closeSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                            .clickable(
+                                interactionSource = closeSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = dismiss,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("关闭", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    }
                     if (logText.isNotBlank()) {
-                        TextButton(
-                            onClick = {
-                                CrashLog.clear(context)
-                                logText = ""
-                                vm.message.value = "已清空本机诊断日志"
-                            },
+                        val clearSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .weight(1.05f)
+                                .heightIn(min = 48.dp)
+                                .pressScale(clearSource, 0.96f)
+                                .clip(pillShape)
+                                .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                                .border(0.65.dp, cs.error.copy(alpha = 0.32f), pillShape)
+                                .clickable(
+                                    interactionSource = clearSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) {
+                                    CrashLog.clear(context)
+                                    logText = ""
+                                    vm.message.value = "已清空本机诊断日志"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("清空日志", color = cs.error)
+                            Text("清空日志", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.error)
                         }
                     }
-                    TextButton(
+                    val exportSource = remember { MutableInteractionSource() }
+                    Button(
                         onClick = {
-                            showDiagnosticsPreview = false
-                            scope.launch {
-                                runCatching { shareDiagnostics(context, settings) }
-                                    .onFailure { snackbar.showSnackbar("无法生成诊断文件：${it.message ?: "写入失败"}") }
+                            runAfterHide {
+                                showDiagnosticsPreview = false
+                                scope.launch {
+                                    runCatching { shareDiagnostics(context, settings) }
+                                        .onFailure { snackbar.showSnackbar("无法生成诊断文件：${it.message ?: "写入失败"}") }
+                                }
                             }
                         },
+                        shape = pillShape,
+                        interactionSource = exportSource,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .pressScale(exportSource, 0.96f),
                     ) {
-                        Text("导出")
+                        Text("导出", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiagnosticsPreview = false }) { Text("关闭") }
-            },
-        )
+            }
+        }
     }
 
     if (pickCurrency) {
@@ -798,48 +987,111 @@ fun SettingsScreen(
     }
 
     if (showResetPicker) {
-        AlertDialog(
+        GlassSheet(
             onDismissRequest = { showResetPicker = false },
-            title = { Text("数据初始化", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "执行前会自动另存一份当前数据，可在「恢复前副本」里一键找回。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                    ResetScope.entries.forEach { resetScope ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cs.error.copy(alpha = if (dark) 0.12f else 0.06f))
-                                .border(0.5.dp, cs.error.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
-                                .clickable {
-                                    showResetPicker = false
-                                    confirmReset = resetScope
+            accent = cs.error,
+        ) {
+            val dismiss = rememberSheetDismiss { showResetPicker = false }
+            val runAfterHide = rememberSheetAction()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "数据初始化",
+                    subtitle = "执行前会自动另存一份当前数据，可在「恢复前副本」里一键找回",
+                    icon = Icons.Outlined.RestartAlt,
+                    accent = cs.error,
+                    onClose = dismiss,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ResetScope.entries.forEach { resetScope ->
+                            val rowSource = remember { MutableInteractionSource() }
+                            val rowShape = RoundedCornerShape(14.dp)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 60.dp)
+                                    .pressScale(rowSource, 0.985f)
+                                    .clip(rowShape)
+                                    .background(cs.error.copy(alpha = if (dark) 0.14f else 0.06f))
+                                    .border(0.65.dp, cs.error.copy(alpha = if (dark) 0.30f else 0.20f), rowShape)
+                                    .clickable(
+                                        interactionSource = rowSource,
+                                        indication = LocalIndication.current,
+                                        role = Role.Button,
+                                    ) {
+                                        runAfterHide {
+                                            showResetPicker = false
+                                            confirmReset = resetScope
+                                        }
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SettingsIconTile(
+                                    icon = if (resetScope == ResetScope.EVERYTHING) Icons.Outlined.RestartAlt else Icons.Outlined.History,
+                                    tint = cs.error,
+                                    size = 36.dp,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        resetScope.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        resetScope.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SettingsIconTile(
-                                icon = if (resetScope == ResetScope.EVERYTHING) Icons.Outlined.RestartAlt else Icons.Outlined.History,
-                                tint = cs.error,
-                                size = 32.dp,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(resetScope.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
-                                Text(resetScope.subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = cs.error.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showResetPicker = false }) { Text("取消") }
-            },
-        )
+                val cancelSource = remember { MutableInteractionSource() }
+                val pillShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.97f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 
     confirmReset?.let { resetScope ->
@@ -858,7 +1110,7 @@ fun SettingsScreen(
     }
     if (pickDiaryTime) {
         com.assetboard.ui.todo.TimePickDialog(
-            initial = java.time.LocalTime.of(diaryAt / 60, diaryAt % 60),
+            initial = LocalTime.of(diaryAt / 60, diaryAt % 60),
             onDismiss = { pickDiaryTime = false },
             onPick = {
                 pickDiaryTime = false
@@ -938,7 +1190,6 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
         val cx = w * 0.47f
         val cy = h * 0.55f
 
-        // Soft pastel watercolor washes behind the ink sketch.
         drawCircle(mint.copy(alpha = if (dark) 0.24f else 0.18f), w * 0.33f, Offset(w * 0.45f, h * 0.56f))
         drawCircle(gold.copy(alpha = if (dark) 0.22f else 0.20f), w * 0.20f, Offset(w * 0.73f, h * 0.28f))
         drawCircle(sky.copy(alpha = if (dark) 0.18f else 0.14f), w * 0.19f, Offset(w * 0.26f, h * 0.32f))
@@ -946,7 +1197,6 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
         val stroke = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val outerR = w * 0.26f
         val toothOuter = w * 0.34f
-        // Six subtle compass-gear notches around the dial.
         for (i in 0 until 6) {
             val angle = (i * 60.0 + 15.0) * PI / 180.0
             val cosA = cos(angle).toFloat()
@@ -959,7 +1209,6 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
                 cap = StrokeCap.Round,
             )
         }
-        // Slightly organic sketched compass dial ring.
         val dial = Path().apply {
             moveTo(cx, cy - outerR)
             cubicTo(cx + outerR * 0.62f, cy - outerR * 1.02f, cx + outerR * 1.04f, cy - outerR * 0.54f, cx + outerR, cy + outerR * 0.04f)
@@ -969,7 +1218,6 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
         }
         drawPath(dial, color = ink, style = stroke)
 
-        // Diagonal sketched compass needle inside the dial.
         val needle = Path().apply {
             moveTo(cx + w * 0.13f, cy - h * 0.13f)
             lineTo(cx + w * 0.04f, cy + h * 0.04f)
@@ -981,7 +1229,6 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
         drawPath(needle, color = mint, style = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         drawCircle(gold, 1.7.dp.toPx(), Offset(cx, cy))
 
-        // Hand-drawn 4-point star sparkle top-right.
         val sx = w * 0.80f
         val sy = h * 0.20f
         val sr = w * 0.11f
@@ -994,12 +1241,11 @@ private fun SettingsDoodleIcon(modifier: Modifier = Modifier) {
             close()
         }
         drawPath(star, color = gold)
-        // Companion ink dot sparkle top-left.
         drawCircle(ink.copy(alpha = 0.72f), 1.25.dp.toPx(), Offset(w * 0.19f, h * 0.22f))
     }
 }
 
-/** Shared Liquid Glass header for all Settings sub-screens. */
+/** Shared Liquid Glass header for all Settings and Account sub-screens. */
 @Composable
 internal fun SettingsSubHeader(
     title: String,
@@ -1191,7 +1437,6 @@ private fun aiSubtitle(apiKey: String, model: String, signedIn: Boolean, autonom
     return "$activeModel · $modeText · $syncText"
 }
 
-/** The diagnostics as a text file, to whatever the user shares it with. */
 private suspend fun shareDiagnostics(context: android.content.Context, settings: SettingsStore) {
     val file = com.assetboard.data.CrashLog.diagnostics(context, settings)
     val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
@@ -1222,7 +1467,6 @@ private fun SwitchRow(
     )
 }
 
-/** Give the options their own line when the title and scaled labels cannot comfortably share a row. */
 @Composable
 private fun ChoiceRow(
     icon: ImageVector,
@@ -1265,70 +1509,91 @@ private fun ChoiceRow(
     }
 }
 
-/** Luminous frosted glass brand card at the bottom of Settings. */
+/**
+ * Clean emerald-mineral brand glass card at the foot of Settings (reserving `auroraSurface` for
+ * the net-worth hero).
+ */
 @Composable
 private fun AboutCard(version: String, modifier: Modifier = Modifier) {
-    val extra = AppTheme.extra
-    val a = extra.aurora
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val shape = MaterialTheme.shapes.extraLarge
+    val style = glass
+    val rimTop = if (dark) Color(0x3DFFFFFF) else Color(0xF5FFFFFF)
+    val rimBottom = cs.primary.copy(alpha = if (dark) 0.28f else 0.20f)
+    val shadowColor = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f)
+
     Box(
         modifier
             .fillMaxWidth()
-            .auroraSurface(shape, a, elevation = 6.dp)
+            .glass(shape, style, elevation = 4.dp)
+            .clip(shape)
+            .drawBehind {
+                val glow = Offset(size.width * 0.88f, size.height * 0.18f)
+                val r = size.width.coerceAtLeast(1f) * 0.72f
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(cs.primary.copy(alpha = if (dark) 0.20f else 0.11f), Color.Transparent),
+                        glow,
+                        r,
+                    ),
+                    r,
+                    glow,
+                )
+            }
+            .border(0.8.dp, Brush.linearGradient(listOf(rimTop, rimBottom)), shape)
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        OnAurora {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(46.dp)
-                        .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = a.shadow, spotColor = a.shadow)
-                        .clip(RoundedCornerShape(14.dp))
-                        .paint(painterResource(R.drawable.ic_launcher_background), contentScale = ContentScale.FillBounds)
-                        .border(0.75.dp, a.paneRim, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = shadowColor, spotColor = shadowColor)
+                    .clip(RoundedCornerShape(14.dp))
+                    .paint(painterResource(R.drawable.ic_launcher_background), contentScale = ContentScale.FillBounds)
+                    .border(0.75.dp, if (dark) Color(0x38FFFFFF) else Color(0xE6FFFFFF), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = null,
+                    modifier = Modifier.requiredSize(46.dp * 108f / 66f),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Image(
-                        painterResource(R.drawable.ic_launcher_foreground),
-                        contentDescription = null,
-                        modifier = Modifier.requiredSize(46.dp * 108f / 66f),
+                    Text(
+                        "日盈 Gain",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1,
                     )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = if (dark) 0.20f else 0.11f))
+                            .border(0.6.dp, cs.primary.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            "日盈 Gain",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = a.ink,
+                            "v$version",
+                            style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
                             maxLines = 1,
                         )
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(a.pane)
-                                .border(0.6.dp, a.paneRim, RoundedCornerShape(50))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                "v$version",
-                                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                                fontWeight = FontWeight.SemiBold,
-                                color = a.accent,
-                                maxLines = 1,
-                            )
-                        }
                     }
-                    Text(
-                        "本地优先 · 资产、待办、AI 与写作一体化",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = a.inkMuted,
-                    )
                 }
+                Text(
+                    "本地优先 · 资产、待办、AI 与写作一体化",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
             }
         }
     }

@@ -1,5 +1,12 @@
 package com.assetboard.ui.stocktake
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,13 +50,14 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -57,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -111,16 +120,23 @@ import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GroupAvatar
+import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.auroraSurface
 import com.assetboard.ui.components.glassBarColors
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
@@ -194,12 +210,14 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
             originalNote = initial.note
             if (draft != null && (snapshotId == null || initial.rows.isNotEmpty())) {
                 dateDrafts.putAll(draft.edits.filterKeys { it in l.accountById })
-                persist(initial.copy(
-                    at = draft.at,
-                    note = draft.note.ifEmpty { initial.note },
-                    resumed = true,
-                    rows = initial.rows.map { row -> dateDrafts[row.account.id]?.let { row.copy(input = it) } ?: row },
-                ))
+                persist(
+                    initial.copy(
+                        at = draft.at,
+                        note = draft.note.ifEmpty { initial.note },
+                        resumed = true,
+                        rows = initial.rows.map { row -> dateDrafts[row.account.id]?.let { row.copy(input = it) } ?: row },
+                    ),
+                )
             } else {
                 _ui.value = initial
                 clearDraft()
@@ -339,6 +357,7 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -> Unit = { onBack() }) {
     val container = LocalContainer.current
@@ -351,6 +370,8 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     val invalidBounds = remember { BringIntoViewRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -364,7 +385,10 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
                             if (ui.editing) "编辑盘点" else "盘点",
                             style = MaterialTheme.typography.titleLarge,
@@ -373,15 +397,37 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                         if (ui.loaded && ui.rows.isNotEmpty()) {
                             Text(
                                 "${ui.rows.size} 个账户",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.primary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(cs.primary.copy(alpha = if (dark) 0.18f else 0.10f))
+                                    .border(0.65.dp, cs.primary.copy(alpha = if (dark) 0.34f else 0.22f), RoundedCornerShape(50))
+                                    .padding(horizontal = 8.5.dp, vertical = 2.5.dp),
                             )
                         }
                     }
                 },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
-                    if (ui.editing) IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Outlined.Delete, "删除这次盘点") }
+                    if (ui.loaded && ui.rows.isNotEmpty()) {
+                        HeaderAction(
+                            icon = Icons.Outlined.EditNote,
+                            description = if (ui.note.isNotBlank()) "盘点备注：${ui.note.trim()}" else "盘点备注",
+                            onClick = { editingNote = true },
+                            tint = if (ui.note.isNotBlank()) cs.primary else cs.onSurface,
+                        )
+                    }
+                    if (ui.editing) {
+                        HeaderAction(
+                            icon = Icons.Outlined.Delete,
+                            description = "删除这次盘点",
+                            onClick = { confirmDelete = true },
+                            tint = cs.error,
+                        )
+                    }
                 },
                 colors = glassBarColors(),
             )
@@ -389,7 +435,6 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
         bottomBar = {
             if (ui.loaded && ui.rows.isNotEmpty()) {
                 val saveSource = remember { MutableInteractionSource() }
-                val cs = MaterialTheme.colorScheme
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -403,7 +448,9 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                 ) {
                     Button(
                         onClick = {
-                            if (invalid == null) vm.save(onSaved) else {
+                            if (invalid == null) {
+                                vm.save(onSaved)
+                            } else {
                                 invalidField.requestFocus()
                                 keyboard?.show()
                                 scope.launch { invalidBounds.bringIntoView() }
@@ -452,18 +499,68 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             return@GlassScaffold
         }
         if (ui.rows.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("没有可盘点的账户", style = MaterialTheme.typography.titleMedium)
-                    if (!ui.editing) {
-                        Text(
-                            "${Dates.date(ui.at)} 没有符合条件的账户。请选择账户期初之后的日期。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        TextButton(onClick = { pickDate = true }) { Text("更改盘点日期") }
-                        if (ui.hasDraft) TextButton(onClick = { confirmDiscard = true }) { Text("舍弃草稿") }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                SectionCard(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val badgeShape = RoundedCornerShape(18.dp)
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .clip(badgeShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            cs.primary.copy(alpha = if (dark) 0.28f else 0.18f),
+                                            cs.primary.copy(alpha = if (dark) 0.12f else 0.07f),
+                                        ),
+                                    ),
+                                )
+                                .border(0.75.dp, cs.primary.copy(alpha = 0.30f), badgeShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Checklist, null, tint = cs.primary, modifier = Modifier.size(28.dp))
+                        }
+                        Text("没有可盘点的账户", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (!ui.editing) {
+                            Text(
+                                "${Dates.date(ui.at)} 没有符合条件的账户。请选择账户期初之后的日期。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            PrimaryActionButton(Icons.Default.CalendarMonth, "更改盘点日期", { pickDate = true })
+                            if (ui.hasDraft) {
+                                val discardSource = remember { MutableInteractionSource() }
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .pressScale(discardSource, 0.96f)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                        .clickable(
+                                            interactionSource = discardSource,
+                                            indication = LocalIndication.current,
+                                            role = Role.Button,
+                                        ) { confirmDiscard = true }
+                                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("舍弃草稿", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -483,26 +580,29 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             StocktakeHeroStrip(ui, onPickDate = { pickDate = true })
-            StocktakeControlChips(
-                note = ui.note,
-                onlyChanged = onlyChanged,
-                foldUnchanged = foldUnchangedGroups,
-                changedCount = ui.changedCount,
-                showGroupFold = ui.rows.map { it.group?.id }.distinct().size > 1,
-                onEditNote = { editingNote = true },
-                onToggleOnlyChanged = { onlyChanged = !onlyChanged },
-                onToggleFoldUnchanged = {
-                    foldUnchangedGroups = !foldUnchangedGroups
-                    if (!foldUnchangedGroups) manuallyOpenedGroups = emptyList()
-                },
-            )
+            val showGroupFold = ui.rows.map { it.group?.id }.distinct().size > 1
+            if (ui.note.isNotBlank() || ui.rows.size > 4 || showGroupFold || ui.changedCount > 0 || onlyChanged || foldUnchangedGroups) {
+                StocktakeControlChips(
+                    note = ui.note,
+                    onlyChanged = onlyChanged,
+                    foldUnchanged = foldUnchangedGroups,
+                    changedCount = ui.changedCount,
+                    showGroupFold = showGroupFold,
+                    onEditNote = { editingNote = true },
+                    onToggleOnlyChanged = { onlyChanged = !onlyChanged },
+                    onToggleFoldUnchanged = {
+                        foldUnchangedGroups = !foldUnchangedGroups
+                        if (!foldUnchangedGroups) manuallyOpenedGroups = emptyList()
+                    },
+                )
+            }
             if (ui.editing && ui.backfillable.isNotEmpty()) {
-                val cs = MaterialTheme.colorScheme
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(cs.secondary.copy(alpha = if (cs.background.luminance() < 0.5f) 0.14f else 0.08f))
+                        .background(cs.secondary.copy(alpha = if (dark) 0.14f else 0.08f))
+                        .border(0.65.dp, cs.secondary.copy(alpha = if (dark) 0.28f else 0.18f), RoundedCornerShape(12.dp))
                         .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -522,13 +622,21 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                     }
                 }
             }
-            if (ui.hasDraft) {
+            AnimatedVisibility(
+                visible = ui.hasDraft,
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+            ) {
                 DraftStrip(resumed = ui.resumed, saving = ui.saving, onDiscard = { confirmDiscard = true })
             }
             if (grouped.isEmpty() && onlyChanged) {
                 SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp)) {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("还没有修改任何账户金额", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("还没有修改任何账户金额", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                         TextButton(onClick = { onlyChanged = false }) { Text("显示全部账户") }
                     }
                 }
@@ -546,13 +654,16 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
                                 folded = folded,
                                 canToggleFold = foldUnchangedGroups && !onlyChanged && !hasGroupChanges,
                                 onToggleFold = {
-                                    manuallyOpenedGroups = if (gid in manuallyOpenedGroups) manuallyOpenedGroups - gid else manuallyOpenedGroups + gid
+                                    manuallyOpenedGroups =
+                                        if (gid in manuallyOpenedGroups) manuallyOpenedGroups - gid else manuallyOpenedGroups + gid
                                 },
                                 onInput = vm::onInput,
                                 fieldModifier = { row ->
                                     if (row.account.id == invalid?.account?.id) {
                                         Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
-                                    } else Modifier
+                                    } else {
+                                        Modifier
+                                    }
                                 },
                             )
                         }
@@ -611,28 +722,162 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             title = "舍弃这份草稿？",
             text = "这次尚未保存的输入会清除。",
             confirmLabel = "舍弃",
+            destructive = true,
             onConfirm = { confirmDiscard = false; vm.discardDraft() },
             onDismiss = { confirmDiscard = false },
         )
     }
     if (confirmDelete) {
-        val impact = vm.deleteImpact()
-        val text = buildString {
-            append("净值曲线会少一个点，这次盘点写入的记录一并删除。")
-            if (impact.isEmpty()) append("\n\n各账户当前余额不受影响。")
-            else {
-                append("\n\n以下账户的当前余额会变化：")
-                impact.forEach { append("\n· ${it.name}：${amount(Money.format(it.before))} → ${amount(Money.format(it.after))}") }
-            }
-        }
-        ConfirmDialog(
-            title = "删除这次盘点？",
-            text = text,
-            confirmLabel = "删除",
-            destructive = true,
-            onConfirm = { confirmDelete = false; vm.delete(onBack) },
+        DeleteStocktakeSheet(
+            impact = remember(confirmDelete) { vm.deleteImpact() },
+            onConfirm = {
+                vm.delete {
+                    confirmDelete = false
+                    onBack()
+                }
+            },
             onDismiss = { confirmDelete = false },
         )
+    }
+}
+
+/**
+ * Structured Liquid Glass sheet for deleting a stocktake, aligning affected accounts' before/after
+ * balances in a crisp tabular column rather than cramming `\n·` text into an AlertDialog.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeleteStocktakeSheet(
+    impact: List<DeleteImpact>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
+    val sym = if (hidden) "" else currency.symbol
+
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.error) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = "删除这次盘点？",
+                subtitle = "净值曲线会少一个点，这次盘点写入的记录一并删除",
+                icon = Icons.Outlined.WarningAmber,
+                accent = cs.error,
+                onClose = dismiss,
+            )
+
+            if (impact.isEmpty()) {
+                SheetGroupCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(
+                        "各账户之后已有更新记录，当前账面余额不受影响。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    "以下 ${impact.size} 个账户的当前余额会随之回退",
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+                SheetGroupCard(contentPadding = PaddingValues(0.dp)) {
+                    impact.forEachIndexed { idx, row ->
+                        if (idx > 0) RowDivider(startIndent = 14.dp)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                row.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "$sym${amount(Money.format(row.before))} → $sym${amount(Money.format(row.after))}",
+                                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val cancelSource = remember { MutableInteractionSource() }
+                val pillShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                }
+                val deleteSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = onConfirm,
+                    shape = pillShape,
+                    interactionSource = deleteSource,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(deleteSource, 0.96f),
+                ) {
+                    Text(
+                        "删除",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -699,24 +944,39 @@ private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    Row(
+                    val dateSource = remember { MutableInteractionSource() }
+                    Box(
                         Modifier
+                            .widthIn(min = 48.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(aurora.pane)
-                            .border(0.6.dp, aurora.paneRim, RoundedCornerShape(50))
-                            .clickable(role = Role.Button, onClick = onPickDate)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            .clickable(
+                                interactionSource = dateSource,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onPickDate,
+                            ),
+                        contentAlignment = Alignment.CenterEnd,
                     ) {
-                        Icon(Icons.Default.CalendarMonth, null, tint = auroraExtra.onHeroAccent, modifier = Modifier.size(14.dp))
-                        Text(
-                            dateLabel,
-                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                            fontWeight = FontWeight.Medium,
-                            color = auroraExtra.onHero,
-                            maxLines = 1,
-                        )
+                        Row(
+                            Modifier
+                                .pressScale(dateSource, 0.95f)
+                                .clip(RoundedCornerShape(50))
+                                .background(aurora.pane)
+                                .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, null, tint = auroraExtra.onHeroAccent, modifier = Modifier.size(14.dp))
+                            Text(
+                                dateLabel,
+                                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                fontWeight = FontWeight.Medium,
+                                color = auroraExtra.onHero,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
                 Row(
@@ -752,7 +1012,7 @@ private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
                             "待核对",
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error,
+                            color = auroraExtra.onAuroraLoss,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -764,7 +1024,11 @@ private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
                         modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
-                if (!ui.editing && Dates.daysBetween(ui.at, AppClock.millis()) > 0) {
+                AnimatedVisibility(
+                    visible = !ui.editing && Dates.daysBetween(ui.at, AppClock.millis()) > 0,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
                     Text(
                         "正在补录历史盘点：预填的是当天的余额。",
                         style = MaterialTheme.typography.labelSmall,
@@ -856,11 +1120,14 @@ private fun StocktakeControlChips(
 @Composable
 private fun DraftStrip(resumed: Boolean, saving: Boolean, onDiscard: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val source = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(cs.primary.copy(alpha = if (cs.background.luminance() < 0.5f) 0.14f else 0.08f))
+            .clip(RoundedCornerShape(13.dp))
+            .background(cs.primary.copy(alpha = if (dark) 0.14f else 0.08f))
+            .border(0.65.dp, cs.primary.copy(alpha = if (dark) 0.28f else 0.18f), RoundedCornerShape(13.dp))
             .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -872,13 +1139,28 @@ private fun DraftStrip(resumed: Boolean, saving: Boolean, onDiscard: () -> Unit)
             color = cs.onSurface,
             modifier = Modifier.weight(1f),
         )
-        TextButton(
-            onClick = onDiscard,
-            enabled = !saving,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-            modifier = Modifier.heightIn(min = 32.dp),
+        Box(
+            Modifier
+                .widthIn(min = 48.dp)
+                .heightIn(min = 48.dp)
+                .pressScale(source, 0.95f)
+                .clip(RoundedCornerShape(50))
+                .clickable(
+                    enabled = !saving,
+                    interactionSource = source,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onDiscard,
+                )
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text("舍弃草稿", style = MaterialTheme.typography.labelMedium)
+            Text(
+                "舍弃草稿",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (saving) cs.onSurfaceVariant.copy(alpha = 0.4f) else cs.primary,
+            )
         }
     }
 }
@@ -1014,8 +1296,9 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
     val rowFocus = remember(r.account.id) { FocusRequester() }
-    // The + − × ÷ keys show under the field being typed in.
     var focused by remember { mutableStateOf(false) }
+    var lastValidParsed by remember(r.account.id) { mutableLongStateOf(r.parsed ?: r.original) }
+    r.parsed?.let { lastValidParsed = it }
 
     val rowBg = when {
         invalid -> cs.error.copy(alpha = if (dark) 0.14f else 0.065f)
@@ -1103,8 +1386,12 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                             )
                         }
                     }
-                    if (r.changed) {
-                        val d = r.stored(r.parsed!!) - r.stored(r.original)
+                    AnimatedVisibility(
+                        visible = r.changed,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
+                        val d = r.stored(lastValidParsed) - r.stored(r.original)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1125,7 +1412,8 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                                 maxLines = 1,
                             )
                         }
-                    } else if (!r.included && compact) {
+                    }
+                    if (!r.changed && !r.included && compact) {
                         Text(
                             "不计入",
                             style = MaterialTheme.typography.labelSmall,
@@ -1251,19 +1539,29 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                     editor(Modifier.width(fieldWidth))
                 }
             }
-            if (focused) {
+            AnimatedVisibility(
+                visible = focused,
+                modifier = Modifier.align(Alignment.End),
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+            ) {
                 CalcKeys(
                     r.input,
                     { onInput(r.account.id, it) },
-                    Modifier.align(Alignment.End).padding(top = 6.dp),
+                    Modifier.padding(top = 6.dp),
                 )
             }
-            if (invalid && !(focused && Money.isExpression(r.input))) {
+            AnimatedVisibility(
+                visible = invalid && !(focused && Money.isExpression(r.input)),
+                modifier = Modifier.align(Alignment.End),
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+            ) {
                 Text(
                     "请输入有效金额或算式",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.error,
-                    modifier = Modifier.align(Alignment.End).padding(top = 3.dp),
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
         }

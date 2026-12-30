@@ -25,7 +25,11 @@ import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -34,8 +38,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,9 +56,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -67,11 +73,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.OutlinedFlag
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -91,18 +97,19 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -126,24 +133,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -167,9 +175,19 @@ import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.OpenRequest
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.Ambient
+import com.assetboard.ui.components.DatePickDialog
+import com.assetboard.ui.components.DelayedFocusEffect
 import com.assetboard.ui.components.GlassSnackbarHost
+import com.assetboard.ui.components.LocalBackdrop
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.PullToCreateBox
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
+import com.assetboard.ui.components.glassControlSurface
 import com.assetboard.ui.components.rememberPullToCreate
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.LocalDust
 import com.assetboard.ui.components.dissolvable
 import com.assetboard.ui.TabPageBottomInset
@@ -559,13 +577,22 @@ fun TodoHomeScreen(
             st.firstVisibleItemIndex > DIAL_ITEM
         }
     }
+    val headerScrolled by remember {
+        derivedStateOf {
+            if (sideColumn.value) {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            } else {
+                listState.firstVisibleItemIndex > STICKY_ITEM ||
+                    (listState.firstVisibleItemIndex == STICKY_ITEM && listState.firstVisibleItemScrollOffset > 0)
+            }
+        }
+    }
     // Pulling the list down past its top is the hub's +: it opens the field under the dial. Not
     // while the field is already open (the list just stops), nor while selecting or dragging.
     val pull = rememberPullToCreate(enabled = !composer && selection.isEmpty() && reorder.dragging == null && checklistDrag.item == null && todoMergeDrag.source == null) {
         swipe.closeAll()
         openComposer()
     }
-    val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
     val habitDay by remember(today) { vm.habitsOn(today) }.collectAsStateWithLifecycle(null)
     val habitStreaks by remember(today) { vm.habitStreaks(today) }.collectAsStateWithLifecycle(emptyMap())
     val habits by vm.activeHabits.collectAsStateWithLifecycle(emptyList())
@@ -583,57 +610,103 @@ fun TodoHomeScreen(
         )
     }
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
+    val reducedMotion = rememberReducedMotion()
     val dial: @Composable (Modifier, Boolean) -> Unit = { m, stacked ->
-        if (compact) {
-            Row(m.fillMaxWidth().padding(end = 14.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                LazyRow(
-                    Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+        AnimatedContent(
+            targetState = compact,
+            transitionSpec = {
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    (fadeIn(tween(Motion.MEDIUM)) togetherWith fadeOut(tween(Motion.SHORT))) using
+                        SizeTransform(clip = false) { _, _ -> Motion.soft() }
+                }
+            },
+            label = "todoLayoutSwitch",
+        ) { isCompact ->
+            if (isCompact) {
+                Row(
+                    m.fillMaxWidth().padding(end = 12.dp, top = 2.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(viewOrder) { destination ->
-                        val key = ViewKey.of(destination)
-                        SelectionPill(destination.label, selected = selected == key, onClick = { selected = key })
+                    LazyRow(
+                        Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        items(viewOrder) { destination ->
+                            val key = ViewKey.of(destination)
+                            SelectionPill(destination.label, selected = selected == key, onClick = { selected = key })
+                        }
+                    }
+                    val cs = MaterialTheme.colorScheme
+                    val listsSource = remember { MutableInteractionSource() }
+                    val pillShape = RoundedCornerShape(50)
+                    val isListSelected = list != null
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(pillShape)
+                            .clickable(
+                                interactionSource = listsSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) { listsOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            Modifier
+                                .height(36.dp)
+                                .pressScale(listsSource, 0.94f)
+                                .then(
+                                    if (isListSelected) {
+                                        Modifier
+                                            .clip(pillShape)
+                                            .background(cs.primary)
+                                            .border(0.75.dp, cs.primary.copy(alpha = 0.45f), pillShape)
+                                    } else {
+                                        Modifier.glassControlSurface(pillShape, glass)
+                                    },
+                                )
+                                .padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.FormatListBulleted,
+                                contentDescription = null,
+                                tint = if (isListSelected) cs.onPrimary else cs.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                "清单",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isListSelected) cs.onPrimary else cs.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
-                val cs = MaterialTheme.colorScheme
-                val listsSource = remember { MutableInteractionSource() }
-                Box(
-                    Modifier
-                        .height(36.dp)
-                        .pressScale(listsSource, 0.95f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (list != null) cs.primary else cs.primaryContainer.copy(alpha = 0.78f))
-                        .border(0.75.dp, cs.primary.copy(alpha = 0.35f), RoundedCornerShape(50))
-                        .clickable(interactionSource = listsSource, indication = androidx.compose.foundation.LocalIndication.current) { listsOpen = true }
-                        .padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "清单",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (list != null) cs.onPrimary else cs.onPrimaryContainer,
-                    )
-                }
+            } else {
+                val primary = MaterialTheme.colorScheme.primary
+                ViewsAndHabits(
+                    d, today, selected, doneToday, todayRows.size, composer, habits, habitDay?.checked.orEmpty(),
+                    onSelect = { selected = it },
+                    onHub = { if (composer) closeComposer() else openComposer() },
+                    onHabit = { vm.toggleHabit(it, today) },
+                    onCustomize = { customizing = true },
+                    modifier = m,
+                    skipped = habitDay?.skipped.orEmpty(),
+                    listsCount = listOrder.size,
+                    listAccents = listOrder.take(3).map { listColor(d, it.id) ?: primary },
+                    activeListAccent = list?.let { listColor(d, it.id) ?: primary },
+                    onOpenLists = { listsOpen = true },
+                    stacked = stacked,
+                )
             }
-        } else {
-            val primary = MaterialTheme.colorScheme.primary
-            ViewsAndHabits(
-                d, today, selected, doneToday, todayRows.size, composer, habits, habitDay?.checked.orEmpty(),
-                onSelect = { selected = it },
-                onHub = { if (composer) closeComposer() else openComposer() },
-                onHabit = { vm.toggleHabit(it, today) },
-                onCustomize = { customizing = true },
-                modifier = m,
-                skipped = habitDay?.skipped.orEmpty(),
-                listsCount = listOrder.size,
-                listAccents = listOrder.take(3).map { listColor(d, it.id) ?: primary },
-                activeListAccent = list?.let { listColor(d, it.id) ?: primary },
-                onOpenLists = { listsOpen = true },
-                stacked = stacked,
-            )
         }
     }
     val composerField: @Composable () -> Unit = {
@@ -690,6 +763,8 @@ fun TodoHomeScreen(
         onListMenu = { listDialog = it },
         onSection = { sectionDialog = it },
         onAdd = if ((compact || dialGone) && !composer) ({ openComposer() }) else null,
+        onEmptyCreate = if (!composer) ({ openComposer() }) else null,
+        headerScrolled = headerScrolled,
         onDelete = { ids ->
             // On-screen cards turn to dust first; the rest just go.
             scope.launch {
@@ -716,6 +791,7 @@ fun TodoHomeScreen(
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize().ambient(ambient)) {
         CompositionLocalProvider(
             LocalAmbient provides ambient,
+            LocalBackdrop provides backdrop,
             LocalChecklistDrag provides checklistDrag,
             LocalTodoMergeDrag provides todoMergeDrag,
         ) {
@@ -736,11 +812,19 @@ fun TodoHomeScreen(
                     }
                     VerticalDivider(color = cs.outlineVariant)
                     Box(Modifier.weight(1f).fillMaxHeight()) {
-                        Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
-                            PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
-                                LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag).todoMergeViewport(todoMergeDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
-                                    viewContent(ctx)
-                                }
+                        PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
+                            LazyColumn(
+                                Modifier
+                                    .fillMaxSize()
+                                    .backdropSource(backdrop)
+                                    .imePadding()
+                                    .scrollIndicator(listState)
+                                    .checklistViewport(checklistDrag)
+                                    .todoMergeViewport(todoMergeDrag),
+                                state = listState,
+                                contentPadding = PaddingValues(bottom = 32.dp),
+                            ) {
+                                viewContent(ctx)
                             }
                         }
                         GlassSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = TabPageBottomInset), backdrop)
@@ -748,10 +832,19 @@ fun TodoHomeScreen(
                 }
             } else {
                 val compactToday = compact && view == TodoView.TODAY && todayRows.isNotEmpty()
-                Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
-                    PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
-                    // Keep DIAL_ITEM in step with the item order here.
-                    LazyColumn(Modifier.fillMaxSize().imePadding().scrollIndicator(listState).checklistViewport(checklistDrag).todoMergeViewport(todoMergeDrag), state = listState, contentPadding = PaddingValues(top = pullTop, bottom = 32.dp)) {
+                PullToCreateBox(pull, PULL_HINT, PULL_ARMED, Modifier.fillMaxSize().statusBarsPadding(), icon = Icons.Default.Add) {
+                    // Keep DIAL_ITEM and STICKY_ITEM in step with the item order here.
+                    LazyColumn(
+                        Modifier
+                            .fillMaxSize()
+                            .backdropSource(backdrop)
+                            .imePadding()
+                            .scrollIndicator(listState)
+                            .checklistViewport(checklistDrag)
+                            .todoMergeViewport(todoMergeDrag),
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 32.dp),
+                    ) {
                         item("title") { title() }
                         item("banners") { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)) { ReminderBanners(vm, onGuide, showGuideHint = !compactToday) } }
                         item("views") {
@@ -759,7 +852,6 @@ fun TodoHomeScreen(
                         }
                         item("composer") { composerField() }
                         viewContent(ctx)
-                    }
                     }
                 }
                 // Over the keyboard, and clear of the floating tab bar: an undo offered while a todo
@@ -878,7 +970,6 @@ fun TodoHomeScreen(
             selected = selected.takeIf { ViewKey.listId(it) != null },
             onPick = { selected = it; listsOpen = false },
             onDismiss = { listsOpen = false },
-            hint = "左右滑动浏览，点中间那张打开",
             listHint = "点一行打开 · 右滑编辑 · 左滑删除 · 长按拖动排序",
             renameLabel = "编辑",
             onRename = { deckEditId = ViewKey.listId(it) },
@@ -892,7 +983,6 @@ fun TodoHomeScreen(
                 vm.createList(name) { selected = ViewKey.list(it) }
             },
             emptyText = "还没有清单",
-            listOnly = true,
         )
         deckEditId?.let { id ->
             val edit = d?.listById?.get(id)
@@ -939,6 +1029,8 @@ private fun HomeTitle(progress: TodayProgress, onSettings: () -> Unit, onSearch:
 
 /** The dial's index among the narrow layout's LazyColumn items. */
 private const val DIAL_ITEM = 2
+/** The sticky view header's index among the narrow layout's LazyColumn items. */
+private const val STICKY_ITEM = 4
 /** The chosen view's title, pinned to the top while its rows scroll under it. */
 private const val VIEW_HEADER = "view-header"
 /** The band of a list's open rows, whichever section they are in. */
@@ -954,11 +1046,18 @@ private const val PULL_ARMED = "松手新建待办"
  * the hub or Back closes it. The view's defaults reset it when the view changes.
  */
 @Composable
-private fun InlineComposer(visible: Boolean, lists: List<TodoList>, defaults: QuickAddDefaults, onSave: (com.assetboard.data.TodoDraft, (Boolean) -> Unit) -> Unit, onClose: () -> Unit) {
+private fun InlineComposer(
+    visible: Boolean,
+    lists: List<TodoList>,
+    defaults: QuickAddDefaults,
+    onSave: (com.assetboard.data.TodoDraft, (Boolean) -> Unit) -> Unit,
+    onClose: () -> Unit,
+) {
+    val reducedMotion = rememberReducedMotion()
     AnimatedVisibility(
         visible,
-        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 500f)) + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        enter = if (reducedMotion) EnterTransition.None else expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
     ) {
         val cs = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(22.dp)
@@ -1029,6 +1128,10 @@ private class ViewContext(
     val onSection: (Pair<String, String>) -> Unit,
     /** Set while the dial is scrolled away: a + in the sticky header brings the field back. */
     val onAdd: (() -> Unit)?,
+    /** Offered inside an empty non-logbook view so the user can create the first todo directly. */
+    val onEmptyCreate: (() -> Unit)?,
+    /** True when content has scrolled underneath the sticky [ViewHeader]. */
+    val headerScrolled: Boolean,
     val onDelete: (List<String>) -> Unit,
     val swipe: SwipeGroup,
     val reorder: ReorderState,
@@ -1051,7 +1154,15 @@ private fun LazyListScope.viewContent(c: ViewContext) {
     }
     if (c.view == TodoView.LOGBOOK) archivedLists(d, c.vm)
     val empty = c.lines.none { it is Line.Item } && !(c.view == TodoView.LOGBOOK && d.lists.any { it.archivedAt != null })
-    if (empty) item("empty-${c.view}-$listId") { EmptyView(c.view, Modifier.animateItem()) }
+    if (empty) {
+        item("empty-${c.view}-$listId") {
+            EmptyView(
+                view = c.view,
+                onCreate = if (c.view != TodoView.LOGBOOK) c.onEmptyCreate else null,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
     itemsIndexed(c.lines, key = { _, it -> it.key }) { index, line ->
         when (line) {
             is Line.Header -> {
@@ -1268,30 +1379,107 @@ private fun todoActions(t: Todo, done: Boolean, c: ViewContext): List<SwipeActio
 private fun todoFullSwipe(t: Todo, done: Boolean, c: ViewContext): SwipeAction? =
     if (done) null else SwipeAction("编辑", Icons.Outlined.EditNote, MaterialTheme.colorScheme.primary) { c.onOpen(t.id) }
 
-/** The view's title and actions; becomes the selection bar while selecting. Sticks to the top. */
+/** The view's title and actions; becomes the Liquid Glass selection bar while selecting. Sticks to the top. */
 @Composable
 private fun ViewHeader(c: ViewContext) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     var menu by remember { mutableStateOf(false) }
-    val accent = c.view?.let { viewStyles.getValue(it).start } ?: listColor(c.data, c.list?.id) ?: cs.primary
-    Box(Modifier.fillMaxWidth().ambientSlice(c.ambient).padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp)) {
-        AnimatedContent(c.selection.isNotEmpty(), transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "header") { selecting ->
+    val scrollEdgeAlpha by animateFloatAsState(
+        if (c.headerScrolled) 1f else 0f,
+        if (reducedMotion) snap() else tween(Motion.SHORT),
+        label = "viewHeaderEdge",
+    )
+    val hairlineColor = if (dark) Color.White.copy(alpha = 0.10f) else cs.onSurface.copy(alpha = 0.08f)
+    val edgeFadeColor = Color.Black.copy(alpha = if (dark) 0.22f else 0.045f)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .ambientSlice(c.ambient)
+            .drawWithContent {
+                drawContent()
+                if (scrollEdgeAlpha > 0.01f) {
+                    val y = size.height
+                    drawLine(
+                        color = hairlineColor.copy(alpha = hairlineColor.alpha * scrollEdgeAlpha),
+                        start = Offset(0f, y - 0.5.dp.toPx()),
+                        end = Offset(size.width, y - 0.5.dp.toPx()),
+                        strokeWidth = 0.6.dp.toPx(),
+                    )
+                    val fadeH = 6.dp.toPx()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            listOf(edgeFadeColor.copy(alpha = edgeFadeColor.alpha * scrollEdgeAlpha), Color.Transparent),
+                            startY = y,
+                            endY = y + fadeH,
+                        ),
+                        topLeft = Offset(0f, y),
+                        size = Size(size.width, fadeH),
+                    )
+                }
+            }
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp, bottom = 5.dp),
+    ) {
+        AnimatedContent(
+            c.selection.isNotEmpty(),
+            transitionSpec = {
+                if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                else fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+            },
+            label = "header",
+        ) { selecting ->
             if (selecting) {
+                val barShape = RoundedCornerShape(18.dp)
                 Row(
-                    Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(18.dp)).background(cs.primaryContainer).padding(horizontal = 4.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .glassControlSurface(barShape, glass)
+                        .clip(barShape)
+                        .drawBehind {
+                            drawRect(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        cs.primary.copy(alpha = if (dark) 0.20f else 0.12f),
+                                        cs.primary.copy(alpha = if (dark) 0.08f else 0.04f),
+                                    ),
+                                ),
+                            )
+                        }
+                        .border(0.75.dp, cs.primary.copy(alpha = if (dark) 0.42f else 0.28f), barShape)
+                        .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // The selection in the order the view shows it.
                     val picked = c.lines.mapNotNull { (it as? Line.Item)?.key?.takeIf(c.selection::contains) }
                     val withChecklist = picked.filter { c.data?.checklistByTodo?.get(it).orEmpty().isNotEmpty() }
                     var more by remember { mutableStateOf(false) }
-                    IconButton(onClick = { c.onSelection(emptySet()) }) { Icon(Icons.Default.Close, "取消选择") }
-                    Text("已选 ${c.selection.size} 条", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { c.onReschedule(c.selection.toList()) }) { Icon(Icons.Outlined.EventRepeat, "改期") }
-                    IconButton(onClick = { c.onMove(c.selection.toList()) }) { Icon(Icons.Outlined.DriveFileMove, "移动") }
-                    IconButton(onClick = { c.onDelete(c.selection.toList()); c.onSelection(emptySet()) }) { Icon(Icons.Outlined.Delete, "删除", tint = cs.error) }
+                    IconButton(onClick = { c.onSelection(emptySet()) }) {
+                        Icon(Icons.Default.Close, "取消选择", tint = cs.onSurface)
+                    }
+                    Text(
+                        "已选 ${c.selection.size} 条",
+                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { c.onReschedule(c.selection.toList()) }) {
+                        Icon(Icons.Outlined.EventRepeat, "改期", tint = cs.onSurface)
+                    }
+                    IconButton(onClick = { c.onMove(c.selection.toList()) }) {
+                        Icon(Icons.Outlined.DriveFileMove, "移动", tint = cs.onSurface)
+                    }
+                    IconButton(onClick = { c.onDelete(c.selection.toList()); c.onSelection(emptySet()) }) {
+                        Icon(Icons.Outlined.Delete, "删除", tint = cs.error)
+                    }
                     Box {
-                        IconButton(onClick = { more = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
+                        IconButton(onClick = { more = true }) {
+                            Icon(Icons.Default.MoreVert, "更多操作", tint = cs.onSurface)
+                        }
                         DropdownMenu(more, { more = false }, shape = RoundedCornerShape(18.dp)) {
                             DropdownMenuItem(
                                 text = { Text("作为检查项创建新待办") },
@@ -1314,26 +1502,45 @@ private fun ViewHeader(c: ViewContext) {
                     }
                 }
             } else {
-                Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(4.dp).height(16.dp).clip(RoundedCornerShape(50)).background(accent))
-                    Spacer(Modifier.width(9.dp))
-                    AnimatedContent(c.title, transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() }, label = "title", modifier = Modifier.weight(1f)) { title ->
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AnimatedContent(
+                        c.title,
+                        transitionSpec = {
+                            if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                            else (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut()
+                        },
+                        label = "title",
+                        modifier = Modifier.weight(1f).padding(start = 2.dp),
+                    ) { title ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.3).sp,
+                                ),
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                             val n = c.lines.count { it is Line.Item && !it.row.done }
                             if (n > 0 && c.view != TodoView.LOGBOOK) {
                                 Spacer(Modifier.width(8.dp))
                                 Box(
                                     Modifier
-                                        .padding(bottom = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(cs.onSurface.copy(alpha = 0.06f))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        .clip(RoundedCornerShape(50))
+                                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                                        .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                        .padding(horizontal = 8.dp, vertical = 2.5.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         "$n 项",
-                                        style = NumberStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                        style = NumberStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                         color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         softWrap = false,
@@ -1343,35 +1550,82 @@ private fun ViewHeader(c: ViewContext) {
                         }
                     }
                     if (c.onExportToday != null) {
-                        IconButton(onClick = { c.onExportToday.invoke() }) {
+                        val exportSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = exportSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { c.onExportToday.invoke() },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
                                 Modifier
                                     .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(cs.onSurface.copy(alpha = 0.055f)),
+                                    .pressScale(exportSource, 0.92f)
+                                    .glassControlSurface(RoundedCornerShape(11.dp), glass),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Outlined.EventAvailable, "把今天的日程写入日历", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                                Icon(
+                                    Icons.Outlined.EventAvailable,
+                                    "把今天的日程写入日历",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
-                    AnimatedVisibility(c.onAdd != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+                    AnimatedVisibility(
+                        c.onAdd != null,
+                        enter = if (reducedMotion) EnterTransition.None else scaleIn(Motion.snappy()) + fadeIn(),
+                        exit = if (reducedMotion) ExitTransition.None else scaleOut() + fadeOut(),
+                    ) {
                         val addSource = remember { MutableInteractionSource() }
                         Box(
-                            Modifier.padding(end = 4.dp).size(36.dp).pressScale(addSource, 0.92f).clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(AppTheme.extra.heroEnd, AppTheme.extra.heroStart)))
-                                .clickable(interactionSource = addSource, indication = androidx.compose.foundation.LocalIndication.current) { c.onAdd?.invoke() },
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = addSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { c.onAdd?.invoke() },
                             contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Rounded.Add, "新待办", tint = AppTheme.extra.onHero, modifier = Modifier.size(22.dp)) }
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .pressScale(addSource, 0.92f)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(AppTheme.extra.heroEnd, AppTheme.extra.heroStart))),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Add, "新待办", tint = AppTheme.extra.onHero, modifier = Modifier.size(21.dp))
+                            }
+                        }
                     }
                     if (c.list != null) {
                         Box {
-                            IconButton(onClick = { menu = true }) {
+                            val menuSource = remember { MutableInteractionSource() }
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = menuSource,
+                                        indication = LocalIndication.current,
+                                        role = Role.Button,
+                                    ) { menu = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Box(
                                     Modifier
                                         .size(34.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(cs.onSurface.copy(alpha = 0.055f)),
+                                        .pressScale(menuSource, 0.92f)
+                                        .glassControlSurface(RoundedCornerShape(11.dp), glass),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Default.MoreHoriz, "清单菜单", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
@@ -1417,12 +1671,15 @@ private fun ViewHeader(c: ViewContext) {
     }
 }
 
-/** A todo over the page, near full height; the same content as the detail page. */
+/** A todo over the page, near full height; smoothly hides on close, save or delete. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodoDetailSheet(todoId: String, onDismiss: () -> Unit, onOpenTodo: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state) {
-        TodoDetailContent(todoId, onClose = onDismiss, onOpenTodo = onOpenTodo, inSheet = true)
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        TodoDetailContent(todoId, onClose = dismiss, onOpenTodo = onOpenTodo, inSheet = true)
     }
 }
 
@@ -1530,31 +1787,116 @@ private fun Banner(text: String, action: String, warning: Boolean = true, onClic
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var name by rememberSaveable { mutableStateOf(initial) }
-    // A full-screen window behind a fixed panel: in the default wrap-content dialog window a text
-    // field measures in a loop forever, which also keeps a test from ever seeing the dialog idle.
-    // A tap outside the panel still dismisses: the dialog hit-tests its content, not its window.
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.width(328.dp),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = {
-            OutlinedTextField(
-                name, { name = it },
-                singleLine = true,
-                shape = FieldShape,
-                colors = glassFieldColors(),
-                modifier = Modifier.width(280.dp),
+    val focus = remember { FocusRequester() }
+    DelayedFocusEffect(focusRequester = focus)
+
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .imePadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = title,
+                subtitle = "用分区把清单里的待办拆成清晰的推进阶段",
+                icon = Icons.Outlined.ViewAgenda,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
             )
-        },
-        confirmButton = {
-            Button(onClick = { onSave(name) }, enabled = name.isNotBlank(), shape = RoundedCornerShape(50)) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+
+            SheetGroupCard {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("分区名称") },
+                    placeholder = { Text("例如：第一阶段 / 实验 / 采购") },
+                    singleLine = true,
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (name.isNotBlank()) {
+                                runAfterHide { onSave(name.trim()) }
+                            }
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                }
+
+                val saveSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { runAfterHide { onSave(name.trim()) } },
+                    enabled = name.isNotBlank(),
+                    interactionSource = saveSource,
+                    shape = pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(saveSource, 0.96f),
+                ) {
+                    Text(
+                        "保存",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
 }
 
 private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
@@ -1598,7 +1940,7 @@ private fun HeaderLine(line: Line.Header, modifier: Modifier, onRename: (String,
         )
         if (line.sectionId != null) {
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "分区菜单", Modifier.size(18.dp)) }
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.MoreVert, "分区菜单", Modifier.size(18.dp)) }
                 DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(18.dp)) {
                     DropdownMenuItem(
                         text = { Text("重命名") },
@@ -1678,7 +2020,11 @@ private fun LazyListScope.archivedLists(d: TodoData, vm: TodoViewModel) {
 }
 
 @Composable
-private fun EmptyView(view: TodoView?, modifier: Modifier = Modifier) {
+private fun EmptyView(
+    view: TodoView?,
+    modifier: Modifier = Modifier,
+    onCreate: (() -> Unit)? = null,
+) {
     val text = when (view) {
         TodoView.TODAY -> "今天没有要做的事"
         TodoView.INBOX -> "收件箱是空的。想到什么先记在这里，之后再安排。"
@@ -1689,105 +2035,234 @@ private fun EmptyView(view: TodoView?, modifier: Modifier = Modifier) {
     }
     val style = view?.let { viewStyles.getValue(it) }
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val accent = style?.start ?: cs.primary
-    Column(modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 42.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box(
             Modifier
                 .size(72.dp)
                 .clip(CircleShape)
-                .background(accent.copy(alpha = 0.08f))
-                .border(0.75.dp, accent.copy(alpha = 0.16f), CircleShape),
+                .background(accent.copy(alpha = if (dark) 0.14f else 0.08f))
+                .border(0.75.dp, accent.copy(alpha = if (dark) 0.26f else 0.16f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 Modifier
                     .size(54.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f)),
+                    .background(accent.copy(alpha = if (dark) 0.22f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(style?.icon ?: Icons.Outlined.FormatListBulleted, null, tint = style?.end ?: cs.primary, modifier = Modifier.size(26.dp))
+                Icon(
+                    style?.icon ?: Icons.Outlined.FormatListBulleted,
+                    null,
+                    tint = if (dark) accent else (style?.end ?: cs.primary),
+                    modifier = Modifier.size(26.dp),
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (onCreate != null) {
+            Spacer(Modifier.height(16.dp))
+            val createSource = remember { MutableInteractionSource() }
+            val pillShape = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(pillShape)
+                    .clickable(
+                        interactionSource = createSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onCreate,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier
+                        .height(38.dp)
+                        .pressScale(createSource, 0.95f)
+                        .glassControlSurface(pillShape, glass)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                    Text(
+                        "新建待办",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                    )
+                }
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListEditDialog(list: TodoList, onDismiss: () -> Unit, onSave: (String, String, LocalDate?) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var name by rememberSaveable { mutableStateOf(list.name) }
     var notes by rememberSaveable { mutableStateOf(list.notes) }
     var deadline by rememberSaveable { mutableStateOf(list.deadline) }
     var picking by remember { mutableStateOf(false) }
-    // A full-screen window behind a fixed panel: in the default wrap-content dialog window a text
-    // field measures in a loop forever, which also keeps a test from ever seeing the dialog idle.
-    // A tap outside the panel still dismisses: the dialog hit-tests its content, not its window.
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.width(328.dp),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("编辑清单", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    name, { name = it },
-                    label = { Text("名称") },
-                    singleLine = true,
-                    shape = FieldShape,
-                    colors = glassFieldColors(),
-                    modifier = Modifier.width(280.dp),
-                )
-                OutlinedTextField(
-                    notes, { notes = it },
-                    label = { Text("备注") },
-                    minLines = 2,
-                    shape = FieldShape,
-                    colors = glassFieldColors(),
-                    modifier = Modifier.width(280.dp),
-                )
-                Row(
-                    Modifier
-                        .width(280.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(cs.surfaceContainerLow)
-                        .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-                        .clickable { picking = true }
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Outlined.Event,
-                        null,
-                        tint = if (deadline != null) cs.primary else cs.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+    val focus = remember { FocusRequester() }
+    DelayedFocusEffect(focusRequester = focus)
+
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .imePadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = "编辑清单",
+                subtitle = "修改清单名称、备注说明与项目截止日期",
+                icon = Icons.Outlined.Edit,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
+
+            SheetGroupCard {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("名称") },
+                        singleLine = true,
+                        shape = FieldShape,
+                        colors = glassFieldColors(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        deadline?.let { Deadline.label(LocalDate.parse(it), rememberDeadlineNow()) } ?: "没有截止日",
-                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                        color = if (deadline != null) cs.onSurface else cs.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("备注") },
+                        minLines = 2,
+                        maxLines = 5,
+                        shape = FieldShape,
+                        colors = glassFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = { picking = true }) { Text("选择") }
-                    if (deadline != null) TextButton(onClick = { deadline = null }) { Text("清除", color = cs.error) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.06f else 0.035f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                            .clickable { picking = true }
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Event,
+                            null,
+                            tint = if (deadline != null) cs.primary else cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            deadline?.let { Deadline.label(LocalDate.parse(it), rememberDeadlineNow()) } ?: "没有截止日",
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = if (deadline != null) cs.onSurface else cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { picking = true }) { Text("选择") }
+                        if (deadline != null) {
+                            TextButton(onClick = { deadline = null }) { Text("清除", color = cs.error) }
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(name, notes, deadline?.let(LocalDate::parse)) },
-                enabled = name.isNotBlank(),
-                shape = RoundedCornerShape(50),
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                }
+
+                val saveSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { runAfterHide { onSave(name, notes, deadline?.let(LocalDate::parse)) } },
+                    enabled = name.isNotBlank(),
+                    interactionSource = saveSource,
+                    shape = pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(saveSource, 0.96f),
+                ) {
+                    Text(
+                        "保存",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
     if (picking) {
-        com.assetboard.ui.components.DatePickDialog(
-            initial = deadline?.let(LocalDate::parse) ?: AppClock.today(), maxDate = null,
-            onDismiss = { picking = false }, onPick = { deadline = it.toString(); picking = false },
+        DatePickDialog(
+            initial = deadline?.let(LocalDate::parse) ?: AppClock.today(),
+            maxDate = null,
+            onDismiss = { picking = false },
+            onPick = {
+                deadline = it.toString()
+                picking = false
+            },
         )
     }
 }

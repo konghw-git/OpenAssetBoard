@@ -11,12 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class ThemeMode(val label: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
 
-/**
- * How a card deck opens: the [CAROUSEL] or the one-per-row [LIST] of the "open in one tap" mode.
- * [stored] is what goes to disk, so renaming the entries cannot break a remembered choice.
- */
-enum class DeckMode(val stored: String) { CAROUSEL("carousel"), LIST("list") }
-
 /** Why the last backup did not happen, and when. */
 data class BackupFailure(val reason: String, val at: Long)
 
@@ -345,7 +339,6 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
             _pendingLedgerSync.value = false
         }
     }
-
     fun string(key: String): String? = prefs.getString(key, null)
     fun putString(key: String, value: String?) = prefs.edit { putString(key, value) }
     fun long(key: String): Long = prefs.getLong(key, 0L)
