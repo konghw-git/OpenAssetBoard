@@ -1,6 +1,15 @@
 package com.assetboard.ui.record
 
 import com.assetboard.domain.AppClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,9 +27,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,14 +40,16 @@ import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,11 +57,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -68,6 +94,7 @@ import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.CalcKeys
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DateField
+import com.assetboard.ui.components.DelayedFocusEffect
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.FieldShape
@@ -76,15 +103,20 @@ import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalCurrency
+import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.MASKED
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.glassBarColors
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -158,7 +190,13 @@ class FlowEditViewModel(
             FlowKind.EXTERNAL_IN, FlowKind.EXTERNAL_OUT, FlowKind.EXPENSE, FlowKind.INCOME -> null
             else -> other ?: suggestCounterpart(k, x)
         }
-        if (xOnFrom) { fromId = x.id; toId = otherSide } else { toId = x.id; fromId = otherSide }
+        if (xOnFrom) {
+            fromId = x.id
+            toId = otherSide
+        } else {
+            toId = x.id
+            fromId = otherSide
+        }
     }
 
     /** A sensible other side so two-account flows never default to "outside the app". */
@@ -215,36 +253,92 @@ class FlowEditViewModel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, onBack: () -> Unit) {
     val container = LocalContainer.current
-    val vm: FlowEditViewModel = viewModel(key = "flow-$accountId-$flowId-$initialKind") { FlowEditViewModel(container, accountId, flowId, initialKind) }
+    val vm: FlowEditViewModel = viewModel(key = "flow-$accountId-$flowId-$initialKind") {
+        FlowEditViewModel(container, accountId, flowId, initialKind)
+    }
+    val currentLedger by container.repository.ledger.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
     val currency = LocalCurrency.current
-    val groupColor: (Account) -> Int = { a -> container.repository.ledger.value?.groupById?.get(a.groupId)?.colorIndex ?: 0 }
+    val hidden = LocalHideAmounts.current
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val reducedMotion = rememberReducedMotion()
+    val groupColor: (Account) -> Int = { a -> currentLedger?.groupById?.get(a.groupId)?.colorIndex ?: 0 }
+
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingKind by rememberSaveable { mutableStateOf(false) }
     var amountFocused by remember { mutableStateOf(false) }
+    var feeFocused by remember { mutableStateOf(false) }
+    var feeExpanded by rememberSaveable { mutableStateOf(false) }
+    var requestFeeFocus by remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var swapTurns by remember { mutableIntStateOf(0) }
+    val swapRotation by animateFloatAsState(
+        targetValue = swapTurns * 180f,
+        animationSpec = if (reducedMotion) snap() else Motion.soft(),
+        label = "swapRotation",
+    )
+    val amountFocus = remember { FocusRequester() }
+    val feeFocus = remember { FocusRequester() }
+
+    LaunchedEffect(vm.loaded) {
+        if (vm.loaded && vm.feeInput.isNotEmpty()) {
+            feeExpanded = true
+        }
+    }
+    val showFeeField = feeExpanded || vm.feeInput.isNotEmpty()
+    LaunchedEffect(requestFeeFocus, showFeeField) {
+        if (requestFeeFocus && showFeeField) {
+            requestFeeFocus = false
+            delay(if (reducedMotion) 20L else 120L)
+            runCatching { feeFocus.requestFocus() }
+        }
+    }
+
+    val parsedAmount = Money.parse(vm.amountInput)
+    val parsedFee = if (vm.feeInput.isBlank()) 0L else Money.parse(vm.feeInput)
+    val canSave = vm.loaded && !vm.saving && parsedAmount != null && parsedAmount > 0L && parsedFee != null && parsedFee >= 0L
+
+    DelayedFocusEffect(
+        focusRequester = amountFocus,
+        enabled = vm.isNew && vm.loaded,
+    )
+
+    fun accountSummary(a: Account?): String? {
+        if (a == null) return "工资、消费等 app 不记录的去处"
+        val l = currentLedger ?: return a.purpose
+        val groupName = l.groupById[a.groupId]?.name
+        val noun = when {
+            l.isLiability(a.id) -> "欠款"
+            a.isInvestment -> "市值"
+            else -> "余额"
+        }
+        val bal = if (hidden) MASKED else currency.symbol + Money.format(l.toDisplay(a.id, l.currentBalance(a.id)))
+        return listOfNotNull(groupName, "$noun $bal", a.purpose?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    }
 
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (vm.isNew) "记一笔" + vm.kind.label else "编辑流水") },
+                title = { Text(if (vm.isNew) "记一笔" + vm.kind.label else "编辑流水", fontWeight = FontWeight.Bold) },
                 navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
                     val saveSource = remember { MutableInteractionSource() }
                     Button(
                         onClick = { vm.save(onBack) },
-                        enabled = vm.loaded && !vm.saving,
+                        enabled = canSave,
                         shape = RoundedCornerShape(50),
                         interactionSource = saveSource,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 36.dp).pressScale(saveSource, 0.96f),
+                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 38.dp).pressScale(saveSource, 0.96f),
                     ) {
                         Text("保存", style = MaterialTheme.typography.labelLarge)
                     }
@@ -258,113 +352,283 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
             return@GlassScaffold
         }
         Column(
-            Modifier.fillMaxSize().padding(padding).imePadding().verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .imePadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SectionCard {
                 ListRow(
                     title = "流水类型",
-                    trailing = { Text(vm.kind.label, style = MaterialTheme.typography.bodyLarge, color = cs.primary, fontWeight = FontWeight.SemiBold) },
+                    trailing = {
+                        Text(
+                            vm.kind.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
                     onClick = { pickingKind = true },
                 )
             }
-            SectionCard(contentPadding = PaddingValues(20.dp)) {
+
+            // Integrated dual-account direction card with rotating tactile swap hub.
+            SectionCard(contentPadding = PaddingValues(16.dp)) {
                 val fromAccount = vm.account(vm.fromId)
                 val toAccount = vm.account(vm.toId)
-                AccountSelectField(
-                    label = "转出",
-                    account = fromAccount,
-                    tint = fromAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
-                    onClick = { picking = "from" },
-                )
-                Box(Modifier.fillMaxWidth().padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
-                    IconButton(onClick = vm::swap) {
-                        Icon(Icons.Default.SwapVert, "交换转出和转入", tint = cs.primary)
+
+                Box(Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AccountFlowSlot(
+                            label = "转出",
+                            account = fromAccount,
+                            subtitle = accountSummary(fromAccount),
+                            tint = fromAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
+                            onClick = { picking = "from" },
+                        )
+                        AccountFlowSlot(
+                            label = "转入",
+                            account = toAccount,
+                            subtitle = accountSummary(toAccount),
+                            tint = toAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
+                            onClick = { picking = "to" },
+                        )
                     }
-                }
-                AccountSelectField(
-                    label = "转入",
-                    account = toAccount,
-                    tint = toAccount?.let { extra.group(groupColor(it)) } ?: cs.onSurfaceVariant,
-                    onClick = { picking = "to" },
-                )
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    vm.amountInput,
-                    { vm.amountInput = it },
-                    label = { Text("金额（转出方付出）") },
-                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.titleLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
-                    singleLine = true,
-                    isError = vm.amountInput.isNotEmpty() && Money.parse(vm.amountInput) == null,
-                    textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { amountFocused = it.hasFocus },
-                    shape = FieldShape,
-                    colors = glassFieldColors(),
-                )
-                if (amountFocused) CalcKeys(vm.amountInput, { vm.amountInput = it }, Modifier.padding(top = AppTheme.spacing.sm))
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    vm.feeInput,
-                    { vm.feeInput = it },
-                    label = { Text("手续费") },
-                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
-                    placeholder = { Text("0") },
-                    singleLine = true,
-                    isError = vm.feeInput.isNotEmpty() && Money.parse(vm.feeInput) == null,
-                    textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = FieldShape,
-                    colors = glassFieldColors(),
-                )
-                val fee = Money.parse(vm.feeInput) ?: 0L
-                if (fee > 0) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("手续费算谁的成本", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    SegmentedControl(listOf(FeeOn.FROM, FeeOn.TO), vm.feeOn, { if (it == FeeOn.FROM) "转出方" else "转入方" }, { vm.feeOn = it })
-                    Text(
-                        "只影响投资账户的累计盈亏：申购费算基金的，赎回费也算基金的。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                val parsedAmount = Money.parse(vm.amountInput)
-                if (parsedAmount != null && parsedAmount > 0) {
-                    Spacer(Modifier.height(12.dp))
-                    val fromPart = fromAccount?.let { "${it.name} −${amount(currency.symbol + Money.format(parsedAmount))}" }
-                    val toPart = toAccount?.let { "${it.name} +${amount(currency.symbol + Money.format(parsedAmount - fee))}" }
-                    val previewText = listOfNotNull(fromPart, toPart).joinToString("  →  ")
-                    if (previewText.isNotEmpty()) {
-                        val previewShape = RoundedCornerShape(14.dp)
-                        Row(
+                    val swapSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 4.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = swapSource,
+                                indication = null,
+                                role = Role.Button,
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                swapTurns++
+                                vm.swap()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
                             Modifier
-                                .fillMaxWidth()
-                                .clip(previewShape)
-                                .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.08f))
-                                .border(0.75.dp, cs.primary.copy(alpha = if (dark) 0.34f else 0.22f), previewShape)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .size(36.dp)
+                                .pressScale(swapSource, 0.90f)
+                                .clip(CircleShape)
+                                .background(if (dark) cs.surfaceContainerHighest else cs.surfaceContainerLowest)
+                                .border(1.dp, cs.primary.copy(alpha = if (dark) 0.55f else 0.38f), CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Dot(cs.primary, 7.dp)
-                            Text(
-                                previewText,
-                                style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
-                                color = cs.primary,
-                                fontWeight = FontWeight.Medium,
+                            Icon(
+                                Icons.Default.SwapVert,
+                                contentDescription = "交换转出和转入",
+                                tint = cs.primary,
+                                modifier = Modifier.size(20.dp).rotate(swapRotation),
                             )
                         }
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+                val amountInvalid = vm.amountInput.isNotBlank() && Money.parse(vm.amountInput) == null
+                OutlinedTextField(
+                    value = vm.amountInput,
+                    onValueChange = { vm.amountInput = it },
+                    label = { Text("金额（转出方付出）") },
+                    prefix = {
+                        Text(
+                            currency.symbol + " ",
+                            style = MaterialTheme.typography.titleLarge.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                        )
+                    },
+                    singleLine = true,
+                    isError = amountInvalid,
+                    supportingText = if (amountInvalid) ({ Text("请输入有效金额或算式") }) else null,
+                    textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(amountFocus)
+                        .onFocusChanged { amountFocused = it.hasFocus },
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                )
+                AnimatedVisibility(
+                    visible = amountFocused,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    CalcKeys(vm.amountInput, { vm.amountInput = it }, Modifier.padding(top = AppTheme.spacing.sm))
+                }
+
+                AnimatedVisibility(
+                    visible = !showFeeField,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    val addFeeSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .padding(top = 4.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = addFeeSource,
+                                indication = null,
+                                role = Role.Button,
+                            ) {
+                                feeExpanded = true
+                                requestFeeFocus = true
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            "+ 手续费",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = cs.primary,
+                            modifier = Modifier
+                                .pressScale(addFeeSource, 0.95f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.primary.copy(alpha = if (dark) 0.14f else 0.08f))
+                                .border(0.65.dp, cs.primary.copy(alpha = if (dark) 0.30f else 0.20f), RoundedCornerShape(50))
+                                .padding(horizontal = 13.dp, vertical = 6.5.dp),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showFeeField,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    Column(Modifier.padding(top = 10.dp)) {
+                        val feeInvalid = vm.feeInput.isNotBlank() && Money.parse(vm.feeInput) == null
+                        OutlinedTextField(
+                            value = vm.feeInput,
+                            onValueChange = { vm.feeInput = it },
+                            label = { Text("手续费（可选）") },
+                            prefix = {
+                                Text(
+                                    currency.symbol + " ",
+                                    style = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                                    color = cs.onSurfaceVariant,
+                                )
+                            },
+                            placeholder = { Text("0") },
+                            singleLine = true,
+                            isError = feeInvalid,
+                            supportingText = if (feeInvalid) ({ Text("请输入有效手续费") }) else null,
+                            textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                            visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(feeFocus)
+                                .onFocusChanged { feeFocused = it.hasFocus },
+                            shape = FieldShape,
+                            colors = glassFieldColors(),
+                        )
+                        AnimatedVisibility(
+                            visible = feeFocused,
+                            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                        ) {
+                            CalcKeys(vm.feeInput, { vm.feeInput = it }, Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+
+                val fee = parsedFee ?: 0L
+                AnimatedVisibility(
+                    visible = fee > 0L,
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    Column(Modifier.padding(top = 10.dp)) {
+                        Text("手续费算谁的成本", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        SegmentedControl(
+                            listOf(FeeOn.FROM, FeeOn.TO),
+                            vm.feeOn,
+                            { if (it == FeeOn.FROM) "转出方" else "转入方" },
+                            { vm.feeOn = it },
+                        )
+                        Text(
+                            "只影响投资账户的累计盈亏：申购费算基金的，赎回费也算基金的。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+
+                val livePreviewText = remember(parsedAmount, fee, fromAccount, toAccount, hidden, currency) {
+                    if (parsedAmount != null && parsedAmount > 0L) {
+                        fun fmt(cents: Long) = if (hidden) com.assetboard.ui.components.MASKED else (currency.symbol + Money.format(cents))
+                        val fromPart = fromAccount?.let { "${it.name} −${fmt(parsedAmount)}" }
+                        val toPart = toAccount?.let { "${it.name} +${fmt(parsedAmount - fee)}" }
+                        listOfNotNull(fromPart, toPart).joinToString("  →  ")
+                    } else {
+                        ""
+                    }
+                }
+                var cachedPreview by remember { mutableStateOf("") }
+                if (livePreviewText.isNotEmpty()) cachedPreview = livePreviewText
+
+                AnimatedVisibility(
+                    visible = livePreviewText.isNotEmpty(),
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                ) {
+                    val previewShape = RoundedCornerShape(14.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .clip(previewShape)
+                            .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.08f))
+                            .border(0.75.dp, cs.primary.copy(alpha = if (dark) 0.34f else 0.22f), previewShape)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Dot(cs.primary, 7.dp)
+                        Text(
+                            cachedPreview,
+                            style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                            color = cs.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
+
             SectionCard(contentPadding = PaddingValues(20.dp)) {
                 DateField("时间", vm.at, { vm.at = it }, supportingText = "只选日期时记为当天 23:59:59")
                 Spacer(Modifier.height(4.dp))
-                OutlinedTextField(vm.note, { vm.note = it }, label = { Text("备注") }, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
+                OutlinedTextField(
+                    value = vm.note,
+                    onValueChange = { vm.note = it },
+                    label = { Text("备注") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                )
             }
+
             if (!vm.isNew) {
                 SectionCard {
                     ListRow(
@@ -384,18 +648,35 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
             items = FlowKind.entries.filter { !it.isBill || it == vm.kind },
             label = { it.label },
             subtitle = { if (it == vm.kind) "当前类型" else null },
+            selected = { it == vm.kind },
             onPick = { vm.applyKind(it); pickingKind = false },
             onDismiss = { pickingKind = false },
         )
     }
     picking?.let { side ->
+        val currentSideId = if (side == "from") vm.fromId else vm.toId
         val options: List<Account?> = listOf<Account?>(null) + vm.accounts
         ListPickerDialog(
             title = if (side == "from") "转出账户" else "转入账户",
             items = options,
             label = { it?.name ?: "外部（app 之外）" },
-            subtitle = { it?.purpose ?: if (it == null) "工资、消费等 app 不记录的去处" else null },
-            leading = { a -> if (a != null) AccountAvatar(a, extra.group(groupColor(a)), size = 32.dp) },
+            subtitle = { accountSummary(it) },
+            leading = { a ->
+                if (a != null) {
+                    AccountAvatar(a, extra.group(groupColor(a)), size = 32.dp, muted = a.isDisabled)
+                } else {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(cs.onSurface.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Public, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            selected = { a -> a?.id == currentSideId },
             onPick = { a ->
                 if (side == "from") vm.fromId = a?.id else vm.toId = a?.id
                 picking = null
@@ -416,33 +697,91 @@ fun FlowEditScreen(accountId: String?, flowId: String?, initialKind: String?, on
 }
 
 @Composable
-private fun AccountSelectField(label: String, account: Account?, tint: Color, onClick: () -> Unit) {
+private fun AccountFlowSlot(
+    label: String,
+    account: Account?,
+    subtitle: String?,
+    tint: Color,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    val well = glassFieldColors()
-    OutlinedTextField(
-        value = account?.name ?: "外部（app 之外）",
-        onValueChange = {},
-        readOnly = true,
-        enabled = false,
-        shape = FieldShape,
-        label = { Text(label) },
-        leadingIcon = {
-            if (account != null) {
-                AccountAvatar(account, tint, size = 28.dp, muted = account.isDisabled)
-            } else {
-                Box(Modifier.size(28.dp).clip(CircleShape).background(cs.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Public, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                }
+    val dark = cs.background.luminance() < 0.5f
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(16.dp)
+    val fill = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.55f) else cs.surfaceContainerLow
+    val border = cs.outlineVariant.copy(alpha = if (dark) 0.45f else 0.58f)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .pressScale(source, 0.985f)
+            .clip(shape)
+            .background(fill)
+            .border(0.65.dp, border, shape)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .heightIn(min = 60.dp)
+            .padding(start = 14.dp, end = 56.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (account != null) {
+            AccountAvatar(account, tint, size = 36.dp, muted = account.isDisabled)
+        } else {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                cs.onSurface.copy(alpha = if (dark) 0.14f else 0.08f),
+                                cs.onSurface.copy(alpha = if (dark) 0.06f else 0.03f),
+                            ),
+                        ),
+                    )
+                    .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.5f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.Public, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
-        },
-        trailingIcon = { Icon(Icons.Default.UnfoldMore, null) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = well.copy(
-            disabledTextColor = cs.onSurface,
-            disabledLabelColor = cs.onSurfaceVariant,
-            disabledLeadingIconColor = cs.onSurfaceVariant,
-            disabledTrailingIconColor = cs.onSurfaceVariant,
-        ),
-    )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (account != null) tint else cs.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background((if (account != null) tint else cs.onSurface).copy(alpha = if (dark) 0.18f else 0.10f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+                Text(
+                    account?.name ?: "外部（app 之外）",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Default.UnfoldMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+    }
 }

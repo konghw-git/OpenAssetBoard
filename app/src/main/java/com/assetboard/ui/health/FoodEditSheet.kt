@@ -1,9 +1,9 @@
 package com.assetboard.ui.health
 
-import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -57,7 +57,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +83,7 @@ import com.assetboard.data.FoodDraft
 import com.assetboard.data.FoodEntry
 import com.assetboard.data.FoodRepository
 import com.assetboard.data.FoodUnit
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.health.Energy
 import com.assetboard.ui.components.DatePickDialog
@@ -92,14 +92,20 @@ import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.SheetCloseButton
+import com.assetboard.ui.components.SheetGroupCard
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.NumberStyle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 
 /**
  * Streamlined food recording sheet built around logging what was eaten first:
@@ -151,10 +157,6 @@ fun FoodEditSheet(
     val dark = cs.background.luminance() < 0.5f
     val accent = cs.secondary
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    fun dismissSmoothly() {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
-    }
 
     val amountFocus = remember { FocusRequester() }
     var filled by remember { mutableIntStateOf(0) }
@@ -210,15 +212,17 @@ fun FoodEditSheet(
             createdAt = 0, updatedAt = 0,
         )
     }
-    val rule = entry?.let { e -> runCatching { FoodRepository.check(e) }.exceptionOrNull()?.let { (it as? LedgerException)?.message ?: "数字不对" } }
+    val rule = entry?.let { e ->
+        runCatching { FoodRepository.check(e) }.exceptionOrNull()?.let { (it as? LedgerException)?.message ?: "数字不对" }
+    }
     val ready = entry != null && rule == null && !saving
-    val cardBg = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.62f) else cs.surfaceContainerLowest
-    val cardBorder = cs.outlineVariant.copy(alpha = if (dark) 0.42f else 0.52f)
     val parsedDay = LocalDate.parse(day)
     val dateFormatted = dayLabel(day).let { if (it.contains("月")) it else "$it · ${parsedDay.monthValue}/${parsedDay.dayOfMonth}" }
     val showLivePreview = (entry != null && (hasExplicitEnergy || hasNutrients(entry))) || rule != null
 
     GlassSheet(onDismissRequest = onDismiss, sheetState = sheetState, accent = accent) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
         Column(
             Modifier
                 .fillMaxWidth()
@@ -229,22 +233,30 @@ fun FoodEditSheet(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Compact single-line header with integrated date pill and glass actions.
+            // Compact single-line header with integrated date pill and >=48dp glass actions.
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
                     Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Brush.linearGradient(listOf(accent.copy(alpha = if (dark) 0.28f else 0.18f), accent.copy(alpha = if (dark) 0.12f else 0.07f))))
-                        .border(0.7.dp, accent.copy(alpha = if (dark) 0.40f else 0.26f), RoundedCornerShape(11.dp)),
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    accent.copy(alpha = if (dark) 0.28f else 0.18f),
+                                    accent.copy(alpha = if (dark) 0.12f else 0.07f),
+                                ),
+                            ),
+                        )
+                        .border(0.7.dp, accent.copy(alpha = if (dark) 0.40f else 0.26f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Restaurant, null, tint = accent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Restaurant, null, tint = accent, modifier = Modifier.size(19.dp))
                 }
+                Spacer(Modifier.width(4.dp))
                 Text(
                     if (existing == null) "记一笔饮食" else "编辑饮食",
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
@@ -254,30 +266,38 @@ fun FoodEditSheet(
                     modifier = Modifier.weight(1f),
                 )
                 val dateSource = remember { MutableInteractionSource() }
-                Row(
+                Box(
                     Modifier
-                        .pressScale(dateSource, 0.95f)
-                        .clip(RoundedCornerShape(50))
-                        .background(accent.copy(alpha = if (dark) 0.18f else 0.10f))
-                        .border(0.6.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(50))
-                        .clickable(interactionSource = dateSource, indication = LocalIndication.current, role = Role.Button) { picking = true }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .heightIn(min = 48.dp)
+                        .clickable(interactionSource = dateSource, indication = null, role = Role.Button) { picking = true },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.CalendarMonth, null, tint = accent, modifier = Modifier.size(13.dp))
-                    Text(
-                        dateFormatted,
-                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                        fontWeight = FontWeight.Medium,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                    )
+                    Row(
+                        Modifier
+                            .pressScale(dateSource, 0.95f)
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = if (dark) 0.18f else 0.10f))
+                            .border(0.6.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, null, tint = accent, modifier = Modifier.size(13.dp))
+                        Text(
+                            dateFormatted,
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            fontWeight = FontWeight.Medium,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 if (existing != null) {
-                    SheetCircleButton(Icons.Outlined.Delete, "删除", tint = cs.error) { onDelete(existing) }
+                    SheetCircleButton(Icons.Outlined.Delete, "删除", tint = cs.error) {
+                        runAfterHide { onDelete(existing) }
+                    }
                 }
-                SheetCircleButton(Icons.Default.Close, "关闭", tint = cs.onSurfaceVariant, onClick = ::dismissSmoothly)
+                SheetCloseButton(onClick = dismiss)
             }
 
             // Primary input: what was eaten (first text field, sufficient on its own to save).
@@ -290,12 +310,12 @@ fun FoodEditSheet(
                     {
                         Box(
                             Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable { name = "" },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.Close, "清空名称", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Close, "清空名称", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
                         }
                     }
                 } else null,
@@ -306,7 +326,7 @@ fun FoodEditSheet(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             )
 
-            // Compact recent-foods pill strip (no heavy nested card frame).
+            // Compact recent-foods pill strip.
             if (existing == null && recent.isNotEmpty()) {
                 val q = name.trim()
                 val matches = if (q.isEmpty()) recent else recent.filter { it.name.orEmpty().contains(q, ignoreCase = true) }
@@ -325,22 +345,34 @@ fun FoodEditSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (q.isEmpty() && matches.size > foldedLimit) {
-                                Text(
-                                    if (recentOpen) "收起" else "展开全部",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(accent.copy(alpha = if (dark) 0.18f else 0.10f))
-                                        .clickable { recentOpen = !recentOpen }
-                                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
-                                )
+                                val toggleSource = remember { MutableInteractionSource() }
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(
+                                            interactionSource = toggleSource,
+                                            indication = null,
+                                            role = Role.Button,
+                                        ) { recentOpen = !recentOpen },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (recentOpen) "收起" else "展开全部",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = accent,
+                                        modifier = Modifier
+                                            .pressScale(toggleSource, 0.95f)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(accent.copy(alpha = if (dark) 0.18f else 0.10f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
                             (if (folded) matches.take(foldedLimit) else matches).forEach { item ->
                                 RecentPill(item, highlighted = q.isNotEmpty()) { fill(item) }
@@ -351,127 +383,137 @@ fun FoodEditSheet(
             }
 
             // Unified compact optional calories, portions, and nutrients card.
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(cardBg)
-                    .border(0.65.dp, cardBorder, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Outlined.LocalFireDepartment, null, tint = accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "热量 · 可选",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface,
-                            maxLines = 1,
+            SheetGroupCard(contentPadding = PaddingValues(horizontal = 13.dp, vertical = 11.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Outlined.LocalFireDepartment, null, tint = accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "热量 · 可选",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                        SegmentedControl(
+                            listOf(false, true),
+                            labelled,
+                            { if (it) "按包装换算" else "填热量" },
+                            { labelled = it; if (energy.isBlank()) kj = it },
+                            modifier = Modifier.width(178.dp),
+                            style = SegmentStyle.SOFT,
+                            height = 34.dp,
                         )
                     }
-                    SegmentedControl(
-                        listOf(false, true),
-                        labelled,
-                        { if (it) "按包装换算" else "填热量" },
-                        { labelled = it; if (energy.isBlank()) kj = it },
-                        modifier = Modifier.width(178.dp),
-                        style = SegmentStyle.SOFT,
-                        height = 32.dp,
-                    )
-                }
 
-                AnimatedVisibility(
-                    labelled,
-                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
-                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
-                ) {
+                    AnimatedVisibility(
+                        labelled,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
+                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NumberField(per, { per = it }, "每", unit.label, bad(per, perV), Modifier.weight(1f), integer = true, unitInLabel = false)
+                            SegmentedControl(
+                                FoodUnit.labelUnits, unit, { it.label }, { unit = it },
+                                Modifier.padding(top = 8.dp).width(104.dp),
+                                style = SegmentStyle.SOFT,
+                                height = 42.dp,
+                            )
+                        }
+                    }
+
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NumberField(per, { per = it }, "每", unit.label, bad(per, perV), Modifier.weight(1f), integer = true, unitInLabel = false)
+                        val what = when {
+                            labelled -> "能量"
+                            halves == Energy.SERVING_PER -> "热量"
+                            else -> "每份热量"
+                        }
+                        NumberField(energy, { energy = it }, what, if (kj) "kJ" else "kcal", bad(energy, typed), Modifier.weight(1f), last = !labelled)
                         SegmentedControl(
-                            FoodUnit.labelUnits, unit, { it.label }, { unit = it },
+                            listOf(true, false), kj, { if (it) "kJ" else "kcal" }, { kj = it },
                             Modifier.padding(top = 8.dp).width(104.dp),
                             style = SegmentStyle.SOFT,
                             height = 42.dp,
                         )
                     }
-                }
 
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val what = when {
-                        labelled -> "能量"
-                        halves == Energy.SERVING_PER -> "热量"
-                        else -> "每份热量"
+                    if (labelled) {
+                        NumberField(
+                            amount, { amount = it }, "吃了多少", unit.label, bad(amount, amountV),
+                            Modifier.fillMaxWidth().focusRequester(amountFocus), integer = true, last = true,
+                        )
+                    } else {
+                        CompactServingRow(halves) { halves = it }
                     }
-                    NumberField(energy, { energy = it }, what, if (kj) "kJ" else "kcal", bad(energy, typed), Modifier.weight(1f), last = !labelled)
-                    SegmentedControl(
-                        listOf(true, false), kj, { if (it) "kJ" else "kcal" }, { kj = it },
-                        Modifier.padding(top = 8.dp).width(104.dp),
-                        style = SegmentStyle.SOFT,
-                        height = 42.dp,
-                    )
-                }
 
-                if (labelled) {
-                    NumberField(
-                        amount, { amount = it }, "吃了多少", unit.label, bad(amount, amountV),
-                        Modifier.fillMaxWidth().focusRequester(amountFocus), integer = true, last = true,
-                    )
-                } else {
-                    CompactServingRow(halves) { halves = it }
-                }
+                    // Inline live calculation strip: only unfolds when calories or nutrients are filled.
+                    AnimatedVisibility(
+                        showLivePreview,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
+                        LiveCalorieStrip(
+                            entry = entry,
+                            typed = typed,
+                            atwater = atwater,
+                            kj = kj,
+                            energyBlank = energy.isBlank(),
+                            rule = rule,
+                        )
+                    }
 
-                // Inline live calculation strip: only unfolds when calories or nutrients are filled.
-                AnimatedVisibility(
-                    showLivePreview,
-                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
-                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
-                ) {
-                    LiveCalorieStrip(
-                        entry = entry,
-                        typed = typed,
-                        atwater = atwater,
-                        kj = kj,
-                        energyBlank = energy.isBlank(),
-                        rule = rule,
-                    )
-                }
+                    HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
 
-                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
-
-                NutrientsToggle(open = nutrients, filled = listOf(protein, fat, carb, sodium).count { it.isNotBlank() }) { nutrients = !nutrients }
-                AnimatedVisibility(
-                    nutrients,
-                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
-                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NumberField(protein, { protein = it }, "蛋白质", "g", bad(protein, proteinV), Modifier.weight(1f))
-                            NumberField(fat, { fat = it }, "脂肪", "g", bad(fat, fatV), Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NumberField(carb, { carb = it }, "碳水", "g", bad(carb, carbV), Modifier.weight(1f))
-                            NumberField(sodium, { sodium = it }, "钠", "mg", bad(sodium, sodiumV), Modifier.weight(1f), integer = true, last = true)
+                    NutrientsToggle(open = nutrients, filled = listOf(protein, fat, carb, sodium).count { it.isNotBlank() }) {
+                        nutrients = !nutrients
+                    }
+                    AnimatedVisibility(
+                        nutrients,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NumberField(protein, { protein = it }, "蛋白质", "g", bad(protein, proteinV), Modifier.weight(1f))
+                                NumberField(fat, { fat = it }, "脂肪", "g", bad(fat, fatV), Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NumberField(carb, { carb = it }, "碳水", "g", bad(carb, carbV), Modifier.weight(1f))
+                                NumberField(sodium, { sodium = it }, "钠", "mg", bad(sodium, sodiumV), Modifier.weight(1f), integer = true, last = true)
+                            }
                         }
                     }
                 }
             }
 
-            // Full-pill primary CTA, visible in the first viewport without scrolling.
+            // Full-pill primary CTA with smooth slide-down dismiss before parent callback.
             val saveSource = remember { MutableInteractionSource() }
             Button(
                 onClick = {
                     val e = entry ?: return@Button
                     if (saving) return@Button
                     saving = true
-                    onSave(FoodDraft(existing?.id, LocalDate.parse(day), e.name, e.per, e.amount, e.unit, e.energyCal, e.inKj, e.proteinMg, e.fatMg, e.carbMg, e.sodiumMg))
+                    val draft = FoodDraft(
+                        existing?.id,
+                        LocalDate.parse(day),
+                        e.name,
+                        e.per,
+                        e.amount,
+                        e.unit,
+                        e.energyCal,
+                        e.inKj,
+                        e.proteinMg,
+                        e.fatMg,
+                        e.carbMg,
+                        e.sodiumMg,
+                    )
+                    runAfterHide { onSave(draft) }
                 },
                 enabled = ready,
                 shape = RoundedCornerShape(50),
@@ -599,6 +641,7 @@ private fun LiveCalorieStrip(
     }
 }
 
+/** 48dp touch-target circular button housing a 34dp micro-glass circle for sheet header actions. */
 @Composable
 internal fun SheetCircleButton(
     icon: ImageVector,
@@ -609,21 +652,35 @@ internal fun SheetCircleButton(
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val source = remember { MutableInteractionSource() }
+    val fill = if (dark) Color(0x1CFFFFFF) else cs.onSurface.copy(alpha = 0.055f)
+    val border = if (dark) Color(0x26FFFFFF) else cs.outlineVariant.copy(alpha = 0.58f)
     Box(
         Modifier
-            .size(34.dp)
-            .pressScale(source, 0.92f)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.06f))
-            .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.45f), CircleShape)
-            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, tint = tint, modifier = Modifier.size(17.dp))
+        Box(
+            Modifier
+                .size(34.dp)
+                .pressScale(source, 0.92f)
+                .clip(CircleShape)
+                .background(fill)
+                .border(0.75.dp, border, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, description, tint = tint, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
-/** Single-line compact serving stepper with a one-tap 0.5 portion toggle. */
+/** Single-line compact serving stepper with >=48dp touch targets and one-tap 0.5 portion toggle. */
 @Composable
 private fun CompactServingRow(halves: Int, onChange: (Int) -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -631,22 +688,23 @@ private fun CompactServingRow(halves: Int, onChange: (Int) -> Unit) {
     val one = Energy.SERVING_PER
     val isHalf = halves == 1
     val halfSource = remember { MutableInteractionSource() }
+    val reducedMotion = rememberReducedMotion()
     val halfBg by animateColorAsState(
-        if (isHalf) cs.secondary.copy(alpha = if (dark) 0.24f else 0.14f)
+        targetValue = if (isHalf) cs.secondary.copy(alpha = if (dark) 0.24f else 0.14f)
         else cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f),
-        tween(Motion.SHORT),
+        animationSpec = if (reducedMotion) snap() else tween(Motion.SHORT),
         label = "halfServingBg",
     )
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(cs.onSurface.copy(alpha = if (dark) 0.055f else 0.032f))
             .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
-            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             "吃了几份",
@@ -657,30 +715,46 @@ private fun CompactServingRow(halves: Int, onChange: (Int) -> Unit) {
         )
         Box(
             Modifier
-                .pressScale(halfSource, 0.94f)
-                .clip(RoundedCornerShape(50))
-                .background(halfBg)
-                .border(0.6.dp, if (isHalf) cs.secondary.copy(alpha = 0.52f) else cs.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(50))
-                .clickable(interactionSource = halfSource, indication = LocalIndication.current) { onChange(if (isHalf) one else 1) }
-                .padding(horizontal = 9.dp, vertical = 4.dp),
+                .heightIn(min = 48.dp)
+                .clickable(interactionSource = halfSource, indication = null, role = Role.Button) {
+                    onChange(if (isHalf) one else 1)
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                "0.5份",
-                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                color = if (isHalf) cs.secondary else cs.onSurfaceVariant,
-                fontWeight = if (isHalf) FontWeight.SemiBold else FontWeight.Medium,
-            )
+            Box(
+                Modifier
+                    .pressScale(halfSource, 0.94f)
+                    .clip(RoundedCornerShape(50))
+                    .background(halfBg)
+                    .border(
+                        0.6.dp,
+                        if (isHalf) cs.secondary.copy(alpha = 0.52f) else cs.outlineVariant.copy(alpha = 0.45f),
+                        RoundedCornerShape(50),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "0.5份",
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = if (isHalf) cs.secondary else cs.onSurfaceVariant,
+                    fontWeight = if (isHalf) FontWeight.SemiBold else FontWeight.Medium,
+                )
+            }
         }
-        StepButton(Icons.Default.Remove, "少一份", enabled = halves > 1) { onChange(if (halves > one) halves - one else 1) }
+        StepButton(Icons.Default.Remove, "少一份", enabled = halves > 1) {
+            onChange(if (halves > one) halves - one else 1)
+        }
         Text(
             Energy.servings(halves),
             style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
-            modifier = Modifier.width(34.dp).semantics { contentDescription = "${Energy.servings(halves)} 份" },
+            modifier = Modifier.width(32.dp).semantics { contentDescription = "${Energy.servings(halves)} 份" },
         )
-        StepButton(Icons.Default.Add, "多一份", enabled = halves < Energy.SERVINGS_MAX_HALVES) { onChange(if (halves < one) one else halves + one) }
+        StepButton(Icons.Default.Add, "多一份", enabled = halves < Energy.SERVINGS_MAX_HALVES) {
+            onChange(if (halves < one) one else halves + one)
+        }
     }
 }
 
@@ -690,28 +764,46 @@ private fun StepButton(icon: ImageVector, description: String, enabled: Boolean,
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(34.dp)
-            .pressScale(source, 0.90f)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(cs.secondary.copy(alpha = if (enabled) 0.15f else 0.05f))
-            .clickable(enabled = enabled, role = Role.Button, interactionSource = source, indication = LocalIndication.current, onClick = onClick),
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = source,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, tint = if (enabled) cs.secondary else cs.outline.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
+        Box(
+            Modifier
+                .size(32.dp)
+                .pressScale(source, 0.90f)
+                .clip(CircleShape)
+                .background(cs.secondary.copy(alpha = if (enabled) 0.16f else 0.05f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, description, tint = if (enabled) cs.secondary else cs.outline.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
+        }
     }
 }
 
 @Composable
 private fun NutrientsToggle(open: Boolean, filled: Int, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(Motion.SHORT), label = "nutrients")
+    val reducedMotion = rememberReducedMotion()
+    val turn by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = if (reducedMotion) snap() else Motion.soft(),
+        label = "nutrients",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 34.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 2.dp),
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("营养素", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
@@ -738,7 +830,12 @@ private fun NutrientsToggle(open: Boolean, filled: Int, onClick: () -> Unit) {
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
         }
-        Icon(Icons.Default.ExpandMore, if (open) "收起营养素" else "展开营养素", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp).rotate(turn))
+        Icon(
+            Icons.Default.ExpandMore,
+            if (open) "收起营养素" else "展开营养素",
+            tint = cs.onSurfaceVariant,
+            modifier = Modifier.size(19.dp).rotate(turn),
+        )
     }
 }
 
@@ -763,7 +860,10 @@ private fun NumberField(
         isError = error,
         supportingText = if (error) ({ Text(if (integer) "请输入有效整数" else "请检查数值") }) else null,
         textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
-        keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal, imeAction = if (last) ImeAction.Done else ImeAction.Next),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal,
+            imeAction = if (last) ImeAction.Done else ImeAction.Next,
+        ),
         modifier = modifier,
         shape = FieldShape,
         colors = glassFieldColors(),
@@ -786,33 +886,45 @@ private fun RecentPill(e: FoodEntry, highlighted: Boolean, onClick: () -> Unit) 
     )
     val rim = cs.secondary.copy(alpha = if (highlighted) 0.45f else if (dark) 0.28f else 0.20f)
     val kcal = Energy.energyOf(e)
-    Row(
+    Box(
         Modifier
-            .pressScale(source, 0.96f)
-            .clip(RoundedCornerShape(50))
-            .background(fill)
-            .border(0.65.dp, rim, RoundedCornerShape(50))
-            .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            e.name.orEmpty(),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = cs.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (kcal > 0L) {
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .pressScale(source, 0.96f)
+                .clip(RoundedCornerShape(50))
+                .background(fill)
+                .border(0.65.dp, rim, RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             Text(
-                Energy.kcal(kcal) + " kcal",
-                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                color = cs.secondary,
-                fontWeight = FontWeight.SemiBold,
+                e.name.orEmpty(),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurface,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (kcal > 0L) {
+                Text(
+                    Energy.kcal(kcal) + " kcal",
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -821,4 +933,4 @@ private fun hasNutrients(e: FoodEntry) = e.proteinMg != null || e.fatMg != null 
 
 /** 500 / 100 -> "5", 250 / 100 -> "2.5", 30 / 45 -> "0.67". */
 private fun ratio(amount: Int, per: Int): String =
-    java.math.BigDecimal(amount).divide(java.math.BigDecimal(per), 2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    BigDecimal(amount).divide(BigDecimal(per), 2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()

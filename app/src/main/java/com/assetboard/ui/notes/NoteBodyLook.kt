@@ -147,15 +147,19 @@ class NoteBodyLook(
                     tags(source, line, ::style)
                 }
                 Kind.DIVIDER -> {
-                    if (active) {
-                        style(line.start, line.end, SpanStyle(color = faintColor, fontFamily = FontFamily.Monospace))
-                    } else {
-                        hide(line.start, line.end)
-                        para(line.start, line.end, 26.sp)
-                        style(line.start, line.end, SpanStyle(fontSize = 1.sp, color = Color.Transparent))
-                    }
+                    para(line.start, line.end, 26.sp)
+                    if (!active) hide(line.start, line.end)
+                    style(
+                        line.start, line.end,
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = bodySize * 0.88f,
+                            color = if (active) faintColor else Color.Transparent,
+                        ),
+                    )
                 }
                 Kind.FENCE -> {
+                    para(line.start, line.end, 24.sp)
                     style(line.start, line.end, SpanStyle(fontFamily = FontFamily.Monospace, color = faintColor, fontSize = bodySize * 0.84f))
                     if (!active) hide(line.start, line.end)
                 }
@@ -177,12 +181,12 @@ class NoteBodyLook(
                     tags(source, line, ::style)
                 }
                 Kind.TABLE_SEP -> {
-                    para(line.start, line.end, if (active) 24.sp else 18.sp, TABLE_INDENT)
+                    para(line.start, line.end, 26.sp, TABLE_INDENT)
                     style(
                         line.start, line.end,
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = if (active) bodySize * 0.82f else bodySize * 0.68f,
+                            fontSize = bodySize * 0.82f,
                             color = if (active) faintColor else faintColor.copy(alpha = 0.55f),
                         ),
                     )

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.key
 import androidx.compose.ui.focus.FocusRequester
@@ -44,21 +43,34 @@ import com.assetboard.ui.components.rememberSwipeGroup
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import com.assetboard.ui.components.DelayedFocusEffect
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.SheetCloseButton
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
+import com.assetboard.ui.components.StyledIconTile
+import com.assetboard.ui.components.buildMonotoneCubicPath
+import com.assetboard.ui.components.glassFieldColors
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.domain.GoalProgress
 import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.ambient
@@ -74,12 +86,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
@@ -127,7 +136,6 @@ import androidx.compose.ui.platform.LocalDensity
 import com.assetboard.ui.components.rememberPullToCreate
 import com.assetboard.ui.components.PullToCreateBox
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -136,14 +144,11 @@ import com.assetboard.ui.bill.BillCard
 import com.assetboard.ui.bill.BillSheet
 import com.assetboard.ui.bill.billViewModel
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.MonitorWeight
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -191,14 +196,10 @@ import com.assetboard.ui.health.gradeColor
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AccountAvatar
-import com.assetboard.ui.components.ChartPoint
-import com.assetboard.ui.components.ChartSeries
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
-import com.assetboard.ui.components.LineChart
 import com.assetboard.ui.components.ListRow
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -224,10 +225,9 @@ import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.SectionCard
-import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.SettingsAction
-import com.assetboard.ui.components.TabHeader
+import com.assetboard.ui.components.SwapText
 import com.assetboard.ui.components.glassControlSurface
 import com.assetboard.ui.components.Sparkline
 import com.assetboard.ui.theme.AppTheme
@@ -477,7 +477,7 @@ fun OverviewScreen(
             recent = foodState?.recent.orEmpty(),
             onDismiss = { quickFoodOpen = false },
             onSave = { draft -> vm.saveFood(draft) { quickFoodOpen = false } },
-            onDelete = {},
+            onDelete = { quickFoodOpen = false },
         )
     }
     if (quickHealthOpen) {
@@ -487,14 +487,13 @@ fun OverviewScreen(
             profile = healthState?.profile,
             onDismiss = { quickHealthOpen = false },
             onSave = { draft, overwrite -> vm.saveHealth(draft, overwrite) { quickHealthOpen = false } },
-            onDelete = {},
+            onDelete = { quickHealthOpen = false },
         )
     }
     // Pull and the header shortcut open the same bill editor.
     val pull = rememberPullToCreate(
         enabled = editing == null && !recording && billEditing == null && !quickFoodOpen && !quickHealthOpen,
     ) { swipe.closeAll(); editing = null; recording = true }
-    val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
     val rows = RowActions(
         swipe = swipe,
         editing = editing,
@@ -533,6 +532,7 @@ fun OverviewScreen(
             items = CurrencyUnit.entries,
             label = { it.displayName },
             subtitle = { if (it == activeCurrency) "当前使用" else it.code },
+            selected = { it == activeCurrency },
             onPick = { container.settings.setCurrency(it); currencyOpen = false },
             onDismiss = { currencyOpen = false },
         )
@@ -628,7 +628,7 @@ fun OverviewScreen(
                                     .fillMaxSize()
                                     .imePadding()
                                     .verticalScrollWithIndicator(wideScroll)
-                                    .padding(start = 16.dp, end = 16.dp, top = pullTop + 2.dp, bottom = 28.dp),
+                                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                             ) {
                                 AdaptiveBentoColumns(horizontalGap = 14.dp, verticalGap = 12.dp) {
                                     Box(Modifier.appear(0)) { hero(s) }
@@ -661,7 +661,7 @@ fun OverviewScreen(
                             LazyColumn(
                                 Modifier.fillMaxSize().imePadding().scrollIndicator(listState),
                                 state = listState,
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pullTop, bottom = 28.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 item(key = "hero") { Box(Modifier.appear(0)) { hero(s) } }
@@ -926,32 +926,64 @@ private fun HeroContent(
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val hidden = LocalHideAmounts.current
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("净资产", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
-                    IconButton(
-                        onClick = {
-                            settings.setBool(settings.hideAmounts, !hidden)
-                            container.appScope.launch { com.assetboard.widget.NetWorthWidget.refresh(context) }
-                        },
-                        modifier = Modifier.size(30.dp),
+                    Text("净资产", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    val eyeSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = eyeSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = {
+                                    settings.setBool(settings.hideAmounts, !hidden)
+                                    container.appScope.launch { com.assetboard.widget.NetWorthWidget.refresh(context) }
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            if (hidden) "显示金额" else "隐藏金额",
-                            tint = extra.onHeroMuted,
-                            modifier = Modifier.size(16.dp),
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .pressScale(eyeSource, 0.90f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                if (hidden) "显示金额" else "隐藏金额",
+                                tint = extra.onHeroMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    val currencySource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = currencySource,
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = "切换货币单位",
+                                onClick = onCurrency,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            currency.code,
+                            color = extra.onHeroMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .pressScale(currencySource, 0.93f)
+                                .clip(RoundedCornerShape(50))
+                                .background(aurora.pane)
+                                .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
-                    Text(
-                        currency.code,
-                        color = extra.onHeroMuted,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(aurora.pane)
-                            .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
-                            .clickable(onClickLabel = "切换货币单位", onClick = onCurrency)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
                 }
                 Text(
                     s.history.lastOrNull()?.let { "上次盘点 · ${Dates.relative(it.snapshot.at)}" } ?: "还没有盘点过",
@@ -991,6 +1023,9 @@ private fun HeroContent(
             val active = s.comparisons.firstOrNull { it.period.key == selectedPeriodKey } ?: s.comparisons.first()
             val c = active.effect
             val hidden = LocalHideAmounts.current
+            val reducedMotion = rememberReducedMotion()
+            val haptic = LocalHapticFeedback.current
+            val shownChange = if (hidden || reducedMotion) c else animatedCents(c, durationMs = 240)
             val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
             val prefix = if (active.period == NetWorthTrend.ComparePeriod.YESTERDAY && !active.exactAnchor) {
                 "较 ${Dates.short(active.change.baseline.snapshot.at)} "
@@ -999,108 +1034,162 @@ private fun HeroContent(
             }
             val ratioText = if (!hidden) active.changeRatio?.let { NetWorthTrend.formatRatio(it, c) } else null
             val changeSource = remember { MutableInteractionSource() }
-            Row(
+            Box(
                 Modifier
-                    .padding(top = 6.dp)
-                    .pressScale(changeSource, 0.97f)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(aurora.pane)
-                    .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
-                    .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看资产变化对比", onClick = onChange)
-                    .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clickable(
+                        interactionSource = changeSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "查看资产变化对比",
+                        onClick = onChange,
+                    ),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                if (!hidden && c != 0L) {
-                    Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(3.dp))
-                }
-                Text(prefix, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                Text(
-                    amount(Money.format(c, signed = true)),
-                    color = tone,
-                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (ratioText != null) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        ratioText,
-                        color = tone.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
-            }
-            if (s.comparisons.size > 1) {
-                FlowRow(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    s.comparisons.forEach { comp ->
-                        val isSelected = comp.period.key == active.period.key
-                        val chipShape = RoundedCornerShape(50)
-                        val chipBg = if (isSelected) {
-                            extra.onHeroAccent.copy(alpha = if (dark) 0.22f else 0.14f)
-                        } else {
-                            aurora.pane.copy(alpha = aurora.pane.alpha * 0.65f)
-                        }
-                        val chipBorder = if (isSelected) {
-                            extra.onHeroAccent.copy(alpha = if (dark) 0.55f else 0.42f)
-                        } else {
-                            aurora.paneRim.copy(alpha = 0.65f)
-                        }
-                        Text(
-                            text = comp.period.shortLabel,
-                            color = if (isSelected) extra.onHeroAccent else extra.onHeroMuted,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(chipShape)
-                                .background(chipBg)
-                                .border(if (isSelected) 0.9.dp else 0.6.dp, chipBorder, chipShape)
-                                .clickable(role = androidx.compose.ui.semantics.Role.Tab) { onSelectPeriod(comp.period.key) }
-                                .semantics { selected = isSelected }
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                        )
-                    }
-                }
-            }
-        } else {
-            s.changeSinceLast?.let { c ->
-                val hidden = LocalHideAmounts.current
-                val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
-                val changeSource = remember { MutableInteractionSource() }
                 Row(
                     Modifier
-                        .padding(top = 6.dp)
                         .pressScale(changeSource, 0.97f)
                         .clip(RoundedCornerShape(50))
                         .background(aurora.pane)
                         .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
-                        .clickable(interactionSource = changeSource, indication = LocalIndication.current, onClickLabel = "查看盘点后账户变化", onClick = onChange)
-                        .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                        .padding(start = 10.dp, end = 8.dp, top = 3.5.dp, bottom = 3.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!hidden && c != 0L) {
                         Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
                     }
-                    Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
-                    Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                    if (reducedMotion) {
+                        Text(prefix, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    } else {
+                        SwapText(prefix, color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Text(
+                        amount(Money.format(shownChange, signed = true)),
+                        color = tone,
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (ratioText != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            ratioText,
+                            color = tone.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
                 }
             }
+            if (s.comparisons.size > 1) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    s.comparisons.forEach { comp ->
+                        val isSelected = comp.period.key == active.period.key
+                        val chipShape = RoundedCornerShape(50)
+                        val chipSource = remember(comp.period.key) { MutableInteractionSource() }
+                        val chipBg by animateColorAsState(
+                            if (isSelected) {
+                                extra.onHeroAccent.copy(alpha = if (dark) 0.24f else 0.15f)
+                            } else {
+                                aurora.pane.copy(alpha = aurora.pane.alpha * 0.65f)
+                            },
+                            tween(Motion.SHORT),
+                            label = "heroChipBg",
+                        )
+                        val chipBorder by animateColorAsState(
+                            if (isSelected) {
+                                extra.onHeroAccent.copy(alpha = if (dark) 0.58f else 0.44f)
+                            } else {
+                                aurora.paneRim.copy(alpha = 0.65f)
+                            },
+                            tween(Motion.SHORT),
+                            label = "heroChipBorder",
+                        )
+                        Box(
+                            Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(chipShape)
+                                .clickable(
+                                    interactionSource = chipSource,
+                                    indication = null,
+                                    role = Role.Tab,
+                                ) {
+                                    if (!isSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                        onSelectPeriod(comp.period.key)
+                                    }
+                                }
+                                .semantics { selected = isSelected },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = comp.period.shortLabel,
+                                color = if (isSelected) extra.onHeroAccent else extra.onHeroMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .pressScale(chipSource, 0.93f)
+                                    .clip(chipShape)
+                                    .background(chipBg)
+                                    .border(if (isSelected) 0.9.dp else 0.6.dp, chipBorder, chipShape)
+                                    .padding(horizontal = 9.5.dp, vertical = 3.5.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(10.dp))
+            }
+        } else {
+            s.changeSinceLast?.let { c ->
+                val hidden = LocalHideAmounts.current
+                val tone = if (hidden || c == 0L) extra.onHeroMuted else extra.signed(c)
+                val changeSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = changeSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = "查看盘点后账户变化",
+                            onClick = onChange,
+                        ),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Row(
+                        Modifier
+                            .pressScale(changeSource, 0.97f)
+                            .clip(RoundedCornerShape(50))
+                            .background(aurora.pane)
+                            .border(0.75.dp, aurora.paneRim, RoundedCornerShape(50))
+                            .padding(start = 10.dp, end = 8.dp, top = 3.5.dp, bottom = 3.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!hidden && c != 0L) {
+                            Icon(if (c > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, null, tint = tone, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                        }
+                        Text("较上次盘点 ", color = extra.onHeroMuted, style = MaterialTheme.typography.labelMedium)
+                        Text(amount(Money.format(c, signed = true)), color = tone, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().height(0.65.dp).background(hairline))
         Spacer(Modifier.height(9.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1140,9 +1229,13 @@ private fun HeroGauges(s: OverviewState, goal: Long?, onCash: () -> Unit, onGoal
     val currency = LocalCurrency.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val l = s.liquidity
+    val reducedMotion = rememberReducedMotion()
     val progress = remember(s, goal) { goal?.let { GoalProgress.of(it, s.totals.netWorth, s.history.map { p -> p.snapshot.at to p.netWorth }) } }
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(l) { reveal.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(l, reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tileCount = if (l.total > 0) 2 else 1
         val tileWidth = (maxWidth - if (tileCount == 2) 8.dp else 0.dp) / tileCount
@@ -1178,8 +1271,12 @@ private fun GoalTile(p: GoalProgress, modifier: Modifier, inlineCaption: Boolean
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
-    val shown = remember { Animatable(0f) }
-    LaunchedEffect(p.fraction) { shown.animateTo(p.fraction, tween(360, easing = FastOutSlowInEasing)) }
+    val reducedMotion = rememberReducedMotion()
+    val shown = remember { Animatable(if (reducedMotion) p.fraction else 0f) }
+    LaunchedEffect(p.fraction, reducedMotion) {
+        if (reducedMotion) shown.snapTo(p.fraction)
+        else shown.animateTo(p.fraction, tween(320, easing = FastOutSlowInEasing))
+    }
     val accent = extra.onHeroAccent
     GaugeTile(
         Icons.Outlined.Flag, accent, "目标 " + amount(currency.symbol + Money.compact(p.goal)),
@@ -1379,48 +1476,221 @@ private fun monthsText(m: Int): String = when {
     else -> "${m / 12} 年 ${m % 12} 个月"
 }
 
-/** Setting the goal: an amount in yuan ("100万" works too) or one of a few round amounts above today's net worth. */
+/** Setting the goal: an amount in the active currency ("100万" works too) or quick round milestones. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave: (Long?) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
+    val accent = cs.secondary
     var text by rememberSaveable { mutableStateOf(current?.let { Money.toInput(it).removeSuffix(".00") } ?: "") }
     val parsed = GoalProgress.parseInput(text)
     val suggestions = remember(net) { GoalProgress.suggestions(net) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (current == null) "设个攒钱目标" else "目标资产") },
-        text = {
-            Column {
-                Text("净资产达到多少？卡片上会显示进度和预计还要多久。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(12.dp))
+    val focus = remember { FocusRequester() }
+
+    GlassSheet(onDismissRequest = onDismiss, accent = accent) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        DelayedFocusEffect(focus)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = if (current == null) "设个攒钱目标" else "目标资产",
+                subtitle = "净资产达到多少？主卡会实时展示进度和预计达成时间",
+                icon = Icons.Outlined.Flag,
+                accent = accent,
+                onClose = dismiss,
+            )
+
+            SheetGroupCard(contentPadding = PaddingValues(14.dp)) {
                 OutlinedTextField(
-                    text, { text = it.take(20) },
+                    value = text,
+                    onValueChange = { text = it.take(20) },
                     singleLine = true,
-                    prefix = { Text(LocalCurrency.current.symbol) },
+                    label = { Text("目标金额") },
+                    prefix = {
+                        Text(
+                            currency.symbol + " ",
+                            style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                        )
+                    },
                     placeholder = { Text("如 1000000 或 100万") },
                     isError = text.isNotBlank() && parsed == null,
-                    supportingText = if (hidden) null else parsed?.let { { Text(Money.compact(it) + " 元") } },
+                    supportingText = when {
+                        text.isNotBlank() && parsed == null -> ({ Text("请输入有效正数金额，如 500000 或 50万") })
+                        !hidden && parsed != null -> ({
+                            Text(
+                                "目标 ${currency.symbol}${Money.compact(parsed)}（${currency.symbol}${Money.format(parsed)}）",
+                                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                            )
+                        })
+                        else -> null
+                    },
+                    textStyle = MaterialTheme.typography.titleLarge.merge(NumberStyle),
                     visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (parsed != null) runAfterHide { onSave(parsed) } },
+                    ),
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
-                if (!hidden) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    suggestions.forEach { c ->
-                        FilterChip(parsed == c, onClick = { text = Money.toInput(c).removeSuffix(".00") }, label = { Text(Money.compact(c)) })
+
+                if (!hidden && suggestions.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "快捷目标",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                    ) {
+                        suggestions.forEach { c ->
+                            val isPicked = parsed == c
+                            val pillSource = remember(c) { MutableInteractionSource() }
+                            val pillShape = RoundedCornerShape(50)
+                            val pillBg by animateColorAsState(
+                                if (isPicked) accent.copy(alpha = if (dark) 0.24f else 0.14f)
+                                else cs.onSurface.copy(alpha = if (dark) 0.06f else 0.038f),
+                                tween(Motion.SHORT),
+                                label = "goalSuggestBg",
+                            )
+                            val pillBorder by animateColorAsState(
+                                if (isPicked) accent.copy(alpha = 0.55f)
+                                else cs.outlineVariant.copy(alpha = 0.52f),
+                                tween(Motion.SHORT),
+                                label = "goalSuggestBorder",
+                            )
+                            Box(
+                                Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(pillShape)
+                                    .clickable(
+                                        interactionSource = pillSource,
+                                        indication = null,
+                                        role = Role.RadioButton,
+                                    ) { text = Money.toInput(c).removeSuffix(".00") }
+                                    .semantics { selected = isPicked },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    currency.symbol + Money.compact(c),
+                                    style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                                    fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isPicked) accent else cs.onSurface,
+                                    modifier = Modifier
+                                        .pressScale(pillSource, 0.94f)
+                                        .clip(pillShape)
+                                        .background(pillBg)
+                                        .border(if (isPicked) 0.9.dp else 0.65.dp, pillBorder, pillShape)
+                                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { onSave(parsed) }, enabled = parsed != null) { Text("保存") } },
-        dismissButton = {
-            Row {
-                if (current != null) TextButton(onClick = { onSave(null) }) { Text("清除目标", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("取消") }
+
+            val saveSource = remember { MutableInteractionSource() }
+            val pillShape = RoundedCornerShape(50)
+            Button(
+                onClick = { if (parsed != null) runAfterHide { onSave(parsed) } },
+                enabled = parsed != null,
+                shape = pillShape,
+                interactionSource = saveSource,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .pressScale(saveSource, 0.97f),
+            ) {
+                Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
-        },
-    )
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (current != null) {
+                    val clearSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .pressScale(clearSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                            .border(0.65.dp, cs.error.copy(alpha = 0.34f), pillShape)
+                            .clickable(
+                                interactionSource = clearSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) { runAfterHide { onSave(null) } }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "清除目标",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.error,
+                        )
+                    }
+                }
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GroupIconPickerDialog(
     group: AccountGroup,
@@ -1428,22 +1698,82 @@ private fun GroupIconPickerDialog(
     onPick: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val color = AppTheme.extra.group(group.colorIndex)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GroupAvatar(group, selected, color, size = 30.dp)
-                Text("更换「${group.name}」图标", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    GlassSheet(onDismissRequest = onDismiss, accent = color) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GroupAvatar(group, selected, color, size = 40.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        "更换「${group.name}」图标",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "点选图标立即应用，选「自动」恢复默认匹配",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                SheetCloseButton(onClick = dismiss)
             }
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                CuratedIconPicker(selected = selected, tint = color, onPick = onPick)
+
+            SheetGroupCard(contentPadding = PaddingValues(12.dp)) {
+                CuratedIconPicker(
+                    selected = selected,
+                    tint = color,
+                    onPick = { key -> runAfterHide { onPick(key) } },
+                )
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
-    )
+
+            val doneSource = remember { MutableInteractionSource() }
+            val pillShape = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .pressScale(doneSource, 0.97f)
+                    .clip(pillShape)
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                    .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                    .clickable(
+                        interactionSource = doneSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = dismiss,
+                    )
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "完成",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -1462,34 +1792,98 @@ private fun AccountsCard(
     rows: RowActions,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     var open by rememberSaveable { mutableStateOf(listOf<String>()) }
     val all = s.groups.map { it.group.id }
     val allOpen = all.isNotEmpty() && open.containsAll(all)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FlowRow(
-            Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(start = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 40.dp)) {
                 Text("账户", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.width(8.dp))
-                Text("${s.groups.sumOf { it.rows.size }} 个", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("${s.groups.sumOf { it.rows.size }} 个", style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onAddAccount(null) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Add, "新建账户", modifier = Modifier.size(19.dp))
+                val addSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = addSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = { onAddAccount(null) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .pressScale(addSource, 0.92f)
+                            .clip(CircleShape)
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Add, "新建账户", modifier = Modifier.size(18.dp), tint = cs.onSurface)
+                    }
                 }
-                Text(
-                    "分组",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onGroups).padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-                Text(
-                    if (allOpen) "全部收起" else "全部展开",
-                    style = MaterialTheme.typography.labelLarge, color = cs.primary,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { open = if (allOpen) emptyList() else all }.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                val groupSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = groupSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onGroups,
+                        )
+                        .padding(horizontal = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "分组",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier
+                            .pressScale(groupSource, 0.94f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.07f else 0.045f))
+                            .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.48f), RoundedCornerShape(50))
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
+                val foldSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = foldSource,
+                            indication = null,
+                            role = Role.Button,
+                        ) { open = if (allOpen) emptyList() else all }
+                        .padding(start = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (allOpen) "全部收起" else "全部展开",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .pressScale(foldSource, 0.94f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.09f))
+                            .border(0.6.dp, cs.primary.copy(alpha = if (dark) 0.32f else 0.22f), RoundedCornerShape(50))
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1511,7 +1905,12 @@ private fun AccountsCard(
 /** Translucent glass water-droplet meter filled from the bottom up to [fraction] (0f..1f). */
 @Composable
 private fun WaterDropMeter(fraction: Float, color: Color, modifier: Modifier = Modifier, emptyAccent: Boolean = false) {
-    val fill by animateFloatAsState(fraction.coerceIn(0f, 1f), tween(520, easing = FastOutSlowInEasing), label = "dropFill")
+    val reducedMotion = rememberReducedMotion()
+    val fill by animateFloatAsState(
+        fraction.coerceIn(0f, 1f),
+        if (reducedMotion) snap() else tween(380, easing = FastOutSlowInEasing),
+        label = "dropFill",
+    )
     Canvas(modifier.size(width = 15.dp, height = 19.dp)) {
         val w = size.width
         val h = size.height
@@ -1582,7 +1981,8 @@ private fun GroupSection(
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
     val color = AppTheme.extra.group(g.group.colorIndex)
-    val turn by animateFloatAsState(if (open) 180f else 0f, Motion.bouncy(), label = "fold")
+    val reducedMotion = rememberReducedMotion()
+    val turn by animateFloatAsState(if (open) 180f else 0f, if (reducedMotion) snap() else Motion.soft(), label = "fold")
     val wash by animateColorAsState(if (open) color.copy(alpha = if (dark) 0.11f else 0.06f) else Color.Transparent, tween(220), label = "wash")
     val share = if (totalAssets > 0 && g.subtotal > 0) (g.subtotal.toFloat() / totalAssets).coerceIn(0f, 1f) else 0f
     Column(Modifier.fillMaxWidth()) {
@@ -1682,7 +2082,7 @@ private fun GroupSection(
                         style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp),
+                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 15.sp),
                         textAlign = TextAlign.End,
                     )
                 }
@@ -1735,7 +2135,6 @@ private fun GroupSection(
                                 rows = rows,
                                 baseFill = itemBg,
                                 baseRim = itemRim,
-                                accentColor = color,
                                 onOpen = { onOpenAccount(r.account.id) },
                             )
                         }
@@ -1777,7 +2176,6 @@ private fun SwipeAccountPane(
     rows: RowActions,
     baseFill: Color = Color.Transparent,
     baseRim: Color = Color.Transparent,
-    accentColor: Color? = null,
     onOpen: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1811,7 +2209,7 @@ private fun SwipeAccountPane(
                 if (on) {
                     AccountRowEditor(r, noun, onSave = { input -> rows.onSetBalance(r, input, noun) }, onCancel = { rows.onEdit(null) })
                 } else {
-                    AccountRow(r, onClick = onOpen, horizontalPadding = 10.dp, leadingRail = accentColor)
+                    AccountRow(r, onClick = onOpen, horizontalPadding = 10.dp)
                 }
             }
         }
@@ -1836,51 +2234,101 @@ private fun AccountRowEditor(r: AccountRowUi, noun: String, onSave: (String) -> 
         runCatching { focus.requestFocus() }
     }
     val valid = Money.parse(value.text) != null
-    Row(
-        Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AccountAvatar(r.account, extra.group(r.colorIndex), size = AccountRowAvatar)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(r.account.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (valid) "改$noun" else "检查金额", style = MaterialTheme.typography.labelSmall, color = if (valid) cs.primary else cs.error, maxLines = 1)
-        }
-        Spacer(Modifier.width(8.dp))
-        // The field as wide as its text, at the end of the box: aligned to the end inside a wider
-        // field instead, its cursor sat a fraction of a pixel past the edge, and the field kept
-        // scrolling to show it, a scroll that went on to the tabs and had them creep sideways.
-        Box(
-            Modifier
-                .width(116.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(cs.primary.copy(alpha = 0.08f))
-                .clickable(interactionSource = null, indication = null) { runCatching { focus.requestFocus() } }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.CenterEnd,
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 290.dp
+        val fieldWidth = if (compact) 88.dp else 110.dp
+        Row(
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            BasicTextField(
-                value = value,
-                onValueChange = { v ->
-                    value = v
-                    text = v.text
-                },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.titleMedium.merge(NumberStyle).copy(color = if (valid) cs.onSurface else cs.error),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardActions = KeyboardActions(onDone = { if (valid) onSave(value.text) }),
-                cursorBrush = SolidColor(cs.primary),
-                modifier = Modifier.width(IntrinsicSize.Max).focusRequester(focus),
-            )
-        }
-        IconButton(onClick = { if (valid) onSave(value.text) }, enabled = valid, modifier = Modifier.size(38.dp)) {
-            Box(Modifier.size(28.dp).clip(CircleShape).background(if (valid) cs.primary else cs.outlineVariant), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Check, "保存", tint = cs.onPrimary, modifier = Modifier.size(17.dp))
+            AccountAvatar(r.account, extra.group(r.colorIndex), size = AccountRowAvatar)
+            Spacer(Modifier.width(if (compact) 7.dp else 10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(r.account.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (valid) "改$noun" else "检查金额", style = MaterialTheme.typography.labelSmall, color = if (valid) cs.primary else cs.error, maxLines = 1)
             }
-        }
-        IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Close, "取消", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(6.dp))
+            // The field as wide as its text, at the end of the box: aligned to the end inside a wider
+            // field instead, its cursor sat a fraction of a pixel past the edge, and the field kept
+            // scrolling to show it, a scroll that went on to the tabs and had them creep sideways.
+            Box(
+                Modifier
+                    .width(fieldWidth)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(cs.primary.copy(alpha = 0.08f))
+                    .clickable(interactionSource = null, indication = null) { runCatching { focus.requestFocus() } }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = { v ->
+                        value = v
+                        text = v.text
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.merge(NumberStyle).copy(color = if (valid) cs.onSurface else cs.error),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardActions = KeyboardActions(onDone = { if (valid) onSave(value.text) }),
+                    cursorBrush = SolidColor(cs.primary),
+                    modifier = Modifier.width(IntrinsicSize.Max).focusRequester(focus),
+                )
+            }
+            val saveSource = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = valid,
+                        interactionSource = saveSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = { if (valid) onSave(value.text) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .pressScale(saveSource, 0.90f)
+                        .clip(CircleShape)
+                        .background(if (valid) cs.primary else cs.outlineVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.Check,
+                        "保存",
+                        tint = if (valid) cs.onPrimary else cs.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            val cancelSource = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = cancelSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onCancel,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .pressScale(cancelSource, 0.90f)
+                        .clip(CircleShape)
+                        .background(cs.onSurface.copy(alpha = 0.06f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, "取消", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                }
+            }
         }
     }
 }
@@ -1900,7 +2348,6 @@ fun AccountRow(
     r: AccountRowUi,
     onClick: () -> Unit,
     horizontalPadding: Dp = 14.dp,
-    leadingRail: Color? = null,
 ) {
     val extra = AppTheme.extra
     val cs = MaterialTheme.colorScheme
@@ -1909,7 +2356,7 @@ fun AccountRow(
         ?: "不计入".takeIf { !r.counted && !r.account.isDisabled }
         ?: r.account.purpose?.takeIf { it.isNotBlank() }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 44.dp)
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp)
             .padding(horizontal = horizontalPadding, vertical = 7.dp),
     ) {
         val narrow = maxWidth / LocalDensity.current.fontScale < 255.dp
@@ -1919,15 +2366,6 @@ fun AccountRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (leadingRail != null) {
-                Box(
-                    Modifier
-                        .width(2.5.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(leadingRail.copy(alpha = if (r.counted) 0.55f else 0.24f)),
-                )
-            }
             AccountAvatar(r.account, extra.group(r.colorIndex), muted = !r.counted, size = AccountRowAvatar)
             Row(
                 Modifier.weight(1f),
@@ -1984,7 +2422,7 @@ private fun AccountFigures(r: AccountRowUi, foreground: Color, alignment: Alignm
                 fontWeight = FontWeight.SemiBold,
                 color = foreground,
                 maxLines = 1,
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 15.sp),
                 textAlign = TextAlign.End,
             )
         }
@@ -2007,29 +2445,168 @@ private fun DisabledCard(
     onDelete: (AccountRowUi) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
+    val disabledSwipe = rememberSwipeGroup()
     var open by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<AccountRowUi?>(null) }
-    SectionCard {
-        ListRow(
-            title = "已停用（${rows.size}）",
-            subtitle = "不计入净资产 · 可重新启用或彻底删除",
-            onClick = { open = !open },
-            chevron = false,
-            trailing = { Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = cs.onSurfaceVariant) },
-        )
-        AnimatedVisibility(open, enter = expandVertically(Motion.soft()) + fadeIn(tween(200, delayMillis = 40)), exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120))) {
-            Column {
+    val turn by animateFloatAsState(
+        if (open) 180f else 0f,
+        if (reducedMotion) snap() else Motion.soft(),
+        label = "disabledFold",
+    )
+    SectionCard(contentPadding = PaddingValues(0.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable {
+                    disabledSwipe.closeAll()
+                    open = !open
+                }
+                .heightIn(min = 54.dp)
+                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StyledIconTile(Icons.Outlined.Block, cs.onSurfaceVariant, size = 32.dp, muted = true)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "已停用（${rows.size}）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "不计入净资产 · 右滑启用，左滑彻底删除",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.Default.ExpandMore,
+                if (open) "收起" else "展开",
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(19.dp).rotate(turn),
+            )
+        }
+        AnimatedVisibility(
+            open,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(200, delayMillis = 40)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+        ) {
+            val drawerShape = RoundedCornerShape(14.dp)
+            val drawerBg = if (dark) cs.surfaceContainerLowest.copy(alpha = 0.78f) else cs.surfaceContainerLow.copy(alpha = 0.92f)
+            val drawerRim = cs.outlineVariant.copy(alpha = if (dark) 0.34f else 0.48f)
+            val itemBg = if (dark) cs.surfaceContainerHigh.copy(alpha = 0.56f) else cs.surfaceContainerLowest
+            val itemRim = cs.outlineVariant.copy(alpha = if (dark) 0.34f else 0.45f)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp)
+                    .clip(drawerShape)
+                    .background(drawerBg)
+                    .border(0.65.dp, drawerRim, drawerShape)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 rows.forEach { r ->
-                    RowDivider(startIndent = 60.dp)
-                    Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            AccountRow(r, onClick = { onOpenAccount(r.account.id) }, horizontalPadding = 16.dp)
-                        }
-                        TextButton(onClick = { onEnable(r) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text("启用", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(onClick = { confirmDelete = r }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text("删除", style = MaterialTheme.typography.labelMedium, color = cs.error)
+                    key(r.account.id) {
+                        SwipeActionsBox(
+                            key = "disabled:${r.account.id}",
+                            group = disabledSwipe,
+                            shape = AccountPaneShape,
+                            actions = listOf(
+                                SwipeAction("启用", Icons.Default.Check, cs.primary) { onEnable(r) },
+                            ),
+                            onDelete = { confirmDelete = r },
+                            deleteLabel = "删除",
+                            deleteIcon = Icons.Outlined.Delete,
+                        ) {
+                            BoxWithConstraints(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(AccountPaneShape)
+                                    .background(itemBg)
+                                    .border(0.5.dp, itemRim, AccountPaneShape),
+                            ) {
+                                val stackActions = maxWidth / LocalDensity.current.fontScale < 295.dp
+                                val actionButtons: @Composable () -> Unit = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val enableSource = remember(r.account.id) { MutableInteractionSource() }
+                                        Box(
+                                            Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clickable(
+                                                    interactionSource = enableSource,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) { onEnable(r) }
+                                                .padding(horizontal = 3.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "启用",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.primary,
+                                                modifier = Modifier
+                                                    .pressScale(enableSource, 0.94f)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.09f))
+                                                    .border(0.6.dp, cs.primary.copy(alpha = 0.28f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                            )
+                                        }
+                                        val deleteSource = remember(r.account.id) { MutableInteractionSource() }
+                                        Box(
+                                            Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clickable(
+                                                    interactionSource = deleteSource,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) { confirmDelete = r }
+                                                .padding(end = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "删除",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.error,
+                                                modifier = Modifier
+                                                    .pressScale(deleteSource, 0.94f)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(cs.error.copy(alpha = if (dark) 0.15f else 0.08f))
+                                                    .border(0.6.dp, cs.error.copy(alpha = 0.28f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (stackActions) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        AccountRow(r, onClick = { onOpenAccount(r.account.id) }, horizontalPadding = 10.dp)
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(end = 6.dp),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            actionButtons()
+                                        }
+                                    }
+                                } else {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.weight(1f)) {
+                                            AccountRow(r, onClick = { onOpenAccount(r.account.id) }, horizontalPadding = 10.dp)
+                                        }
+                                        actionButtons()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2094,9 +2671,9 @@ private fun Tile(
                     drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), c, r), r, c)
                 }
                 .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
                 }
@@ -2109,10 +2686,17 @@ private fun Tile(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                action?.invoke()
+                if (action != null) {
+                    Spacer(Modifier.width(32.dp))
+                }
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             content()
+        }
+        if (action != null) {
+            Box(Modifier.align(Alignment.TopEnd)) {
+                action()
+            }
         }
     }
 }
@@ -2126,7 +2710,7 @@ private fun TileQuickAddButton(
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(36.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = source,
@@ -2229,8 +2813,12 @@ private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, m
 /** Seven small bars ending in today's solid one, today's resting rate a dashed level over them; a day without entries is a dot. */
 @Composable
 private fun FoodWeek(week: List<Energy.Day>, color: Color, modifier: Modifier) {
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 200, easing = FastOutSlowInEasing)) }
+    val reducedMotion = rememberReducedMotion()
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+    }
     val burn = week.last().burn?.restingCal
     Canvas(modifier) {
         val top = maxOf(week.maxOf { it.intakeCal }, burn ?: 0).coerceAtLeast(1)
@@ -2331,8 +2919,12 @@ private fun liquidityShares(l: Liquidity): List<Share> {
 /** Cash, locked and invested as rounded segments of one bar, growing in from the left. */
 @Composable
 private fun LiquidityBar(l: Liquidity, height: Dp) {
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(1_000, delayMillis = 200, easing = FastOutSlowInEasing)) }
+    val reducedMotion = rememberReducedMotion()
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
+    }
     val parts = liquidityShares(l).filter { it.cents > 0 }
     Row(Modifier.fillMaxWidth(reveal.value).height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         parts.forEach { Box(Modifier.weight(it.cents.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(it.color)) }
@@ -2346,49 +2938,125 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val l = s.liquidity
+    val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     val colorOf = remember(s) { s.groups.flatMap { g -> g.rows.map { it.account.id to g.group.colorIndex } }.toMap() }
-    GlassSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
-            Text("可用现金", style = MaterialTheme.typography.titleLarge)
-            Text("手里随时能用的钱，不含基金投资和锁定资金", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-            Spacer(Modifier.height(16.dp))
-            val currency = LocalCurrency.current
-            Row {
-                Text(currency.symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.alignByBaseline().padding(end = 3.dp))
-                Text(amount(Money.format(animatedCents(l.cash))), style = MaterialTheme.typography.headlineMedium.merge(NumberStyle), maxLines = 1,
-                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp), modifier = Modifier.weight(1f).alignByBaseline())
-            }
-            if (l.total > 0) {
-                Spacer(Modifier.height(14.dp))
-                if (!LocalHideAmounts.current) LiquidityBar(l, 10.dp)
-                Spacer(Modifier.height(10.dp))
-                liquidityShares(l).filter { it.cents > 0 || it.label == "现金" }.forEach { p ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Dot(p.color, 8.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(p.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        MoneyText(p.cents, style = MaterialTheme.typography.bodyMedium, showCurrency = true)
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SheetHeader(
+                title = "可用现金",
+                subtitle = "手里随时能用的钱，不含基金投资和锁定资金",
+                icon = Icons.Outlined.Payments,
+                accent = cs.primary,
+                onClose = dismiss,
+            )
+
+            SheetGroupCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    if (!hidden) {
                         Text(
-                            amount(Money.percent(p.cents, l.total)), style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.onSurfaceVariant,
-                            textAlign = TextAlign.End, modifier = Modifier.width(62.dp),
+                            currency.symbol,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 3.dp, bottom = 3.dp),
                         )
+                    }
+                    Text(
+                        amount(Money.format(animatedCents(l.cash))),
+                        style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (l.total > 0) {
+                    Spacer(Modifier.height(12.dp))
+                    if (!hidden) {
+                        LiquidityBar(l, 9.dp)
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    val shares = liquidityShares(l).filter { it.cents > 0 || it.label == "现金" }
+                    shares.forEachIndexed { idx, p ->
+                        if (idx > 0) RowDivider(startIndent = 18.dp)
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Dot(p.color, 8.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(p.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            MoneyText(p.cents, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, showCurrency = true)
+                            Text(
+                                amount(Money.percent(p.cents, l.total)),
+                                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(62.dp),
+                            )
+                        }
                     }
                 }
             }
+
             val accounts = l.accounts.filter { it.second != 0L }
             if (accounts.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
-                Text("现金账户 · ${accounts.size}", style = MaterialTheme.typography.titleSmall, color = cs.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                accounts.forEach { (a, v) ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { onOpenAccount(a.id) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AccountAvatar(a, extra.group(colorOf[a.id] ?: 0), size = 32.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(a.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        MoneyText(v, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, showCurrency = true)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "现金账户 · ${accounts.size}",
+                        style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    SheetGroupCard(contentPadding = PaddingValues(0.dp)) {
+                        accounts.forEachIndexed { idx, (a, v) ->
+                            if (idx > 0) RowDivider(startIndent = 56.dp)
+                            val rowSource = remember(a.id) { MutableInteractionSource() }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .pressScale(rowSource, 0.985f)
+                                    .clickable(
+                                        interactionSource = rowSource,
+                                        indication = LocalIndication.current,
+                                    ) { runAfterHide { onOpenAccount(a.id) } }
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AccountAvatar(a, extra.group(colorOf[a.id] ?: 0), size = 32.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    a.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                MoneyText(v, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, showCurrency = true)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    null,
+                                    tint = cs.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2484,7 +3152,7 @@ private fun TrendCard(s: OverviewState, onTrend: () -> Unit) {
     }
 }
 
-/** Silky cubic-Bezier area chart with soft gradient fill and glowing latest-point halo. */
+/** Silky monotone-cubic area chart with soft gradient fill and glowing latest-point halo. */
 @Composable
 private fun SmoothTrendCanvas(
     values: List<Long>,
@@ -2492,8 +3160,12 @@ private fun SmoothTrendCanvas(
     gridColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(values) { reveal.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
+    val reducedMotion = rememberReducedMotion()
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(values, reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+    }
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
         val padH = 6.dp.toPx()
@@ -2518,16 +3190,7 @@ private fun SmoothTrendCanvas(
             Offset(x, y)
         }
 
-        // Smooth cubic Bezier path through points (monotone-like gentle tangents).
-        val strokePath = Path().apply {
-            moveTo(coords.first().x, coords.first().y)
-            for (i in 0 until coords.lastIndex) {
-                val p0 = coords[i]
-                val p1 = coords[i + 1]
-                val midX = (p0.x + p1.x) * 0.5f
-                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-            }
-        }
+        val strokePath = buildMonotoneCubicPath(coords)
         val fillPath = Path().apply {
             addPath(strokePath)
             lineTo(coords.last().x, padTop + chartH)
@@ -2657,38 +3320,217 @@ private fun RecentStocktakes(s: OverviewState, onEditStocktake: (String) -> Unit
 
 @Composable
 private fun Welcome(modifier: Modifier, onStart: () -> Unit, onRestore: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val compact = maxHeight < 300.dp
+        val compact = maxHeight < 320.dp
+        val cardShape = RoundedCornerShape(if (compact) 22.dp else 28.dp)
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize()
+            Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxSize()
                 .verticalScrollWithIndicator(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = if (compact) 8.dp else 24.dp, bottom = 24.dp),
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = if (compact) 6.dp else 20.dp,
+                    bottom = if (compact) 16.dp else 24.dp,
+                ),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!compact) {
-                Box(
-                    Modifier.size(72.dp).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Checklist, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(36.dp))
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-            Text("开始记录你的资产", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "先填一个账户的当前余额。以后盘点时，只需改动有变化的数字。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(if (compact) 12.dp else 28.dp))
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(cardShape, glass)
+                    .clip(cardShape)
+                    .drawBehind {
+                        val c = Offset(size.width * 0.5f, 0f)
+                        val r = size.width * 0.78f
+                        drawCircle(
+                            Brush.radialGradient(
+                                listOf(
+                                    cs.primary.copy(alpha = if (dark) 0.20f else 0.12f),
+                                    Color.Transparent,
+                                ),
+                                center = c,
+                                radius = r,
+                            ),
+                            radius = r,
+                            center = c,
+                        )
+                    }
+                    .padding(
+                        horizontal = if (compact) 18.dp else 24.dp,
+                        vertical = if (compact) 14.dp else 28.dp,
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Button(onClick = onStart, modifier = if (compact) Modifier else Modifier.fillMaxWidth()) { Text("添加第一个账户") }
-                TextButton(onClick = onRestore) { Text("恢复已有备份") }
+                if (!compact) {
+                    val badgeShape = RoundedCornerShape(22.dp)
+                    Box(
+                        Modifier
+                            .size(72.dp)
+                            .clip(badgeShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        cs.primary.copy(alpha = if (dark) 0.32f else 0.20f),
+                                        cs.tertiary.copy(alpha = if (dark) 0.18f else 0.10f),
+                                    ),
+                                ),
+                            )
+                            .border(
+                                0.85.dp,
+                                Brush.linearGradient(
+                                    listOf(
+                                        cs.primary.copy(alpha = if (dark) 0.50f else 0.34f),
+                                        cs.tertiary.copy(alpha = 0.18f),
+                                    ),
+                                ),
+                                badgeShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Checklist,
+                            null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
+                Text(
+                    "开始记录你的资产",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+                Text(
+                    "先填一个账户的当前余额。以后盘点时，只需改动有变化的数字。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                if (!compact) {
+                    Spacer(Modifier.height(14.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("本地优先", "60 秒盘点", "随时可备份").forEach { tag ->
+                            Text(
+                                tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(cs.primary.copy(alpha = if (dark) 0.16f else 0.09f))
+                                    .border(0.6.dp, cs.primary.copy(alpha = 0.24f), RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp, vertical = 3.5.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
+                val pillShape = RoundedCornerShape(50)
+                val startSource = remember { MutableInteractionSource() }
+                val restoreSource = remember { MutableInteractionSource() }
+                if (compact) {
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onStart,
+                            shape = pillShape,
+                            interactionSource = startSource,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(startSource, 0.96f),
+                        ) {
+                            Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加第一个账户", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(restoreSource, 0.96f)
+                                .clip(pillShape)
+                                .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                                .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                                .clickable(
+                                    interactionSource = restoreSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = onRestore,
+                                )
+                                .padding(horizontal = 18.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Restore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("恢复已有备份", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                        }
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Button(
+                            onClick = onStart,
+                            shape = pillShape,
+                            interactionSource = startSource,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .pressScale(startSource, 0.97f),
+                        ) {
+                            Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加第一个账户", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .pressScale(restoreSource, 0.97f)
+                                .clip(pillShape)
+                                .background(cs.onSurface.copy(alpha = if (dark) 0.07f else 0.045f))
+                                .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                                .clickable(
+                                    interactionSource = restoreSource,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = onRestore,
+                                )
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Restore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("恢复已有备份", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                        }
+                    }
+                }
             }
         }
     }

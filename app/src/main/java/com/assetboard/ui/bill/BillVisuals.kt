@@ -1,6 +1,7 @@
 package com.assetboard.ui.bill
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -23,11 +24,14 @@ import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.ShoppingBasket
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,11 +67,26 @@ internal fun BillCategory.color(): Color {
     return AppTheme.extra.group(i + if (income) 3 else 0)
 }
 
-/** A category's icon on a disc of its colour, as bills show in lists. */
+/**
+ * A category's icon on a dual-tone micro-gradient luminous disc with a subtle directional
+ * highlight rim, shared across bill lists, category shares, and account timelines.
+ */
 @Composable
-internal fun CategoryDot(category: BillCategory, size: Dp = 34.dp) {
+internal fun CategoryDot(category: BillCategory, size: Dp = 34.dp, modifier: Modifier = Modifier) {
     val c = category.color()
-    Box(Modifier.size(size).clip(CircleShape).background(c.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val topAlpha = if (dark) 0.30f else 0.20f
+    val bottomAlpha = if (dark) 0.14f else 0.08f
+    val rimTop = c.copy(alpha = if (dark) 0.46f else 0.30f)
+    val rimBottom = c.copy(alpha = if (dark) 0.16f else 0.10f)
+    Box(
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Brush.linearGradient(listOf(c.copy(alpha = topAlpha), c.copy(alpha = bottomAlpha))))
+            .border(0.65.dp, Brush.linearGradient(listOf(rimTop, rimBottom)), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(category.icon(), null, tint = c, modifier = Modifier.size(size * 0.52f))
     }
 }

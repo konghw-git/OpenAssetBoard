@@ -2,6 +2,7 @@ package com.assetboard.ui.account
 
 import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,11 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CallMade
 import androidx.compose.material.icons.filled.CallReceived
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CreditScore
 import androidx.compose.material.icons.filled.Edit
@@ -47,11 +52,13 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,6 +113,7 @@ import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.LineChart
@@ -112,21 +121,30 @@ import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.MASKED
 import com.assetboard.ui.components.MoneyText
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.RangeChips
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
+import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
 import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.groupedCardBorder
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.scrollIndicator
+import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
-import com.assetboard.ui.theme.OnAurora
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
 enum class EntryType { BASELINE, STOCKTAKE, VALUATION, FLOW }
@@ -150,6 +168,9 @@ data class TimelineEntry(
     val bill: Boolean = false,
     /** Bill category visual when [bill] is true. */
     val billCategory: BillCategory? = null,
+    /** Flow semantic kind & direction relative to this account for differentiated dual-tone icons. */
+    val flowKind: FlowKind? = null,
+    val outgoing: Boolean = false,
 )
 
 data class AccountDetail(
@@ -189,36 +210,55 @@ fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false):
             v.note?.takeIf { it.isNotBlank() && it != "期初" }?.let(::add)
         }.joinToString(" · ").ifEmpty { null }
         TimelineEntry(
-            key = "v" + v.id, at = v.at, type = type, title = title, subtitle = subtitle,
+            key = "v" + v.id,
+            at = v.at,
+            type = type,
+            title = title,
+            subtitle = subtitle,
             amount = l.toDisplay(a.id, v.value),
             delta = implied?.let { l.toDisplay(a.id, v.value) - l.toDisplay(a.id, it) },
             netEffect = implied?.let { v.value - it },
-            valuationId = v.id, snapshotId = sid,
+            valuationId = v.id,
+            snapshotId = sid,
         )
     }
     val flowEntries = l.flowsOf(a.id).map { f ->
+        val outgoing = f.fromAccountId == a.id
         if (f.kind.isBill) {
             val cat = Bills.category(f)
             return@map TimelineEntry(
-                key = "f" + f.id, at = f.at, type = EntryType.FLOW,
+                key = "f" + f.id,
+                at = f.at,
+                type = EntryType.FLOW,
                 title = f.kind.label + " · " + cat.label,
                 subtitle = f.note?.takeIf { it.isNotBlank() },
                 amount = l.toDisplay(a.id, Ledger.flowDelta(f, a.id)),
-                delta = null, netEffect = null, flowId = f.id, bill = true, billCategory = cat,
+                delta = null,
+                netEffect = null,
+                flowId = f.id,
+                bill = true,
+                billCategory = cat,
+                flowKind = f.kind,
+                outgoing = outgoing,
             )
         }
-        val outgoing = f.fromAccountId == a.id
         val other = (if (outgoing) f.toAccountId else f.fromAccountId)?.let { l.accountById[it]?.name } ?: "外部"
         val fee = if (f.fee > 0) {
             val bearer = if ((f.feeOn.name == "FROM") == outgoing) "本账户承担" else "对方承担"
             "手续费 ${money(f.fee)}（$bearer）"
         } else null
         TimelineEntry(
-            key = "f" + f.id, at = f.at, type = EntryType.FLOW,
+            key = "f" + f.id,
+            at = f.at,
+            type = EntryType.FLOW,
             title = f.kind.label + " · " + (if (outgoing) "转入 " else "来自 ") + other,
             subtitle = listOfNotNull(fee, f.note?.takeIf { it.isNotBlank() }).joinToString(" · ").ifEmpty { null },
             amount = l.toDisplay(a.id, Ledger.flowDelta(f, a.id)),
-            delta = null, netEffect = null, flowId = f.id,
+            delta = null,
+            netEffect = null,
+            flowId = f.id,
+            flowKind = f.kind,
+            outgoing = outgoing,
         )
     }
     // Same instant: the valuation already includes the flow, so it reads as happening after it.
@@ -263,6 +303,7 @@ private fun actionsFor(d: AccountDetail): List<QuickAction> = when {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountDetailScreen(
     accountId: String,
@@ -279,16 +320,29 @@ fun AccountDetailScreen(
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
     val hide = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     val detail = remember(ledger, accountId, hide) { ledger?.let { buildDetail(it, accountId, hide) } }
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val extra = AppTheme.extra
+    val reducedMotion = rememberReducedMotion()
     val scope = rememberCoroutineScope()
     val billVm = billViewModel("account")
     val snackbar = remember { SnackbarHostState() }
+    val accountEvents = remember { MutableSharedFlow<UndoEvent>(extraBufferCapacity = 4) }
     UndoMessages(billVm.events, snackbar, billVm::undo)
+    UndoMessages(accountEvents, snackbar) { event ->
+        val u = event.undo ?: return@UndoMessages
+        scope.launch(container.gate.bound()) {
+            runCatching { u() }
+        }
+    }
+
     // 记一笔 on this account, or a bill of its timeline being edited.
     var recording by rememberSaveable { mutableStateOf(false) }
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmDisable by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     ErrorDialog(actionError) { actionError = null }
@@ -298,35 +352,46 @@ fun AccountDetailScreen(
         if (f == null) billEditing = null else BillSheet(f, billVm, onDismiss = { billEditing = null })
     }
 
+    fun performToggleDisabled(targetDetail: AccountDetail, nextDisabled: Boolean) {
+        val name = targetDetail.account.name.take(12)
+        val shownBal = if (hide) MASKED else currency.symbol + Money.format(targetDetail.balance)
+        scope.launch(container.gate.bound()) {
+            runCatching { container.repository.setDisabled(accountId, nextDisabled) }
+                .onSuccess {
+                    val msg = if (nextDisabled) {
+                        val suffix = if (targetDetail.account.includeInTotal && targetDetail.balance != 0L) "，$shownBal 不再计入" else ""
+                        "已停用「$name」$suffix"
+                    } else {
+                        "已恢复启用「$name」"
+                    }
+                    accountEvents.tryEmit(
+                        UndoEvent(msg) {
+                            container.repository.setDisabled(accountId, !nextDisabled)
+                        },
+                    )
+                }
+                .onFailure {
+                    actionError = (it as? LedgerException)?.message ?: "更改账户状态失败，请稍后重试"
+                }
+        }
+    }
+
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text(detail?.account?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        detail?.account?.name.orEmpty(),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
                     HeaderAction(Icons.Default.Tune, "账户设置", onEdit)
                     if (detail != null) {
-                        Box {
-                            HeaderAction(Icons.Default.MoreVert, "更多操作", { menuOpen = true })
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text(if (detail.account.isDisabled) "重新启用" else "停用账户") },
-                                    onClick = {
-                                        menuOpen = false
-                                        val nextDisabled = !detail.account.isDisabled
-                                        scope.launch(container.gate.bound()) {
-                                            runCatching { container.repository.setDisabled(accountId, nextDisabled) }
-                                                .onFailure { actionError = (it as? LedgerException)?.message ?: "更改账户状态失败，请稍后重试" }
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("删除账户", color = cs.error) },
-                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
-                                    onClick = { menuOpen = false; confirmDelete = true },
-                                )
-                            }
-                        }
+                        HeaderAction(Icons.Default.MoreVert, "更多操作", { menuOpen = true })
                     }
                 },
                 colors = glassBarColors(),
@@ -356,15 +421,21 @@ fun AccountDetailScreen(
             if (selectedFilter == null) timeline else timeline.filter { (it.type == EntryType.FLOW) == selectedFilter }
         }
         val barState = rememberLazyListState()
+        val rowBg = glass.fill
+        val rowBorder = glass.cardOutline
+
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).scrollIndicator(barState), state = barState,
+            Modifier.fillMaxSize().padding(padding).scrollIndicator(barState),
+            state = barState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             if (interval == null) {
-                item { Box(Modifier.appear(0)) { HeaderCard(d) } }
-                item {
-                    Box(Modifier.appear(1)) {
+                item(key = "header-card") {
+                    Box(Modifier.appear(0).padding(bottom = 12.dp)) { HeaderCard(d) }
+                }
+                item(key = "actions-card") {
+                    Box(Modifier.appear(1).padding(bottom = 12.dp)) {
                         ActionsCard(actionsFor(d)) { a ->
                             when {
                                 a.bill -> recording = true
@@ -374,10 +445,15 @@ fun AccountDetailScreen(
                         }
                     }
                 }
-                item { Box(Modifier.appear(2)) { ChartCard(d) } }
+                item(key = "chart-card") {
+                    Box(Modifier.appear(2).padding(bottom = 12.dp)) { ChartCard(d) }
+                }
             }
             item(key = "records-heading") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (period == null) {
                         SectionHeader("记录（${records.size}）")
                     } else {
@@ -386,51 +462,346 @@ fun AccountDetailScreen(
                                 Text(if (allDates) "返回所选期间" else "查看全部记录")
                             }
                         }
-                        if (!allDates) Text(
-                            "${Dates.dateTime(period.first)} 盘点后，至 ${Dates.dateTime(period.last)}",
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                        if (!allDates) {
+                            Text(
+                                "${Dates.dateTime(period.first)} 盘点后，至 ${Dates.dateTime(period.last)}",
+                                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+                    if (showFilters) {
+                        SegmentedControl(
+                            listOf(null, true, false),
+                            selectedFilter,
+                            label = {
+                                when (it) {
+                                    true -> "资金流水"
+                                    false -> "余额记录"
+                                    null -> "全部"
+                                }
+                            },
+                            onSelect = { flowFilter = it },
                         )
                     }
-                    if (showFilters) SegmentedControl(
-                        listOf(null, true, false), selectedFilter,
-                        label = {
-                            when (it) {
-                                true -> "资金流水"
-                                false -> "余额记录"
-                                null -> "全部"
-                            }
-                        },
-                        onSelect = { flowFilter = it },
-                    )
                 }
             }
             if (records.isNotEmpty()) {
-                item(key = "timeline") {
-                    SectionCard(Modifier.appear(3), contentPadding = PaddingValues(0.dp)) {
-                        records.forEachIndexed { idx, e ->
-                            if (idx > 0) RowDivider(startIndent = 64.dp)
-                            TimelineRow(e) {
-                                when {
-                                    e.type == EntryType.BASELINE -> onEdit()
-                                    e.bill -> billEditing = e.flowId
-                                    e.flowId != null -> onOpenFlow(e.flowId)
-                                    e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
-                                    e.valuationId != null -> onOpenValuation(e.valuationId)
-                                }
+                itemsIndexed(records, key = { _, e -> e.key }) { idx, e ->
+                    val isFirst = idx == 0
+                    val isLast = idx == records.lastIndex
+                    val itemShape = RoundedCornerShape(
+                        topStart = if (isFirst) 18.dp else 0.dp,
+                        topEnd = if (isFirst) 18.dp else 0.dp,
+                        bottomStart = if (isLast) 18.dp else 0.dp,
+                        bottomEnd = if (isLast) 18.dp else 0.dp,
+                    )
+                    Column(
+                        Modifier
+                            .then(if (reducedMotion) Modifier else Modifier.animateItem(placementSpec = Motion.soft()))
+                            .fillMaxWidth()
+                            .clip(itemShape)
+                            .background(rowBg)
+                            .groupedCardBorder(isFirst, isLast, 0.75.dp, rowBorder, 18.dp),
+                    ) {
+                        if (!isFirst) RowDivider(startIndent = 66.dp)
+                        TimelineRow(e) {
+                            when {
+                                e.type == EntryType.BASELINE -> onEdit()
+                                e.bill -> billEditing = e.flowId
+                                e.flowId != null -> onOpenFlow(e.flowId)
+                                e.type == EntryType.STOCKTAKE && e.snapshotId != null -> onOpenStocktake(e.snapshotId)
+                                e.valuationId != null -> onOpenValuation(e.valuationId)
                             }
                         }
                     }
                 }
             }
-            item {
+            item(key = "footer-note") {
                 Text(
                     if (interval != null && records.isEmpty()) "这个账户在此期间没有流水或余额记录。"
                     else "盘点产生的记录可以在这里改金额；改日期或删除请到那次盘点里操作。",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp),
                 )
+            }
+        }
+    }
+
+    if (menuOpen && detail != null) {
+        val menuAccent = extra.group(detail.group?.colorIndex ?: 0)
+        GlassSheet(
+            onDismissRequest = { menuOpen = false },
+            accent = menuAccent,
+        ) {
+            val dismiss = rememberSheetDismiss { menuOpen = false }
+            val runAfterHide = rememberSheetAction()
+            val rowShape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "更多操作",
+                    subtitle = detail.account.name,
+                    icon = Icons.Default.MoreVert,
+                    accent = menuAccent,
+                    onClose = dismiss,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(6.dp)) {
+                    val toggleSource = remember { MutableInteractionSource() }
+                    val toggleIcon = if (detail.account.isDisabled) Icons.Default.Check else Icons.Outlined.Block
+                    val toggleTint = if (detail.account.isDisabled) cs.primary else cs.secondary
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressScale(toggleSource, 0.985f)
+                            .clip(rowShape)
+                            .clickable(
+                                interactionSource = toggleSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) {
+                                runAfterHide {
+                                    menuOpen = false
+                                    if (!detail.account.isDisabled && detail.balance != 0L) {
+                                        confirmDisable = true
+                                    } else {
+                                        performToggleDisabled(detail, !detail.account.isDisabled)
+                                    }
+                                }
+                            }
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(toggleTint.copy(alpha = if (dark) 0.20f else 0.12f))
+                                .border(0.65.dp, toggleTint.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(toggleIcon, null, tint = toggleTint, modifier = Modifier.size(18.dp))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                if (detail.account.isDisabled) "重新启用" else "停用账户",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                if (detail.account.isDisabled) "回到首页并重新计入统计" else "隐藏至首页底部「已停用」，历史完整保留",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    RowDivider(startIndent = 58.dp)
+
+                    val deleteSource = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressScale(deleteSource, 0.985f)
+                            .clip(rowShape)
+                            .clickable(
+                                interactionSource = deleteSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) {
+                                runAfterHide {
+                                    menuOpen = false
+                                    confirmDelete = true
+                                }
+                            }
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.error.copy(alpha = if (dark) 0.20f else 0.11f))
+                                .border(0.65.dp, cs.error.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Delete, null, tint = cs.error, modifier = Modifier.size(18.dp))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                "删除账户",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.error,
+                            )
+                            Text(
+                                "移除账户及估值与单边收支记录",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                val cancelSource = remember { MutableInteractionSource() }
+                val pillShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.97f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmDisable && detail != null) {
+        val noun = when {
+            detail.account.isInvestment -> "市值"
+            detail.isLiability -> "欠款"
+            else -> "余额"
+        }
+        val outflowKind = when {
+            detail.isLiability -> FlowKind.REPAY
+            detail.account.isInvestment -> FlowKind.SELL
+            else -> FlowKind.TRANSFER
+        }
+        GlassSheet(
+            onDismissRequest = { confirmDisable = false },
+            accent = cs.secondary,
+        ) {
+            val dismiss = rememberSheetDismiss { confirmDisable = false }
+            val runAfterHide = rememberSheetAction()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScrollWithIndicator(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetHeader(
+                    title = "停用「${detail.account.name}」？",
+                    subtitle = "停用后收进首页底部「已停用」，历史记录完整保留",
+                    icon = Icons.Outlined.Block,
+                    accent = cs.secondary,
+                    onClose = dismiss,
+                )
+                SheetGroupCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(
+                        "当前${noun}仍为 ${amount(currency.symbol + Money.format(detail.balance))}，停用后将不再计入净资产。",
+                        style = MaterialTheme.typography.bodyMedium.merge(NumberStyle),
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurface,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "如果这笔钱已经转走或结清，建议先记一笔流水，避免净资产凭空减少。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                val pillShape = RoundedCornerShape(50)
+                val flowSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        runAfterHide {
+                            confirmDisable = false
+                            onNewFlow(outflowKind.name)
+                        }
+                    },
+                    shape = pillShape,
+                    interactionSource = flowSource,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScale(flowSource, 0.97f),
+                ) {
+                    Text("记一笔${outflowKind.label}", fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val cancelSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .pressScale(cancelSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.08f else 0.05f))
+                            .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                            .clickable(
+                                interactionSource = cancelSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = dismiss,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("取消", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    val disableSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .weight(1.1f)
+                            .heightIn(min = 48.dp)
+                            .pressScale(disableSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.secondary.copy(alpha = if (dark) 0.22f else 0.14f))
+                            .border(0.65.dp, cs.secondary.copy(alpha = 0.42f), pillShape)
+                            .clickable(
+                                interactionSource = disableSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) {
+                                runAfterHide {
+                                    confirmDisable = false
+                                    performToggleDisabled(detail, true)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("仍然停用", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.secondary)
+                    }
+                }
             }
         }
     }
@@ -463,20 +834,27 @@ fun AccountDetailScreen(
 @Composable
 private fun HeaderCard(d: AccountDetail) {
     val extra = AppTheme.extra
-    val aurora = extra.aurora
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val color = extra.group(d.group?.colorIndex ?: 0)
+    val shape = MaterialTheme.shapes.extraLarge
     Box(
         Modifier
             .fillMaxWidth()
-            .auroraSurface(MaterialTheme.shapes.extraLarge, aurora)
+            .glass(shape, glass)
+            .clip(shape)
             .drawBehind {
-                val glow = Offset(size.width * 0.88f, size.height * 0.14f)
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to color.copy(alpha = if (dark) 0.16f else 0.09f),
+                        0.55f to Color.Transparent,
+                    ),
+                )
+                val glow = Offset(size.width * 0.88f, size.height * 0.12f)
                 val radius = size.width.coerceAtLeast(1f) * 0.72f
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(color.copy(alpha = if (dark) 0.18f else 0.11f), Color.Transparent),
+                        listOf(color.copy(alpha = if (dark) 0.22f else 0.13f), Color.Transparent),
                         glow,
                         radius,
                     ),
@@ -484,21 +862,32 @@ private fun HeaderCard(d: AccountDetail) {
                     glow,
                 )
             }
+            .border(
+                0.75.dp,
+                Brush.linearGradient(
+                    listOf(
+                        color.copy(alpha = if (dark) 0.42f else 0.28f),
+                        cs.outlineVariant.copy(alpha = if (dark) 0.25f else 0.35f),
+                    ),
+                ),
+                shape,
+            )
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        OnAurora { HeaderCardContent(d, color) }
+        HeaderCardContent(d, color)
     }
 }
 
 @Composable
 private fun HeaderCardContent(d: AccountDetail, color: Color) {
     val extra = AppTheme.extra
-    val aurora = extra.aurora
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val hidden = LocalHideAmounts.current
     val currency = LocalCurrency.current
-    val hairline = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101917).copy(alpha = 0.08f)
+    val hairline = if (dark) Color.White.copy(alpha = 0.10f) else cs.onSurface.copy(alpha = 0.08f)
+    val paneBg = if (dark) Color.White.copy(alpha = 0.06f) else cs.surfaceContainerLowest.copy(alpha = 0.82f)
+    val paneRim = if (dark) Color.White.copy(alpha = 0.14f) else cs.outlineVariant.copy(alpha = 0.55f)
     var showInfo by rememberSaveable { mutableStateOf(false) }
 
     Column {
@@ -520,11 +909,11 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
                             Text(
                                 tag,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = extra.onHeroMuted,
+                                color = cs.onSurfaceVariant,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(aurora.pane)
-                                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                                    .background(paneBg)
+                                    .border(0.65.dp, paneRim, RoundedCornerShape(50))
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
@@ -532,12 +921,12 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
                 }
                 val sub = listOfNotNull(d.account.purpose, d.account.institution).joinToString(" · ")
                 if (sub.isNotEmpty()) {
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = extra.onHeroMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (d.account.isInvestment && d.pnl != null && d.invested != null) {
                 IconButton(onClick = { showInfo = !showInfo }) {
-                    Icon(Icons.Outlined.Info, "口径说明", tint = extra.onHeroMuted)
+                    Icon(Icons.Outlined.Info, "口径说明", tint = cs.onSurfaceVariant)
                 }
             }
         }
@@ -549,14 +938,14 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
                 else -> "当前余额"
             },
             style = MaterialTheme.typography.labelLarge,
-            color = extra.onHeroMuted,
+            color = cs.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
             if (!hidden) {
                 Text(
                     currency.symbol,
                     style = MaterialTheme.typography.titleLarge,
-                    color = extra.onHeroMuted,
+                    color = cs.onSurfaceVariant,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 5.dp, end = 4.dp),
                 )
@@ -564,7 +953,7 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
             Text(
                 amount(Money.format(d.balance)),
                 style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
-                color = extra.onHero,
+                color = cs.onSurface,
                 maxLines = 1,
                 autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 36.sp),
                 modifier = Modifier.weight(1f),
@@ -579,16 +968,16 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(aurora.pane)
-                        .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+                        .background(paneBg)
+                        .border(0.65.dp, paneRim, RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text("累计盈亏", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted)
+                    Text("累计盈亏", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                     MoneyText(
                         d.pnl,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (hidden || d.pnl == 0L) extra.onHero else extra.signed(d.pnl),
+                        color = if (hidden || d.pnl == 0L) cs.onSurface else extra.signed(d.pnl),
                         signed = true,
                         fontWeight = FontWeight.SemiBold,
                         showCurrency = true,
@@ -598,27 +987,31 @@ private fun HeaderCardContent(d: AccountDetail, color: Color) {
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(aurora.pane)
-                        .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+                        .background(paneBg)
+                        .border(0.65.dp, paneRim, RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text("净投入", style = MaterialTheme.typography.labelSmall, color = extra.onHeroMuted)
+                    Text("净投入", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                     MoneyText(
                         d.invested,
                         style = MaterialTheme.typography.titleMedium,
-                        color = extra.onHero,
+                        color = cs.onSurface,
                         fontWeight = FontWeight.SemiBold,
                         showCurrency = true,
                     )
                 }
             }
-            AnimatedVisibility(showInfo, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            AnimatedVisibility(
+                visible = showInfo,
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+            ) {
                 Text(
                     "累计盈亏 = 当前市值 − 净投入。净投入 = 期初成本 + 之后的申购 − 赎回 − 现金分红，手续费算作成本。" +
                         "前提是这些流水都记全了：漏记一笔申购，会显示成等额盈利。净投入可能为负，所以这里不显示收益率。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = extra.onHeroMuted,
+                    color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -698,18 +1091,60 @@ private fun ChartCard(d: AccountDetail) {
     LaunchedEffect(range) { selected = null }
     val points = remember(d.series, range) { range.filter(d.series, { it.at }) }
     val valueColor = extra.group(d.group?.colorIndex ?: 0)
+    val latest = points.lastOrNull()
+    val shown = selected?.let { points.getOrNull(it) }
+    val activePoint = shown ?: latest
+
     SectionCard(contentPadding = PaddingValues(18.dp)) {
-        val shown = selected?.let { points.getOrNull(it) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (shown != null) Dates.date(shown.at) else if (d.account.isInvestment) "市值与净投入" else "余额变化",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-            if (shown != null) {
-                Column(horizontalAlignment = Alignment.End) {
-                    MoneyText(shown.value, style = MaterialTheme.typography.titleSmall, color = valueColor, showCurrency = true)
-                    shown.invested?.let { MoneyText(it, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, showCurrency = true) }
+        // Stable two-row header: fixed height eliminates vertical jump when tapping or scrubbing points.
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    when {
+                        d.account.isInvestment -> "市值与净投入"
+                        d.isLiability -> "欠款变化"
+                        else -> "余额变化"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        shown != null -> "已选 · ${Dates.date(shown.at)}"
+                        latest != null -> "最新 · ${Dates.date(latest.at)}"
+                        else -> "暂无记录"
+                    },
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    fontWeight = if (shown != null) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (shown != null) valueColor else cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (activePoint != null) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    MoneyText(
+                        activePoint.value,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (shown != null) valueColor else cs.onSurface,
+                        showCurrency = true,
+                    )
+                    if (d.account.isInvestment) {
+                        val inv = activePoint.invested ?: d.invested ?: 0L
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("投入 ", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            MoneyText(
+                                inv,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                showCurrency = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -722,10 +1157,12 @@ private fun ChartCard(d: AccountDetail) {
                 Text(" 净投入", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         val series = buildList {
             add(ChartSeries(points.map { ChartPoint(it.at, it.value) }, valueColor, fill = true))
-            if (d.account.isInvestment) add(ChartSeries(points.mapNotNull { p -> p.invested?.let { ChartPoint(p.at, it) } }, cs.onSurfaceVariant, dashed = true))
+            if (d.account.isInvestment) {
+                add(ChartSeries(points.mapNotNull { p -> p.invested?.let { ChartPoint(p.at, it) } }, cs.onSurfaceVariant, dashed = true))
+            }
         }
         LineChart(series, Modifier.fillMaxWidth().height(190.dp), onSelect = { selected = it })
         Spacer(Modifier.height(8.dp))
@@ -736,31 +1173,85 @@ private fun ChartCard(d: AccountDetail) {
 @Composable
 private fun TimelineRow(e: TimelineEntry, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
+    val source = remember(e.key) { MutableInteractionSource() }
     val (icon, tint) = when (e.type) {
         EntryType.BASELINE -> Icons.Default.Flag to cs.secondary
         EntryType.STOCKTAKE -> Icons.Default.Checklist to cs.primary
         EntryType.VALUATION -> Icons.Default.Edit to cs.tertiary
-        EntryType.FLOW -> Icons.Default.SwapHoriz to cs.onSurfaceVariant
+        EntryType.FLOW -> when (e.flowKind) {
+            FlowKind.BUY -> Icons.Default.Add to cs.primary
+            FlowKind.SELL -> Icons.Default.Remove to cs.tertiary
+            FlowKind.DIVIDEND -> Icons.Default.Payments to extra.gain
+            FlowKind.REPAY -> Icons.Default.CreditScore to cs.primary
+            FlowKind.BORROW -> Icons.Default.RequestQuote to cs.secondary
+            FlowKind.EXTERNAL_IN, FlowKind.INCOME -> Icons.Default.CallReceived to extra.gain
+            FlowKind.EXTERNAL_OUT, FlowKind.EXPENSE -> Icons.Default.CallMade to cs.secondary
+            FlowKind.TRANSFER -> if (e.outgoing) {
+                Icons.Default.CallMade to cs.tertiary
+            } else {
+                Icons.Default.CallReceived to cs.primary
+            }
+            null -> Icons.Default.SwapHoriz to cs.onSurfaceVariant
+        }
     }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier
+            .fillMaxWidth()
+            .pressScale(source, 0.99f)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .heightIn(min = 58.dp)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (e.billCategory != null) {
             CategoryDot(e.billCategory, 36.dp)
         } else {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                tint.copy(alpha = if (dark) 0.28f else 0.18f),
+                                tint.copy(alpha = if (dark) 0.12f else 0.07f),
+                            ),
+                        ),
+                    )
+                    .border(
+                        0.65.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                tint.copy(alpha = if (dark) 0.44f else 0.28f),
+                                tint.copy(alpha = 0.10f),
+                            ),
+                        ),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
             }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(e.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                e.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 listOfNotNull(Dates.dateTime(e.at), e.subtitle).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
                 color = cs.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -769,9 +1260,24 @@ private fun TimelineRow(e: TimelineEntry, onClick: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
             if (e.type == EntryType.FLOW) {
-                MoneyText(e.amount, signed = true, fontWeight = FontWeight.SemiBold)
+                val flowTone = when {
+                    hidden || e.amount == 0L -> cs.onSurface
+                    e.amount > 0L && !e.outgoing -> extra.signed(1)
+                    else -> cs.onSurface
+                }
+                MoneyText(
+                    e.amount,
+                    signed = true,
+                    showCurrency = true,
+                    color = flowTone,
+                    fontWeight = FontWeight.SemiBold,
+                )
             } else {
-                MoneyText(e.amount, fontWeight = FontWeight.SemiBold)
+                MoneyText(
+                    e.amount,
+                    showCurrency = true,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 if (e.delta != null && e.delta != 0L) {
                     Text(
                         amount(Money.format(e.delta, signed = true)),

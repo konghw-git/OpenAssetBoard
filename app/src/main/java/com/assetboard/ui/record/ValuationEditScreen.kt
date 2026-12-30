@@ -1,6 +1,11 @@
 package com.assetboard.ui.record
 
 import com.assetboard.domain.AppClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,18 +24,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,8 +47,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -54,6 +72,7 @@ import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.CalcKeys
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DateField
+import com.assetboard.ui.components.DelayedFocusEffect
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassScaffold
@@ -61,6 +80,7 @@ import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.amount
@@ -100,7 +120,11 @@ class ValuationEditViewModel(
     init {
         viewModelScope.launch {
             val l = repo.ledger.filterNotNull().first()
-            val a = l.accountById[accountId] ?: run { missing = true; loaded = true; return@launch }
+            val a = l.accountById[accountId] ?: run {
+                missing = true
+                loaded = true
+                return@launch
+            }
             account = a
             groupColor = l.groupById[a.groupId]?.colorIndex ?: 0
             isLiability = l.isLiability(a.id)
@@ -143,10 +167,13 @@ class ValuationEditViewModel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> Unit) {
     val container = LocalContainer.current
-    val vm: ValuationEditViewModel = viewModel(key = "valuation-$accountId-$valuationId") { ValuationEditViewModel(container, accountId, valuationId) }
+    val vm: ValuationEditViewModel = viewModel(key = "valuation-$accountId-$valuationId") {
+        ValuationEditViewModel(container, accountId, valuationId)
+    }
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
@@ -155,27 +182,52 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
     val extra = AppTheme.extra
     val currency = LocalCurrency.current
     val hidden = LocalHideAmounts.current
+    val focusManager = LocalFocusManager.current
     val a = vm.account
     val noun = when {
         a?.isInvestment == true -> "市值"
         vm.isLiability -> "欠款"
         else -> "余额"
     }
+    val parsed = Money.parse(vm.input)
+    val canSave = vm.loaded && !vm.isBaseline && !vm.saving && parsed != null
+    val amountFocus = remember { FocusRequester() }
+
+    val initialText = remember(accountId, valuationId, vm.loaded) { vm.input }
+    var userEdited by remember(accountId, valuationId, vm.loaded) { mutableStateOf(false) }
+    var fieldValue by remember(accountId, valuationId, vm.loaded) {
+        mutableStateOf(TextFieldValue(text = vm.input, selection = TextRange(0, vm.input.length)))
+    }
+    LaunchedEffect(vm.input) {
+        if (fieldValue.text != vm.input) {
+            fieldValue = TextFieldValue(text = vm.input, selection = TextRange(vm.input.length))
+        }
+    }
+
+    DelayedFocusEffect(
+        focusRequester = amountFocus,
+        enabled = vm.loaded && !vm.missing && a != null && !vm.isBaseline,
+        onFocused = {
+            if (!userEdited && fieldValue.text == initialText) {
+                fieldValue = fieldValue.copy(selection = TextRange(0, fieldValue.text.length))
+            }
+        },
+    )
 
     GlassScaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (valuationId == null) "更新$noun" else "编辑记录") },
+                title = { Text(if (valuationId == null) "更新$noun" else "编辑记录", fontWeight = FontWeight.Bold) },
                 navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
                     val saveSource = remember { MutableInteractionSource() }
                     Button(
                         onClick = { vm.save(onBack) },
-                        enabled = vm.loaded && !vm.isBaseline && !vm.saving,
+                        enabled = canSave,
                         shape = RoundedCornerShape(50),
                         interactionSource = saveSource,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 36.dp).pressScale(saveSource, 0.96f),
+                        modifier = Modifier.padding(end = 10.dp).heightIn(min = 38.dp).pressScale(saveSource, 0.96f),
                     ) {
                         Text("保存", style = MaterialTheme.typography.labelLarge)
                     }
@@ -224,24 +276,63 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                 )
             }
             SectionCard(contentPadding = PaddingValues(20.dp)) {
+                val invalidInput = vm.input.isNotBlank() && parsed == null
                 OutlinedTextField(
-                    value = vm.input,
-                    onValueChange = { vm.input = it },
+                    value = fieldValue,
+                    onValueChange = { next ->
+                        userEdited = true
+                        fieldValue = next
+                        vm.input = next.text
+                    },
                     label = { Text(noun) },
-                    prefix = { Text(currency.symbol + " ", style = MaterialTheme.typography.titleLarge.merge(NumberStyle), color = cs.onSurfaceVariant) },
+                    prefix = {
+                        Text(
+                            currency.symbol + " ",
+                            style = MaterialTheme.typography.titleLarge.merge(NumberStyle),
+                            color = cs.onSurfaceVariant,
+                        )
+                    },
                     singleLine = true,
-                    isError = Money.parse(vm.input) == null,
+                    isError = invalidInput,
+                    supportingText = if (invalidInput) ({ Text("请输入有效金额或算式") }) else null,
                     enabled = !vm.isBaseline,
                     textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (canSave) {
+                                focusManager.clearFocus()
+                                vm.save(onBack)
+                            }
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(amountFocus),
                     shape = FieldShape,
                     colors = glassFieldColors(),
                 )
-                if (!vm.isBaseline) CalcKeys(vm.input, { vm.input = it }, Modifier.padding(top = 8.dp))
+                if (!vm.isBaseline) {
+                    CalcKeys(
+                        input = vm.input,
+                        onInput = { nextText ->
+                            userEdited = true
+                            vm.input = nextText
+                            fieldValue = TextFieldValue(text = nextText, selection = TextRange(nextText.length))
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
                 val implied = vm.implied()
-                val parsed = Money.parse(vm.input)
                 if (implied != null) {
+                    val hasDelta = parsed != null && parsed != implied
+                    var cachedDelta by remember { mutableLongStateOf(0L) }
+                    if (hasDelta) cachedDelta = parsed!! - implied
+
                     val previewShape = RoundedCornerShape(14.dp)
                     Row(
                         Modifier
@@ -259,11 +350,16 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        if (parsed != null && parsed != implied) {
-                            val d = parsed - implied
-                            val tone = if (hidden) cs.onSurfaceVariant else extra.signed(if (vm.isLiability) -d else d)
-                            Spacer(Modifier.width(8.dp))
-                            Pill(amount(Money.format(d, signed = true)), tone)
+                        AnimatedVisibility(
+                            visible = hasDelta,
+                            enter = fadeIn(tween(Motion.SHORT)) + scaleIn(Motion.soft(), initialScale = 0.88f),
+                            exit = fadeOut(tween(120)),
+                        ) {
+                            val tone = if (hidden) cs.onSurfaceVariant else extra.signed(if (vm.isLiability) -cachedDelta else cachedDelta)
+                            Row {
+                                Spacer(Modifier.width(8.dp))
+                                Pill(amount(Money.format(cachedDelta, signed = true)), tone)
+                            }
                         }
                     }
                 }
@@ -281,10 +377,12 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                 )
                 Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
-                    vm.note,
-                    { vm.note = it },
+                    value = vm.note,
+                    onValueChange = { vm.note = it },
                     label = { Text("备注") },
                     enabled = !vm.isBaseline,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier.fillMaxWidth(),
                     shape = FieldShape,
                     colors = glassFieldColors(),

@@ -108,7 +108,7 @@ internal fun CountdownContent(items: List<Countdown>) {
                         ) {
                             WText("倒数日", 15.sp, WColors.ink, bold = true)
                             Spacer(GlanceModifier.width(6.dp))
-                            Chip("${states.size}", WColors.flame, R.drawable.widget_chip_flame, size = 10.sp, horizontalPad = 6.dp, verticalPad = 1.dp)
+                            Chip("${states.size}", WColors.flame, R.drawable.widget_chip_flame, size = 11.sp, horizontalPad = 6.dp, verticalPad = 1.dp)
                         }
                         RoundButton(R.drawable.ic_w_add, "添加倒数日", R.drawable.widget_btn_flame, add, size = 26.dp, iconSize = 14.dp)
                     }
@@ -203,7 +203,7 @@ private fun Hero(
             }
             val tagChip = if (s != null && s.passed) R.drawable.widget_chip_muted else R.drawable.widget_chip_flame
             val tagColor = if (s != null && s.passed) WColors.muted else WColors.flame
-            Chip(tagText, tagColor, tagChip, size = 10.sp, horizontalPad = 7.dp, verticalPad = 2.dp)
+            Chip(tagText, tagColor, tagChip, size = 11.sp, horizontalPad = 7.dp, verticalPad = 1.5.dp)
             Spacer(GlanceModifier.defaultWeight())
             if (add != null) {
                 RoundButton(
@@ -328,22 +328,22 @@ private fun CountdownRow(s: CountdownState, today: LocalDate) {
             .cornerRadius(R.dimen.widget_card_radius)
             .background(ImageProvider(R.drawable.widget_tile))
             .clickable(sheetAction(context, WidgetSheetActivity.COUNTDOWN_EDIT, s.countdown.id))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccentBar(barColor, height = 24.dp)
         Spacer(GlanceModifier.width(8.dp))
         Column(GlanceModifier.defaultWeight()) {
             WText(s.countdown.title, 13.sp, WColors.ink, medium = true)
-            WText(Countdowns.subtitle(s, today), 10.sp, WColors.faint)
+            WText(Countdowns.subtitle(s, today), 11.sp, WColors.faint)
         }
         Spacer(GlanceModifier.width(6.dp))
         when {
-            s.isToday -> Chip("今天", WColors.flame, R.drawable.widget_chip_flame, size = 10.sp)
-            s.passed -> Chip("已 ${-s.days} 天", WColors.muted, R.drawable.widget_chip_muted, size = 10.sp, bold = false)
+            s.isToday -> Chip("今天", WColors.flame, R.drawable.widget_chip_flame, size = 11.sp)
+            s.passed -> Chip("已 ${-s.days} 天", WColors.muted, R.drawable.widget_chip_muted, size = 11.sp, bold = false)
             else -> Row(verticalAlignment = Alignment.Bottom) {
                 WText("${s.days}", 16.sp, WColors.flame, bold = true)
-                WText("天", 10.sp, WColors.muted, modifier = GlanceModifier.padding(start = 2.dp, bottom = 1.dp))
+                WText("天", 11.sp, WColors.muted, modifier = GlanceModifier.padding(start = 2.dp, bottom = 1.dp))
             }
         }
     }

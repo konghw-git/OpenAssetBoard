@@ -1,10 +1,14 @@
 package com.assetboard.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -48,6 +52,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -58,9 +64,11 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +80,7 @@ import com.assetboard.R
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.AccountKind
+import com.assetboard.ui.theme.NumberStyle
 
 /**
  * Which picture an account gets. Brands come from the institutions' own marks; the name is
@@ -81,7 +90,7 @@ object AccountIcons {
     enum class Fit {
         /** Artwork that is a whole square icon: fills the tile. */
         FILL,
-        /** A logo on transparent ground: centered on a white tile. */
+        /** A logo on transparent ground: centered on a light frost tile. */
         MARK,
     }
 
@@ -202,12 +211,13 @@ object AccountIcons {
 private val grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
 /**
- * The account's tile: the institution's mark when it has one, else a symbol or the first
- * character, tinted by its group color. A trailing circled number becomes a corner badge.
+ * The account's tile: the institution's mark when it has one, else a symbol tinted by its group
+ * color. In dark mode [AccountIcons.Fit.MARK] uses a calm mineral frost tile instead of glaring white.
  */
 @Composable
 fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier, size: Dp = 40.dp, muted: Boolean = false) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val tint = if (muted) cs.onSurfaceVariant else color
     val shape = RoundedCornerShape(size * 0.3f)
     // A picked icon replaces the automatic brand and glyph, but the number badge still applies.
@@ -217,21 +227,41 @@ fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier,
         val tile = Modifier.size(size).clip(shape)
         when {
             brand?.fit == AccountIcons.Fit.FILL -> Image(
-                painterResource(brand.res), null,
+                painterResource(brand.res),
+                null,
                 contentScale = ContentScale.Crop,
                 colorFilter = if (muted) grayscale else null,
                 modifier = tile.alpha(if (muted) 0.55f else 1f),
             )
-            brand != null -> Box(
-                tile.background(Color.White).border(1.dp, cs.outlineVariant.copy(alpha = 0.7f), shape).alpha(if (muted) 0.55f else 1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                // The marks carry their own margin of about a sixth per side; this takes most of it back.
-                Image(
-                    painterResource(brand.res), null,
-                    colorFilter = if (muted) grayscale else null,
-                    modifier = Modifier.padding(size * 0.06f).graphicsLayer { scaleX = 1.12f; scaleY = 1.12f },
-                )
+            brand != null -> {
+                // Dark mode softens the mark well into a muted slate-sage capsule instead of a glaring white block.
+                val markBg = if (dark) Color(0xFF283832) else Color.White
+                val markBorder = if (dark) Color(0x33FFFFFF) else cs.outlineVariant.copy(alpha = 0.7f)
+                val innerPad = if (dark) size * 0.08f else size * 0.06f
+                Box(
+                    tile
+                        .background(markBg)
+                        .border(0.85.dp, markBorder, shape)
+                        .alpha(if (muted) 0.55f else 1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (dark) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .padding(2.5.dp)
+                                .clip(RoundedCornerShape((size * 0.22f).coerceAtLeast(4.dp)))
+                                .background(Color(0xD9D4E0DB)),
+                        )
+                    }
+                    // The marks carry their own margin of about a sixth per side; this takes most of it back.
+                    Image(
+                        painterResource(brand.res),
+                        null,
+                        colorFilter = if (muted) grayscale else null,
+                        modifier = Modifier.padding(innerPad).graphicsLayer { scaleX = 1.08f; scaleY = 1.08f },
+                    )
+                }
             }
             else -> StyledIconTile(
                 icon = AccountIcons.glyphOf(account),
@@ -241,20 +271,27 @@ fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier,
             )
         }
         AccountIcons.badgeOf(account)?.let { n ->
-            val d = size * 0.4f
+            val d = (size * 0.46f).coerceAtLeast(16.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(d * 0.25f, d * 0.25f)
+                    .offset(d * 0.22f, d * 0.22f)
                     .size(d)
                     .clip(CircleShape)
                     .background(cs.surfaceContainer)
-                    .padding(1.5.dp)
+                    .padding(1.2.dp)
                     .clip(CircleShape)
                     .background(tint),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(n, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (d.value * 0.56f).sp, lineHeight = (d.value * 0.56f).sp)
+                Text(
+                    n,
+                    color = contrastingInkOn(tint),
+                    style = NumberStyle,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    lineHeight = 11.sp,
+                )
             }
         }
     }
@@ -262,7 +299,7 @@ fun AccountAvatar(account: Account, color: Color, modifier: Modifier = Modifier,
 
 /**
  * Glossy gradient squircle icon tile used for account groups and non-brand accounts: rich diagonal
- * color fill, subtle specular upper bevel rim and crisp centered white glyph.
+ * color fill, subtle specular upper bevel rim and high-contrast glyph calibrated via [contrastingInkOn].
  */
 @Composable
 fun StyledIconTile(
@@ -285,6 +322,7 @@ fun StyledIconTile(
     }
     val top = lerp(color, Color.White, 0.20f)
     val bottom = lerp(color, Color.Black, 0.16f)
+    val fg = contrastingInkOn(color)
     Box(
         modifier
             .size(size)
@@ -297,7 +335,7 @@ fun StyledIconTile(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.54f))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(size * 0.54f))
     }
 }
 
@@ -328,39 +366,59 @@ fun CuratedIconPicker(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(13.dp)
+    val selectedInk = contrastingInkOn(tint)
     FlowRow(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         @Composable
         fun choice(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+            val source = remember { MutableInteractionSource() }
             val top = lerp(tint, Color.White, 0.18f)
             val bottom = lerp(tint, Color.Black, 0.14f)
+            val iconTint by animateColorAsState(
+                if (on) selectedInk else cs.onSurfaceVariant,
+                tween(Motion.SHORT),
+                label = "curatedIconTint",
+            )
             Box(
                 Modifier
-                    .size(38.dp)
+                    .size(48.dp)
                     .clip(shape)
-                    .then(
-                        if (on) {
-                            Modifier
-                                .background(Brush.linearGradient(listOf(top, tint, bottom)))
-                                .border(1.dp, Color.White.copy(alpha = 0.45f), shape)
-                        } else {
-                            Modifier
-                                .background(cs.onSurface.copy(alpha = 0.055f))
-                                .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.55f), shape)
-                        },
+                    .clickable(
+                        interactionSource = source,
+                        indication = LocalIndication.current,
+                        role = Role.RadioButton,
+                        onClick = onClick,
                     )
-                    .clickable(onClick = onClick)
                     .semantics {
                         contentDescription = label
                         this.selected = on
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = if (on) Color.White else cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .pressScale(source, 0.92f)
+                        .clip(shape)
+                        .then(
+                            if (on) {
+                                Modifier
+                                    .background(Brush.linearGradient(listOf(top, tint, bottom)))
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), shape)
+                            } else {
+                                Modifier
+                                    .background(cs.onSurface.copy(alpha = 0.055f))
+                                    .border(0.6.dp, cs.outlineVariant.copy(alpha = 0.55f), shape)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(20.dp))
+                }
             }
         }
         choice(Icons.Rounded.AutoAwesome, "自动", selected == null) { onPick(null) }

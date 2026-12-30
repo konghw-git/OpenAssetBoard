@@ -1,9 +1,13 @@
 package com.assetboard.ui.notes
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,9 +41,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +66,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -81,6 +90,9 @@ import androidx.compose.ui.unit.sp
 import com.assetboard.data.NoteText
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdown.Kind
+import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
 import kotlin.math.roundToInt
 
 /**
@@ -108,6 +120,7 @@ fun MarkdownBody(
     onReadClick: (() -> Unit)? = null,
     highlightRange: TextRange? = null,
     highlightVisible: Boolean = true,
+    highlightAlpha: Float = 1f,
     footer: @Composable () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
@@ -139,9 +152,25 @@ fun MarkdownBody(
         letterSpacing = 0.3.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     )
+    var lastTouch by remember { mutableStateOf<Offset?>(null) }
     val readSource = remember { MutableInteractionSource() }
     val readTap = if (readOnly && onReadClick != null) {
-        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+        Modifier
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    lastTouch = down.position
+                }
+            }
+            .clickable(interactionSource = readSource, indication = null) {
+                val touch = lastTouch
+                val lay = state.layout
+                if (touch != null && lay != null && lay.layoutInput.text.length == value.text.length) {
+                    val mapped = lay.getOffsetForPosition(touch).coerceIn(0, value.text.length)
+                    state.edit(state.value.copy(selection = TextRange(mapped)))
+                }
+                onReadClick()
+            }
     } else {
         Modifier
     }
@@ -157,6 +186,7 @@ fun MarkdownBody(
                 onReadClick = onReadClick,
                 highlightRange = highlightRange,
                 highlightVisible = highlightVisible,
+                highlightAlpha = highlightAlpha,
             )
         } else {
             DisposableEffect(state, readOnly, doc.tables.isEmpty()) {
@@ -183,6 +213,7 @@ fun MarkdownBody(
                     }
                 }
                 if (value.text.isEmpty()) hint(style)
+                val showHighlight = highlightVisible && highlightAlpha > 0.01f
                 if (readOnly) {
                     val readable = remember(value.text, look, highlightRange) {
                         val styled = look.filter(AnnotatedString(value.text)).text
@@ -194,10 +225,16 @@ fun MarkdownBody(
                                 styled.spanStyles, styled.paragraphStyles)
                         }
                     }
-                    val rendered = remember(readable, highlightRange, highlightVisible, cs) {
-                        if (highlightRange == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
-                            addStyle(SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
-                                highlightRange.start, highlightRange.end)
+                    val rendered = remember(readable, highlightRange, showHighlight, highlightAlpha, cs) {
+                        if (highlightRange == null || !showHighlight) readable else AnnotatedString.Builder(readable).apply {
+                            addStyle(
+                                SpanStyle(
+                                    background = cs.primaryContainer.copy(alpha = highlightAlpha.coerceIn(0f, 1f)),
+                                    color = if (highlightAlpha > 0.45f) cs.onPrimaryContainer else Color.Unspecified,
+                                ),
+                                highlightRange.start,
+                                highlightRange.end,
+                            )
                         }.toAnnotatedString()
                     }
                     SelectionContainer {
@@ -222,12 +259,14 @@ fun MarkdownBody(
                 )
                 Canvas(Modifier.matchParentSize()) {
                     val layout = state.layout ?: return@Canvas
-                    drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                    if (onToggleTask == null) {
+                        drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                    }
                     drawDividers(doc, activeLines, layout, cs.outline)
                     drawQuoteBars(doc, activeLines, layout, cs.primary)
                 }
                 if (onToggleTask != null) targets.forEach { target ->
-                    TaskToggle(target) { onToggleTask(target.line) }
+                    TaskToggle(target, cs.primary, cs.onPrimary, cs.outline) { onToggleTask(target.line) }
                 }
             }
         }
@@ -309,15 +348,24 @@ private fun SegmentedMarkdownReadView(
     onReadClick: (() -> Unit)?,
     highlightRange: TextRange?,
     highlightVisible: Boolean,
+    highlightAlpha: Float,
 ) {
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val segments = remember(doc, promoteTitle) { buildReadSegments(doc, promoteTitle) }
     val segmentTops = remember(doc) { mutableStateMapOf<Int, Float>() }
     val segmentLayouts = remember(doc) { mutableStateMapOf<Int, TextLayoutResult>() }
-    val readSource = remember { MutableInteractionSource() }
-    val readTap = if (onReadClick != null) {
-        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    val showHighlight = highlightVisible && highlightAlpha > 0.01f
+    val enterEditAt: (Int) -> Unit = { offset ->
+        val clamped = offset.coerceIn(0, doc.text.length)
+        state.edit(state.value.copy(selection = TextRange(clamped)))
+        onReadClick?.invoke()
+    }
+    val outerReadSource = remember { MutableInteractionSource() }
+    val outerReadTap = if (onReadClick != null) {
+        Modifier.clickable(interactionSource = outerReadSource, indication = null) {
+            enterEditAt(doc.text.length)
+        }
     } else {
         Modifier
     }
@@ -344,8 +392,8 @@ private fun SegmentedMarkdownReadView(
         onDispose { state.resolveOffsetTop = null }
     }
 
-    val highlightQuery = remember(doc.text, highlightRange, highlightVisible) {
-        if (highlightRange != null && highlightVisible && highlightRange.start < highlightRange.end) {
+    val highlightQuery = remember(doc.text, highlightRange, showHighlight) {
+        if (highlightRange != null && showHighlight && highlightRange.start < highlightRange.end) {
             doc.text.substring(
                 highlightRange.start.coerceIn(0, doc.text.length),
                 highlightRange.end.coerceIn(0, doc.text.length),
@@ -357,7 +405,7 @@ private fun SegmentedMarkdownReadView(
         Modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
-            .then(readTap),
+            .then(outerReadTap),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         segments.forEachIndexed { idx, segment ->
@@ -405,10 +453,13 @@ private fun SegmentedMarkdownReadView(
                                     )
                                 }
                             }
-                            val rendered = remember(readable, subHighlight, highlightVisible, cs) {
-                                if (subHighlight == null || !highlightVisible) readable else AnnotatedString.Builder(readable).apply {
+                            val rendered = remember(readable, subHighlight, showHighlight, highlightAlpha, cs) {
+                                if (subHighlight == null || !showHighlight) readable else AnnotatedString.Builder(readable).apply {
                                     addStyle(
-                                        SpanStyle(background = cs.primaryContainer, color = cs.onPrimaryContainer),
+                                        SpanStyle(
+                                            background = cs.primaryContainer.copy(alpha = highlightAlpha.coerceIn(0f, 1f)),
+                                            color = if (highlightAlpha > 0.45f) cs.onPrimaryContainer else Color.Unspecified,
+                                        ),
                                         subHighlight.start,
                                         subHighlight.end,
                                     )
@@ -416,6 +467,25 @@ private fun SegmentedMarkdownReadView(
                             }
                             val subLayout = segmentLayouts[idx]
                             val targets = remember(subLayout, subDoc, density) { taskTargets(subLayout, subDoc, density) }
+                            var runTouch by remember { mutableStateOf<Offset?>(null) }
+                            val runSource = remember { MutableInteractionSource() }
+                            val runTap = if (onReadClick != null) {
+                                Modifier
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                            runTouch = down.position
+                                        }
+                                    }
+                                    .clickable(interactionSource = runSource, indication = null) {
+                                        val touch = runTouch
+                                        val lay = segmentLayouts[idx]
+                                        val localOff = if (touch != null && lay != null && lay.layoutInput.text.length == segment.text.length) {
+                                            lay.getOffsetForPosition(touch)
+                                        } else 0
+                                        enterEditAt(segment.start + localOff)
+                                    }
+                            } else Modifier
                             Box(Modifier.fillMaxWidth()) {
                                 Canvas(Modifier.matchParentSize()) {
                                     val lay = subLayout ?: return@Canvas
@@ -429,7 +499,7 @@ private fun SegmentedMarkdownReadView(
                                 SelectionContainer {
                                     Text(
                                         rendered,
-                                        Modifier.fillMaxWidth().then(readTap),
+                                        Modifier.fillMaxWidth().then(runTap),
                                         style = style,
                                         onTextLayout = {
                                             segmentLayouts[idx] = it
@@ -439,25 +509,29 @@ private fun SegmentedMarkdownReadView(
                                 }
                                 Canvas(Modifier.matchParentSize()) {
                                     val lay = subLayout ?: return@Canvas
-                                    drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                                    if (onToggleTask == null) {
+                                        drawTaskBoxes(targets, cs.primary, cs.onPrimary, cs.outline)
+                                    }
                                     drawDividers(subDoc, null, lay, cs.outline)
                                     drawQuoteBars(subDoc, null, lay, cs.primary)
                                 }
                                 if (onToggleTask != null) targets.forEach { target ->
                                     val origLine = segment.origTasksByLineIndex[target.line.index] ?: target.line
-                                    TaskToggle(target) { onToggleTask(origLine) }
+                                    TaskToggle(target, cs.primary, cs.onPrimary, cs.outline) { onToggleTask(origLine) }
                                 }
                             }
                         }
                         is ReadSegment.Table -> {
                             val tableHighlighted = highlightRange != null &&
-                                highlightVisible &&
+                                showHighlight &&
                                 highlightRange.start < segment.end &&
                                 highlightRange.end > segment.start
                             NoteMarkdownTable(
+                                doc = doc,
                                 block = segment.block,
                                 highlightQuery = if (tableHighlighted) highlightQuery else null,
-                                onReadClick = onReadClick,
+                                highlightAlpha = highlightAlpha,
+                                onTapRowOffset = if (onReadClick != null) enterEditAt else null,
                             )
                         }
                     }
@@ -469,15 +543,19 @@ private fun SegmentedMarkdownReadView(
 
 @Composable
 private fun NoteMarkdownTable(
+    doc: NoteMarkdown.Doc,
     block: NoteMarkdown.TableBlock,
     highlightQuery: String?,
-    onReadClick: (() -> Unit)?,
+    highlightAlpha: Float,
+    onTapRowOffset: ((Int) -> Unit)?,
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val allRows = remember(block) { listOf(block.headers) + block.rows }
     val rowCount = allRows.size
+    val rowBottoms = remember(block) { IntArray(rowCount) }
+    var lastTouchY by remember { mutableStateOf<Float?>(null) }
     val cardBg = if (dark) cs.surfaceContainerLow else cs.surfaceContainerLowest
     val headerBg = cs.primary.copy(alpha = if (dark) 0.14f else 0.08f)
     val zebraBg = cs.onSurface.copy(alpha = if (dark) 0.04f else 0.025f)
@@ -485,8 +563,24 @@ private fun NoteMarkdownTable(
     val colDividerColor = cs.outlineVariant.copy(alpha = if (dark) 0.28f else 0.35f)
     val codeBg = cs.primary.copy(alpha = 0.08f)
     val readSource = remember { MutableInteractionSource() }
-    val tapMod = if (onReadClick != null) {
-        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    val tapMod = if (onTapRowOffset != null) {
+        Modifier
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    lastTouchY = down.position.y
+                }
+            }
+            .clickable(interactionSource = readSource, indication = null) {
+                val touchY = lastTouchY
+                val tappedRow = if (touchY != null) {
+                    rowBottoms.indexOfFirst { touchY <= it }.takeIf { it >= 0 } ?: 0
+                } else 0
+                // Row 0 is header (startLine), row 1+ skips separator line (startLine + 1).
+                val targetLineIdx = if (tappedRow == 0) block.startLine else (block.startLine + 1 + tappedRow).coerceAtMost(block.endLine)
+                val targetOffset = doc.lines.getOrNull(targetLineIdx)?.start ?: block.start
+                onTapRowOffset(targetOffset)
+            }
     } else Modifier
 
     Surface(
@@ -538,14 +632,14 @@ private fun NoteMarkdownTable(
                                         NoteMarkdown.TableAlign.CENTER -> TextAlign.Center
                                         NoteMarkdown.TableAlign.RIGHT -> TextAlign.End
                                     }
-                                    val renderedCell = remember(cell, cs.primary, codeBg, highlightQuery, cs.primaryContainer, cs.onPrimaryContainer) {
+                                    val renderedCell = remember(cell, cs.primary, codeBg, highlightQuery, highlightAlpha, cs.primaryContainer, cs.onPrimaryContainer) {
                                         renderNoteTableCell(
                                             cell = cell,
                                             accent = cs.primary,
                                             codeBg = codeBg,
                                             highlightQuery = highlightQuery,
-                                            highlightBg = cs.primaryContainer,
-                                            highlightFg = cs.onPrimaryContainer,
+                                            highlightBg = cs.primaryContainer.copy(alpha = highlightAlpha.coerceIn(0f, 1f)),
+                                            highlightFg = if (highlightAlpha > 0.45f) cs.onPrimaryContainer else Color.Unspecified,
                                         )
                                     }
                                     Text(
@@ -613,6 +707,7 @@ private fun NoteMarkdownTable(
                             for (r in 0 until rowCount) {
                                 rowBackgrounds[r].placeRelative(0, y)
                                 y += rowHeights[r]
+                                rowBottoms[r] = y
                             }
                             var vx = padHPx
                             for (c in 0 until colCount - 1) {
@@ -874,9 +969,21 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawQuoteBars(
 }
 
 @Composable
-private fun TaskToggle(target: TaskTarget, onToggle: () -> Unit) {
+private fun TaskToggle(
+    target: TaskTarget,
+    accent: Color,
+    onAccent: Color,
+    border: Color,
+    onToggle: () -> Unit,
+) {
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
     val source = remember { MutableInteractionSource() }
+    val progress by animateFloatAsState(
+        targetValue = if (target.line.checked) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else Motion.snappy(),
+        label = "taskCheck",
+    )
     Box(
         Modifier
             .offset { IntOffset(target.touchLeft, target.touchTop) }
@@ -887,11 +994,59 @@ private fun TaskToggle(target: TaskTarget, onToggle: () -> Unit) {
                 interactionSource = source,
                 indication = null,
                 role = Role.Checkbox,
-                onValueChange = {
+                onValueChange = { next ->
+                    haptic.performHapticFeedback(
+                        if (next) HapticFeedbackType.Confirm else HapticFeedbackType.TextHandleMove,
+                    )
                     onToggle()
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 },
             )
             .semantics { contentDescription = "待办：${target.line.content.trim().ifEmpty { "空待办" }}" },
-    )
+    ) {
+        Canvas(Modifier.matchParentSize().pressScale(source, 0.88f)) {
+            val radius = CornerRadius(6.dp.toPx())
+            val localLeft = target.boxLeft - target.touchLeft
+            val localTop = target.boxTop - target.touchTop
+            val boxSize = target.boxSize
+            val topLeft = Offset(localLeft, localTop)
+            val boxRect = Size(boxSize, boxSize)
+            if (progress < 0.99f) {
+                drawRoundRect(
+                    color = border.copy(alpha = 0.52f * (1f - progress * 0.65f)),
+                    topLeft = topLeft,
+                    size = boxRect,
+                    cornerRadius = radius,
+                    style = Stroke(width = 1.6.dp.toPx()),
+                )
+            }
+            if (progress > 0.01f) {
+                val popScale = 0.86f + 0.14f * progress
+                val scaledSize = boxSize * popScale
+                val inset = (boxSize - scaledSize) * 0.5f
+                drawRoundRect(
+                    color = accent.copy(alpha = progress.coerceIn(0f, 1f)),
+                    topLeft = Offset(localLeft + inset, localTop + inset),
+                    size = Size(scaledSize, scaledSize),
+                    cornerRadius = radius,
+                )
+                val p1 = Offset(localLeft + boxSize * 0.24f, localTop + boxSize * 0.52f)
+                val p2 = Offset(localLeft + boxSize * 0.43f, localTop + boxSize * 0.70f)
+                val p3 = Offset(localLeft + boxSize * 0.77f, localTop + boxSize * 0.31f)
+                val path = Path().apply {
+                    moveTo(p1.x, p1.y)
+                    val firstLeg = (progress / 0.45f).coerceIn(0f, 1f)
+                    lineTo(p1.x + (p2.x - p1.x) * firstLeg, p1.y + (p2.y - p1.y) * firstLeg)
+                    if (progress > 0.45f) {
+                        val secondLeg = ((progress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                        lineTo(p2.x + (p3.x - p2.x) * secondLeg, p2.y + (p3.y - p2.y) * secondLeg)
+                    }
+                }
+                drawPath(
+                    path,
+                    onAccent.copy(alpha = progress.coerceIn(0f, 1f)),
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+    }
 }

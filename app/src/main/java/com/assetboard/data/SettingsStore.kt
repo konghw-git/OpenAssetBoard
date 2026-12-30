@@ -11,12 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class ThemeMode(val label: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
 
-/**
- * How a card deck opens: the [CAROUSEL] or the one-per-row [LIST] of the "open in one tap" mode.
- * [stored] is what goes to disk, so renaming the entries cannot break a remembered choice.
- */
-enum class DeckMode(val stored: String) { CAROUSEL("carousel"), LIST("list") }
-
 /** Why the last backup did not happen, and when. */
 data class BackupFailure(val reason: String, val at: Long)
 
@@ -319,14 +313,6 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     fun rescheduleNeeded(): Boolean = prefs.getBoolean(KEY_RESCHEDULE, false)
     fun setRescheduleNeeded(value: Boolean) = prefs.edit { putBoolean(KEY_RESCHEDULE, value) }
 
-    /** The way a deck ([DECK_LISTS]) was last opened, or null while never chosen. */
-    fun deckMode(deck: String): DeckMode? =
-        prefs.getString(deck, null)?.let { stored -> DeckMode.entries.firstOrNull { it.stored == stored } }
-
-    fun setDeckMode(deck: String, mode: DeckMode) {
-        prefs.edit { putString(deck, mode.stored) }
-    }
-
     fun string(key: String): String? = prefs.getString(key, null)
     fun putString(key: String, value: String?) = prefs.edit { putString(key, value) }
     fun long(key: String): Long = prefs.getLong(key, 0L)
@@ -389,8 +375,6 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     }
 
     companion object {
-        /** Deck-mode memory key for the todo lists deck. */
-        const val DECK_LISTS = "deck_mode_lists"
         const val GLASS_CLEAR = "clear"
         const val GLASS_DEEP = "deep"
         /** Aliyun Bailian's OpenAI-compatible endpoint, and a DeepSeek model on it. */

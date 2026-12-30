@@ -13,7 +13,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -26,7 +28,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -37,34 +42,64 @@ import androidx.compose.ui.unit.sp
 import com.assetboard.domain.Dates
 import com.assetboard.domain.Money
 import com.assetboard.domain.NetWorthPoint
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.MASKED
 import com.assetboard.ui.components.MorphEasing
+import com.assetboard.ui.components.buildMonotoneCubicPath
 import com.assetboard.ui.components.fadeInAlpha
 import com.assetboard.ui.components.fadeOutAlpha
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.theme.AppTheme
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /** Where the plot sits inside the canvas, kept from the last draw so touches map onto it. */
 private class PlotX(var left: Float = 0f, var right: Float = 1f)
 
 /**
- * Taps pick the nearest stocktake (tap it again to let go); a horizontal drag scrubs. The pick
- * stays after the finger lifts so the numbers can be read.
+ * Taps pick the nearest stocktake (tap it again to let go); a horizontal drag scrubs with light
+ * haptic ticks across stocktakes. The pick stays after the finger lifts so the numbers can be read.
  */
-private fun Modifier.scrub(count: Int, plot: PlotX, xOf: (Int) -> Float, selected: Int?, onSelect: (Int?) -> Unit): Modifier =
+private fun Modifier.scrub(
+    count: Int,
+    xOf: (Int) -> Float,
+    selected: Int?,
+    onSelect: (Int?) -> Unit,
+): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentXOf by rememberUpdatedState(xOf)
     this
-        .pointerInput(count, selected) {
+        .pointerInput(count) {
             detectTapGestures { o ->
-                val i = nearest(count, o.x, xOf)
-                onSelect(if (i == selected) null else i)
+                val i = nearest(count, o.x, currentXOf)
+                val next = if (i == currentSelected) null else i
+                if (next != currentSelected) {
+                    currentOnSelect(next)
+                    if (next != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
             }
         }
         .pointerInput(count) {
-            detectHorizontalDragGestures { change, _ -> onSelect(nearest(count, change.position.x, xOf)) }
+            detectHorizontalDragGestures { change, _ ->
+                val i = nearest(count, change.position.x, currentXOf)
+                if (i != currentSelected) {
+                    currentOnSelect(i)
+                    if (i != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+            }
         }
+}
 
 private fun nearest(count: Int, x: Float, xOf: (Int) -> Float): Int? =
     if (count == 0) null else (0 until count).minBy { abs(xOf(it) - x) }
@@ -73,7 +108,7 @@ private fun nearest(count: Int, x: Float, xOf: (Int) -> Float): Int? =
 private fun niceTicks(lo: Long, hi: Long): List<Long> {
     val span = (hi - lo).coerceAtLeast(100L).toDouble()
     val raw = span / 3
-    val mag = Math.pow(10.0, Math.floor(Math.log10(raw)))
+    val mag = 10.0.pow(floor(log10(raw)))
     val step = listOf(1.0, 2.0, 2.5, 5.0, 10.0).map { it * mag }.first { it >= raw }.toLong().coerceAtLeast(1L)
     val first = Math.floorDiv(lo, step) * step
     return (0..4).map { first + it * step }.filter { it <= hi + step / 2 }.take(5)
@@ -82,7 +117,16 @@ private fun niceTicks(lo: Long, hi: Long): List<Long> {
 /** An axis figure, or nothing while amounts are hidden. */
 private fun axis(v: Long, hide: Boolean): String = if (hide) "" else Money.compact(v)
 
-private fun DrawScope.yGrid(ticks: List<Long>, py: (Long) -> Float, right: Float, grid: Color, measurer: TextMeasurer, style: TextStyle, alpha: Float = 1f, hide: Boolean = false) {
+private fun DrawScope.yGrid(
+    ticks: List<Long>,
+    py: (Long) -> Float,
+    right: Float,
+    grid: Color,
+    measurer: TextMeasurer,
+    style: TextStyle,
+    alpha: Float = 1f,
+    hide: Boolean = false,
+) {
     for (t in ticks) {
         val y = py(t)
         drawLine(grid.copy(alpha = grid.alpha * alpha), Offset(0f, y), Offset(right, y), strokeWidth = 1f)
@@ -92,7 +136,16 @@ private fun DrawScope.yGrid(ticks: List<Long>, py: (Long) -> Float, right: Float
 }
 
 /** Date labels under the plot: the ends always, the middle ones only where they fit. */
-private fun DrawScope.xLabels(times: List<Long>, px: (Long) -> Float, bottom: Float, left: Float, right: Float, measurer: TextMeasurer, style: TextStyle, alpha: Float = 1f) {
+private fun DrawScope.xLabels(
+    times: List<Long>,
+    px: (Long) -> Float,
+    bottom: Float,
+    left: Float,
+    right: Float,
+    measurer: TextMeasurer,
+    style: TextStyle,
+    alpha: Float = 1f,
+) {
     if (times.isEmpty()) return
     val lo = times.first()
     val hi = times.last()
@@ -115,16 +168,67 @@ private fun DrawScope.xLabels(times: List<Long>, px: (Long) -> Float, bottom: Fl
     }
 }
 
-/** A rounded label box above the plot, centered on [x] but kept inside the canvas. */
-private fun DrawScope.bubble(x: Float, lines: List<Pair<String, TextStyle>>, measurer: TextMeasurer, bg: Color) {
+/**
+ * Translucent frosted-glass callout capsule floating above the plot, centered on [x] and clamped
+ * cleanly within the canvas bounds, with a directional specular rim and soft lift shadow.
+ */
+private fun DrawScope.frostedBubble(
+    x: Float,
+    lines: List<Pair<String, TextStyle>>,
+    measurer: TextMeasurer,
+    dark: Boolean,
+    accent: Color,
+) {
     val layouts = lines.map { (t, s) -> measurer.measure(t, s) }
-    val padH = 10.dp.toPx()
+    val padH = 12.dp.toPx()
     val padV = 6.dp.toPx()
     val w = layouts.maxOf { it.size.width } + padH * 2
     val h = layouts.sumOf { it.size.height } + padV * 2
-    val left = (x - w / 2).coerceIn(0f, max(0f, size.width - w))
-    drawRoundRect(bg, Offset(left, 0f), Size(w, h), CornerRadius(10.dp.toPx()))
-    var y = padV
+    val left = (x - w / 2).coerceIn(1.dp.toPx(), max(1.dp.toPx(), size.width - w - 1.dp.toPx()))
+    val topLeft = Offset(left, 1.dp.toPx())
+    val boxSize = Size(w, h)
+    val radius = CornerRadius(13.dp.toPx())
+
+    // Subtle soft ambient shadow underneath the glass capsule.
+    drawRoundRect(
+        color = Color.Black.copy(alpha = if (dark) 0.34f else 0.08f),
+        topLeft = Offset(left, 2.5.dp.toPx()),
+        size = boxSize,
+        cornerRadius = radius,
+    )
+    // Frosted elevated glass fill.
+    val fill = if (dark) Color(0xEE1B2B25) else Color(0xF5FFFFFF)
+    drawRoundRect(color = fill, topLeft = topLeft, size = boxSize, cornerRadius = radius)
+    // Top subtle tint & specular wash.
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            listOf(
+                accent.copy(alpha = if (dark) 0.16f else 0.09f),
+                Color.Transparent,
+            ),
+            startY = topLeft.y,
+            endY = topLeft.y + h * 0.7f,
+        ),
+        topLeft = topLeft,
+        size = boxSize,
+        cornerRadius = radius,
+    )
+    // Directional bevel border.
+    val rimTop = if (dark) Color(0x47FFFFFF) else accent.copy(alpha = 0.36f)
+    val rimBottom = accent.copy(alpha = if (dark) 0.42f else 0.22f)
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            listOf(rimTop, rimBottom),
+            start = topLeft,
+            end = Offset(topLeft.x + w, topLeft.y + h),
+        ),
+        topLeft = topLeft,
+        size = boxSize,
+        cornerRadius = radius,
+        style = Stroke(width = 0.85.dp.toPx()),
+    )
+
+    var y = topLeft.y + padV
     for (l in layouts) {
         drawText(l, topLeft = Offset(left + (w - l.size.width) / 2, y))
         y += l.size.height
@@ -132,24 +236,43 @@ private fun DrawScope.bubble(x: Float, lines: List<Pair<String, TextStyle>>, mea
 }
 
 /**
- * Net worth over the period: one line, its area, a dashed line at the starting value so gains
- * and losses read at a glance, and a bubble with the picked stocktake's date and amount.
+ * Net worth over the period: smooth monotone cubic curve, soft gradient area, dashed baseline at
+ * the starting value, and a frosted-glass callout capsule with currency symbol on selection.
  */
 @Composable
-fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) -> Unit, modifier: Modifier = Modifier) {
+fun NetWorthChart(
+    points: List<NetWorthPoint>,
+    selected: Int?,
+    onSelect: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     val hide = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     val extra = AppTheme.extra
+    val reducedMotion = rememberReducedMotion()
     val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(fontSize = 10.sp, color = cs.onSurfaceVariant, fontFeatureSettings = "tnum")
+    val labelStyle = TextStyle(
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = cs.onSurfaceVariant,
+        fontFeatureSettings = "tnum",
+    )
     // Drawn in from the left once; a new range then morphs out of the line that was there.
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(800, easing = FastOutSlowInEasing)) }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
+    }
     val last = remember { arrayOfNulls<TrendFrame>(1) }
     val change = remember(points) { Any() }
-    val from = remember(change) { last[0] }
-    val morph = remember(change) { Animatable(if (from == null) 1f else 0f) }
-    LaunchedEffect(morph) { morph.animateTo(1f, tween(450, easing = MorphEasing)) }
+    val from = remember(change) { if (reducedMotion) null else last[0] }
+    val morph = remember(change) { Animatable(if (from == null || reducedMotion) 1f else 0f) }
+    LaunchedEffect(morph, reducedMotion) {
+        if (reducedMotion) morph.snapTo(1f)
+        else morph.animateTo(1f, tween(360, easing = MorphEasing))
+    }
     val plot = remember { PlotX() }
     if (points.isEmpty()) return
     val minX = points.first().snapshot.at
@@ -157,7 +280,11 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
     fun nx(t: Long) = if (maxX == minX) 0.5f else (t - minX).toFloat() / (maxX - minX)
     fun px(t: Long) = plot.left + (plot.right - plot.left) * nx(t)
     val start = points.first().netWorth
-    val line by animateColorAsState(extra.signed(points.last().netWorth - start).takeIf { points.size > 1 } ?: cs.primary, tween(520), label = "line")
+    val line by animateColorAsState(
+        extra.signed(points.last().netWorth - start).takeIf { points.size > 1 && !hide } ?: cs.primary,
+        tween(420),
+        label = "line",
+    )
     val lo0 = points.minOf { it.netWorth }
     val hi0 = points.maxOf { it.netWorth }
     val pad = max((hi0 - lo0) / 6, max(100L, abs(hi0) / 20))
@@ -165,19 +292,24 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
     val lo = min(ticks.first(), lo0)
     val hi = max(ticks.last(), hi0)
     fun ny(v: Long) = (v - lo).toFloat() / (hi - lo).coerceAtLeast(1)
-    val frame = TrendFrame(points.map { nx(it.snapshot.at) to ny(it.netWorth) }, ticks.map { ny(it) to it }, points.map { it.snapshot.at }, ny(start))
+    val frame = TrendFrame(
+        points.map { nx(it.snapshot.at) to ny(it.netWorth) },
+        ticks.map { ny(it) to it },
+        points.map { it.snapshot.at },
+        ny(start),
+    )
     SideEffect { last[0] = frame }
 
-    Canvas(modifier.scrub(points.size, plot, { px(points[it].snapshot.at) }, selected, onSelect)) {
-        // Room above the line for the picked stocktake's bubble.
-        val top = 40.dp.toPx()
-        val bottom = size.height - 22.dp.toPx()
+    Canvas(modifier.scrub(points.size, { px(points[it].snapshot.at) }, selected, onSelect)) {
+        // Room above the line for the picked stocktake's frosted capsule.
+        val top = 46.dp.toPx()
+        val bottom = size.height - 24.dp.toPx()
         val t = morph.value
         val old = from?.takeIf { t < 1f }
         frame.gutter = ticks.maxOf { measurer.measure(axis(it, hide), labelStyle).size.width } + 10.dp.toPx()
         val gutter = if (old != null) old.gutter + (frame.gutter - old.gutter) * t else frame.gutter
         plot.left = 8.dp.toPx()
-        plot.right = size.width - gutter
+        plot.right = (size.width - gutter).coerceAtLeast(plot.left + 1f)
         fun sy(n: Float) = bottom - (bottom - top) * n
         fun py(v: Long) = sy(ny(v))
         // Mid-morph a point sits between the old line's height and its own.
@@ -196,24 +328,36 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
         // The starting value, for "above the line is a gain".
         if (points.size > 1) {
             val y = if (old != null) sy(old.start + (ny(start) - old.start) * t) else py(start)
-            drawLine(cs.outline, Offset(plot.left, y), Offset(plot.right, y), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())))
+            drawLine(
+                cs.outline.copy(alpha = 0.55f),
+                Offset(plot.left, y),
+                Offset(plot.right, y),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())),
+            )
         }
-        val path = Path()
-        points.forEachIndexed { i, p -> if (i == 0) path.moveTo(px(p.snapshot.at), my(p.snapshot.at, p.netWorth)) else path.lineTo(px(p.snapshot.at), my(p.snapshot.at, p.netWorth)) }
+        val coords = points.map { p -> Offset(px(p.snapshot.at), my(p.snapshot.at, p.netWorth)) }
+        val path = buildMonotoneCubicPath(coords)
         clipRect(right = plot.left + (plot.right - plot.left) * reveal.value + 8.dp.toPx()) {
             if (points.size > 1) {
                 val area = Path().apply {
                     addPath(path)
-                    lineTo(px(maxX), bottom)
-                    lineTo(px(minX), bottom)
+                    lineTo(coords.last().x, bottom)
+                    lineTo(coords.first().x, bottom)
                     close()
                 }
-                drawPath(area, Brush.verticalGradient(listOf(line.copy(alpha = 0.22f), line.copy(alpha = 0f)), startY = top, endY = bottom))
-                drawPath(path, line, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(
+                    area,
+                    Brush.verticalGradient(
+                        listOf(line.copy(alpha = 0.24f), line.copy(alpha = 0.03f), Color.Transparent),
+                        startY = top,
+                        endY = bottom,
+                    ),
+                )
+                drawPath(path, line, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             if (points.size <= 40) {
-                for (p in points) {
-                    val c = Offset(px(p.snapshot.at), my(p.snapshot.at, p.netWorth))
+                for (c in coords) {
                     drawCircle(cs.surfaceContainer, 3.5.dp.toPx(), c)
                     drawCircle(line, 3.5.dp.toPx(), c, style = Stroke(1.8.dp.toPx()))
                 }
@@ -222,18 +366,36 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
 
         val pick = selected?.let { points.getOrNull(it) } ?: return@Canvas
         val x = px(pick.snapshot.at)
-        val y = py(pick.netWorth)
-        drawLine(cs.outline, Offset(x, top - 4.dp.toPx()), Offset(x, bottom), strokeWidth = 1.dp.toPx())
-        drawCircle(line.copy(alpha = 0.25f), 10.dp.toPx(), Offset(x, y))
+        val y = my(pick.snapshot.at, pick.netWorth)
+        drawLine(
+            line.copy(alpha = 0.45f),
+            Offset(x, top - 4.dp.toPx()),
+            Offset(x, bottom),
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+        )
+        drawCircle(line.copy(alpha = 0.24f), 10.dp.toPx(), Offset(x, y))
         drawCircle(line, 5.dp.toPx(), Offset(x, y))
-        drawCircle(cs.surfaceContainer, 2.dp.toPx(), Offset(x, y))
-        bubble(
-            x,
-            listOf(
-                Dates.date(pick.snapshot.at) to TextStyle(fontSize = 10.sp, color = cs.inverseOnSurface.copy(alpha = 0.75f)),
-                (if (hide) MASKED else Money.format(pick.netWorth)) to TextStyle(fontSize = 13.sp, color = cs.inverseOnSurface, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+        drawCircle(cs.surfaceContainer, 2.2.dp.toPx(), Offset(x, y))
+        frostedBubble(
+            x = x,
+            lines = listOf(
+                Dates.date(pick.snapshot.at) to TextStyle(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurfaceVariant,
+                    fontFeatureSettings = "tnum",
+                ),
+                (if (hide) MASKED else currency.symbol + Money.format(pick.netWorth)) to TextStyle(
+                    fontSize = 13.sp,
+                    color = cs.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
             ),
-            measurer, cs.inverseSurface,
+            measurer = measurer,
+            dark = dark,
+            accent = line,
         )
     }
 }
@@ -264,18 +426,37 @@ private class TrendFrame(
 }
 
 /**
- * Each stocktake as a pair of bars from zero: assets up, debts down, with net worth as the line
- * between them. Shows why net worth moved without stacking three lines on one axis.
+ * Each stocktake as a pair of bars from zero: assets up, debts down, with net worth as the smooth
+ * monotone cubic curve between them.
  */
 @Composable
-fun BalanceBars(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) -> Unit, assetsColor: Color, debtsColor: Color, netColor: Color, modifier: Modifier = Modifier) {
+fun BalanceBars(
+    points: List<NetWorthPoint>,
+    selected: Int?,
+    onSelect: (Int?) -> Unit,
+    assetsColor: Color,
+    debtsColor: Color,
+    netColor: Color,
+    modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
     val hide = LocalHideAmounts.current
     val extra = AppTheme.extra
+    val reducedMotion = rememberReducedMotion()
     val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(fontSize = 10.sp, color = cs.onSurfaceVariant, fontFeatureSettings = "tnum")
-    val grow = remember(points.size, points.firstOrNull()?.snapshot?.id) { Animatable(0f) }
-    LaunchedEffect(grow) { grow.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+    val labelStyle = TextStyle(
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = cs.onSurfaceVariant,
+        fontFeatureSettings = "tnum",
+    )
+    val grow = remember(points.size, points.firstOrNull()?.snapshot?.id) {
+        Animatable(if (reducedMotion) 1f else 0f)
+    }
+    LaunchedEffect(grow, reducedMotion) {
+        if (reducedMotion) grow.snapTo(1f)
+        else grow.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+    }
     val plot = remember { PlotX() }
     if (points.isEmpty()) return
     val n = points.size
@@ -287,54 +468,74 @@ fun BalanceBars(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) ->
     val top0 = points.maxOf { max(it.assets, it.netWorth) }.coerceAtLeast(1L)
     val bottom0 = points.maxOf { max(it.liabilities, -it.netWorth) }.coerceAtLeast(0L)
 
-    Canvas(modifier.scrub(n, plot, ::cx, selected, onSelect)) {
+    Canvas(modifier.scrub(n, ::cx, selected, onSelect)) {
         val top = 8.dp.toPx()
-        val bottom = size.height - 22.dp.toPx()
+        val bottom = size.height - 24.dp.toPx()
         val ticks = buildList {
-            add(0L); add(top0)
+            add(0L)
+            add(top0)
             if (bottom0 > 0) add(-bottom0)
         }
         val gutter = ticks.maxOf { measurer.measure(axis(it, hide), labelStyle).size.width } + 10.dp.toPx()
         plot.left = 4.dp.toPx()
-        plot.right = size.width - gutter
+        plot.right = (size.width - gutter).coerceAtLeast(plot.left + 1f)
         val total = (top0 + bottom0).toFloat()
         val zero = top + (bottom - top) * (top0 / total)
         fun py(v: Long) = zero - (bottom - top) * (v / total)
         for (t in ticks) {
             val y = py(t)
-            drawLine(if (t == 0L) cs.outline else extra.chartGrid, Offset(0f, y), Offset(plot.right, y), strokeWidth = if (t == 0L) 1.2f else 1f)
+            drawLine(
+                if (t == 0L) cs.outline.copy(alpha = 0.65f) else extra.chartGrid,
+                Offset(0f, y),
+                Offset(plot.right, y),
+                strokeWidth = if (t == 0L) 1.2f else 1f,
+            )
             val label = measurer.measure(axis(t, hide), labelStyle)
             drawText(label, topLeft = Offset(size.width - label.size.width, y - label.size.height / 2f))
         }
-        xLabels(listOf(0L, (n - 1).toLong()).distinct().map { points[it.toInt()].snapshot.at }, { t -> cx(points.indexOfFirst { it.snapshot.at == t }) }, bottom, 0f, plot.right, measurer, labelStyle)
+        xLabels(
+            listOf(0L, (n - 1).toLong()).distinct().map { points[it.toInt()].snapshot.at },
+            { t -> cx(points.indexOfFirst { it.snapshot.at == t }) },
+            bottom,
+            0f,
+            plot.right,
+            measurer,
+            labelStyle,
+        )
 
         val slot = (plot.right - plot.left) / n
         val barW = (slot * 0.56f).coerceIn(2.dp.toPx(), 18.dp.toPx())
-        val r = CornerRadius(min(barW / 2, 4.dp.toPx()))
+        val r = CornerRadius(min(barW / 2, 5.dp.toPx()))
         points.forEachIndexed { i, p ->
             val dim = selected != null && selected != i
             val a = if (dim) 0.35f else 1f
             val x = cx(i) - barW / 2
             val up = (zero - py(p.assets)) * grow.value
             val down = (py(-p.liabilities) - zero) * grow.value
-            if (up > 0f) drawRoundRect(assetsColor.copy(alpha = 0.85f * a), Offset(x, zero - up), Size(barW, up), r)
-            if (down > 0f) drawRoundRect(debtsColor.copy(alpha = 0.85f * a), Offset(x, zero), Size(barW, down), r)
+            if (up > 0f) drawRoundRect(assetsColor.copy(alpha = 0.86f * a), Offset(x, zero - up), Size(barW, up), r)
+            if (down > 0f) drawRoundRect(debtsColor.copy(alpha = 0.86f * a), Offset(x, zero), Size(barW, down), r)
         }
-        // Net worth: the line through the middle of each pair.
+        // Net worth: smooth monotone cubic curve through the middle of each pair.
+        val netCoords = points.mapIndexed { i, p ->
+            Offset(cx(i), zero + (py(p.netWorth) - zero) * grow.value)
+        }
         if (n > 1) {
-            val path = Path()
-            points.forEachIndexed { i, p ->
-                val y = zero + (py(p.netWorth) - zero) * grow.value
-                if (i == 0) path.moveTo(cx(i), y) else path.lineTo(cx(i), y)
-            }
-            drawPath(path, netColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            val path = buildMonotoneCubicPath(netCoords)
+            drawPath(path, netColor, style = Stroke(2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         if (n <= 40 || selected != null) {
-            points.forEachIndexed { i, p ->
+            netCoords.forEachIndexed { i, c ->
                 if (n > 40 && i != selected) return@forEachIndexed
-                val c = Offset(cx(i), zero + (py(p.netWorth) - zero) * grow.value)
+                if (i == selected) {
+                    drawCircle(netColor.copy(alpha = 0.22f), 8.5.dp.toPx(), c)
+                }
                 drawCircle(cs.surfaceContainer, if (i == selected) 5.dp.toPx() else 3.dp.toPx(), c)
-                drawCircle(netColor, if (i == selected) 5.dp.toPx() else 3.dp.toPx(), c, style = Stroke(if (i == selected) 2.5.dp.toPx() else 1.6.dp.toPx()))
+                drawCircle(
+                    netColor,
+                    if (i == selected) 5.dp.toPx() else 3.dp.toPx(),
+                    c,
+                    style = Stroke(if (i == selected) 2.5.dp.toPx() else 1.6.dp.toPx()),
+                )
             }
         }
     }

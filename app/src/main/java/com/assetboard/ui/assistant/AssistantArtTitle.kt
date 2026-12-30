@@ -72,14 +72,14 @@ internal fun AssistantArtTitle(modifier: Modifier = Modifier) {
                 SpanStyle(
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Black,
-                    fontSize = 22.sp,
-                    letterSpacing = 0.6.sp,
+                    fontSize = 21.sp,
+                    letterSpacing = 0.4.sp,
                     brush = gainBrush,
                 ),
             ) {
                 append("日盈")
             }
-            withStyle(SpanStyle(fontSize = 18.sp)) {
+            withStyle(SpanStyle(fontSize = 14.sp)) {
                 append(" ")
             }
             withStyle(
@@ -87,8 +87,8 @@ internal fun AssistantArtTitle(modifier: Modifier = Modifier) {
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Black,
                     fontStyle = FontStyle.Italic,
-                    fontSize = 21.sp,
-                    letterSpacing = 0.3.sp,
+                    fontSize = 20.sp,
+                    letterSpacing = 0.2.sp,
                     brush = aiBrush,
                 ),
             ) {
@@ -98,8 +98,8 @@ internal fun AssistantArtTitle(modifier: Modifier = Modifier) {
     }
 
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        AssistantDoodleIcon(dark = dark, modifier = Modifier.size(27.dp))
-        Spacer(Modifier.width(5.dp))
+        AssistantDoodleIcon(dark = dark, modifier = Modifier.size(25.dp))
+        Spacer(Modifier.width(4.dp))
         Row(verticalAlignment = Alignment.Top) {
             Text(
                 text = wordmark,

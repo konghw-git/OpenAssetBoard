@@ -320,6 +320,6 @@ fun IconTile(icon: ImageVector, color: Color, size: Dp = 32.dp) {
         Modifier.size(size).clip(RoundedCornerShape(size * 0.32f)).background(Brush.linearGradient(listOf(color.copy(alpha = 0.95f), color.copy(alpha = 0.75f)))),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.56f))
+        Icon(icon, null, tint = contrastingInkOn(color), modifier = Modifier.size(size * 0.56f))
     }
 }

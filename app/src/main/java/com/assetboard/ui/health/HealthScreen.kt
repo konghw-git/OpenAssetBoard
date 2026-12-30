@@ -1,25 +1,24 @@
 package com.assetboard.ui.health
 
-import com.assetboard.domain.AppClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,31 +30,33 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MonitorWeight
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,12 +76,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -88,7 +91,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,6 +101,8 @@ import com.assetboard.data.BodyMeasurement
 import com.assetboard.data.HealthProfile
 import com.assetboard.data.MeasurementDraft
 import com.assetboard.data.Sex
+import com.assetboard.domain.AppClock
+import com.assetboard.domain.Dates
 import com.assetboard.domain.health.Energy
 import com.assetboard.domain.health.Health
 import com.assetboard.domain.health.HealthTrend
@@ -109,11 +113,9 @@ import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
-import com.assetboard.ui.components.IconTile
-import com.assetboard.ui.components.LineChart
+import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.LocalDust
-import com.assetboard.ui.components.LocalHideAmounts
-import com.assetboard.ui.components.MASKED
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.PullToCreateBox
@@ -123,18 +125,23 @@ import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.SwapText
 import com.assetboard.ui.components.SwipeActionsBox
+import com.assetboard.ui.components.SwipeGroup
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
-import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.rememberPullToCreate
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.components.rememberSwipeGroup
 import com.assetboard.ui.components.scrollIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
-import com.assetboard.ui.theme.OnAurora
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -142,9 +149,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
-import kotlin.math.roundToLong
 
 /** The profile and every record, oldest first. */
 data class HealthState(val profile: HealthProfile?, val records: List<BodyMeasurement>) {
@@ -215,9 +219,8 @@ fun dayLabel(date: String, today: LocalDate = AppClock.today()): String {
 }
 
 /**
- * Health as an asset: the latest weigh-in on a luminous frosted glass hero, the line of a chosen
- * metric over a chosen period, translucent derived figures, target progress, the body-type matrix
- * and folded records with swipe-to-delete undo & long-press confirm.
+ * Health dashboard: ocean-blue luminous hero card, smooth monotone-Bezier trend curve, derived
+ * body figures, target progress, 9-cell body-type matrix, and virtualized records drawer.
  */
 @Composable
 fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
@@ -232,7 +235,6 @@ fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
     var profileOpen by rememberSaveable { mutableStateOf(false) }
     var askedProfile by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<BodyMeasurement?>(null) }
-    // Pulling the page down past its top is the hero's 记录体重.
     val pull = rememberPullToCreate(enabled = editing == null && !profileOpen) { editing = NEW }
 
     // The first visit without a profile asks for it once; cancelling leaves a weight-only page.
@@ -256,7 +258,6 @@ fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
         PullToCreateBox(pull, "下拉称重", "松手称重", Modifier.fillMaxSize().padding(padding), icon = Icons.Outlined.MonitorWeight) {
             HealthContent(
                 s,
-                with(LocalDensity.current) { pull.pulled.toDp() },
                 onRecord = { editing = NEW },
                 onOpen = { editing = it.id },
                 onDelete = { deleting = it },
@@ -295,7 +296,6 @@ fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
             text = "${Health.kg(m.weightG)} kg" + (m.bodyFatBp?.let { " · 体脂 ${Health.percent(it)}%" } ?: "") + "。删除后这一天就是空的，不会补点。",
             confirmLabel = "删除",
             destructive = true,
-            // The dialog goes first, so the row is seen turning to dust before it is gone.
             onConfirm = {
                 deleting = null
                 scope.launch {
@@ -309,6 +309,7 @@ fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
 }
 
 private const val NEW = "new"
+private const val INITIAL_RECORDS_PREVIEW = 15
 
 /** Editorial art top bar for Health: glass back action + hand-drawn ocean-blue doodle + serif "健康" + profile chip. */
 @Composable
@@ -378,7 +379,6 @@ private fun HealthDoodleIcon(modifier: Modifier = Modifier) {
         drawCircle(mint.copy(alpha = if (dark) 0.22f else 0.16f), w * 0.22f, Offset(w * 0.70f, h * 0.32f))
 
         val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        // Organic hand-sketched rounded scale/heart frame.
         val body = Path().apply {
             moveTo(w * 0.26f, h * 0.26f)
             cubicTo(w * 0.48f, h * 0.22f, w * 0.74f, h * 0.24f, w * 0.76f, h * 0.48f)
@@ -388,7 +388,6 @@ private fun HealthDoodleIcon(modifier: Modifier = Modifier) {
         }
         drawPath(body, color = ink, style = stroke)
 
-        // Sketchy vital heartbeat / trend wave across center.
         val wave = Path().apply {
             moveTo(w * 0.25f, h * 0.58f)
             lineTo(w * 0.37f, h * 0.58f)
@@ -399,7 +398,6 @@ private fun HealthDoodleIcon(modifier: Modifier = Modifier) {
         }
         drawPath(wave, color = ocean, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        // 4-point mint sparkle top-right.
         val sx = w * 0.82f
         val sy = h * 0.22f
         val sr = w * 0.10f
@@ -419,8 +417,6 @@ private fun HealthDoodleIcon(modifier: Modifier = Modifier) {
 @Composable
 private fun HealthContent(
     s: HealthState,
-    /** The space a pull opens above the page. */
-    top: Dp,
     onRecord: () -> Unit,
     onOpen: (BodyMeasurement) -> Unit,
     onDelete: (BodyMeasurement) -> Unit,
@@ -429,36 +425,87 @@ private fun HealthContent(
 ) {
     var range by rememberSaveable { mutableStateOf(HealthRange.D90) }
     var metric by rememberSaveable { mutableStateOf(HealthMetric.WEIGHT) }
+    var recordsOpen by rememberSaveable { mutableStateOf(false) }
+    var recordsShowAll by rememberSaveable { mutableStateOf(false) }
+    val swipe = rememberSwipeGroup()
     val latest = s.latest
     val barState = rememberLazyListState()
+    LaunchedEffect(barState.isScrollInProgress) {
+        if (barState.isScrollInProgress) swipe.closeAll()
+    }
+
+    val desc = remember(s.records) { s.records.asReversed() }
+    val overflowRecords = if (recordsOpen && recordsShowAll && desc.size > INITIAL_RECORDS_PREVIEW) {
+        desc.drop(INITIAL_RECORDS_PREVIEW)
+    } else {
+        emptyList()
+    }
+
     LazyColumn(
-        Modifier.fillMaxSize().scrollIndicator(barState), state = barState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().scrollIndicator(barState),
+        state = barState,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 40.dp),
     ) {
         if (latest == null) {
-            item { Box(Modifier.appear(0)) { EmptyHealth(onRecord) } }
-            if (s.profile == null) item { ProfileBanner(onProfile) }
+            item { Box(Modifier.padding(bottom = 12.dp).appear(0)) { EmptyHealth(onRecord) } }
+            if (s.profile == null) item { Box(Modifier.padding(bottom = 12.dp)) { ProfileBanner(onProfile) } }
             return@LazyColumn
         }
         val reading = Reading(latest, s.profile)
-        item { Box(Modifier.appear(0)) { HealthHero(s, reading, onRecord) } }
-        if (s.profile == null) item { ProfileBanner(onProfile) }
+        item { Box(Modifier.padding(bottom = 12.dp).appear(0)) { HealthHero(s, reading, onRecord) } }
+        if (s.profile == null) item { Box(Modifier.padding(bottom = 12.dp)) { ProfileBanner(onProfile) } }
         item {
-            Column(Modifier.appear(1), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(bottom = 12.dp).appear(1), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val metrics = if (s.profile == null) listOf(HealthMetric.WEIGHT, HealthMetric.FAT) else HealthMetric.entries
                 if (metric !in metrics) metric = HealthMetric.WEIGHT
                 SegmentedControl(metrics, metric, { it.label }, { metric = it })
-                SegmentedControl(HealthRange.entries, range, { it.label }, { range = it }, style = SegmentStyle.TINT, height = 32.dp)
+                SegmentedControl(HealthRange.entries, range, { it.label }, { range = it }, style = SegmentStyle.TINT, height = 34.dp)
             }
         }
-        item { Box(Modifier.appear(2)) { TrendCard(s, metric, range) } }
-        item { Box(Modifier.appear(3)) { FiguresCard(reading, s.profile != null) } }
+        item { Box(Modifier.padding(bottom = 12.dp).appear(2)) { TrendCard(s, metric, range) } }
+        item { Box(Modifier.padding(bottom = 12.dp).appear(3)) { FiguresCard(reading, s.profile != null) } }
         if (s.profile != null) {
-            item { Box(Modifier.appear(4)) { TargetCard(s, s.profile, range) } }
-            item { Box(Modifier.appear(5)) { BodyTypeCard(reading) } }
+            item { Box(Modifier.padding(bottom = 12.dp).appear(4)) { TargetCard(s, s.profile, range) } }
+            item { Box(Modifier.padding(bottom = 12.dp).appear(5)) { BodyTypeCard(reading) } }
         }
-        item { Box(Modifier.appear(6)) { RecordsCard(s, onOpen, onDelete, onSwipeDelete) } }
+        item {
+            Box(
+                Modifier
+                    .padding(bottom = if (overflowRecords.isEmpty()) 12.dp else 0.dp)
+                    .appear(6),
+            ) {
+                RecordsCard(
+                    s = s,
+                    desc = desc,
+                    open = recordsOpen,
+                    showAll = recordsShowAll,
+                    hasOverflow = overflowRecords.isNotEmpty(),
+                    swipe = swipe,
+                    onToggleOpen = { recordsOpen = !recordsOpen },
+                    onShowAll = { recordsShowAll = true },
+                    onOpen = onOpen,
+                    onDelete = onDelete,
+                    onSwipeDelete = onSwipeDelete,
+                )
+            }
+        }
+        if (overflowRecords.isNotEmpty()) {
+            itemsIndexed(overflowRecords, key = { _, m -> "overflow:${m.id}" }) { idx, m ->
+                val absIndex = INITIAL_RECORDS_PREVIEW + idx
+                val prev = s.records.getOrNull(s.records.size - 2 - absIndex)
+                val isLast = idx == overflowRecords.lastIndex
+                OverflowRecordItem(
+                    m = m,
+                    prev = prev,
+                    profile = s.profile,
+                    isLast = isLast,
+                    swipe = swipe,
+                    onOpen = { onOpen(m) },
+                    onDelete = { onDelete(m) },
+                    onSwipeDelete = { onSwipeDelete(m) },
+                )
+            }
+        }
         item {
             Text(
                 "本结果仅供参考，不建议作为医疗或健康状况依据。体脂率等阻抗数值由体脂秤估算，看趋势方向比看绝对值更可靠。",
@@ -472,47 +519,64 @@ private fun HealthContent(
 }
 
 /**
- * Luminous frosted glass health hero: bold tabular weight, capsule "记录体重" CTA, neutral signed
- * delta pill, and balanced frosted BMI / body-fat / resting-rate tiles with privacy masking.
+ * Dedicated ocean-blue clear luminous health hero surface (reserving `auroraSurface` strictly for
+ * net-worth assets): soft ocean/mint radial wash, directional specular rim, bold tabular weight,
+ * ocean-blue capsule CTA, and balanced derived metric panes.
  */
 @Composable
 private fun HealthHero(s: HealthState, r: Reading, onRecord: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
     val dark = cs.background.luminance() < 0.5f
-    val oceanTint = cs.tertiary
+    val ocean = cs.tertiary
+    val mint = cs.primary
+    val shape = MaterialTheme.shapes.extraLarge
+    val style = glass
+    val rimTop = if (dark) Color(0x42FFFFFF) else Color(0xF5FFFFFF)
+    val rimBottom = ocean.copy(alpha = if (dark) 0.30f else 0.22f)
+
     Box(
         Modifier
             .fillMaxWidth()
-            .auroraSurface(MaterialTheme.shapes.extraLarge, aurora)
+            .glass(shape, style, elevation = 6.dp)
+            .clip(shape)
             .drawBehind {
-                val glowCenter = Offset(size.width * 0.88f, size.height * 0.14f)
-                val radius = size.width.coerceAtLeast(1f) * 0.78f
+                val topGlow = Offset(size.width * 0.88f, size.height * 0.12f)
+                val topRadius = size.width.coerceAtLeast(1f) * 0.82f
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(oceanTint.copy(alpha = if (dark) 0.20f else 0.13f), Color.Transparent),
-                        glowCenter,
-                        radius,
+                        listOf(ocean.copy(alpha = if (dark) 0.26f else 0.15f), Color.Transparent),
+                        topGlow,
+                        topRadius,
                     ),
-                    radius,
-                    glowCenter,
+                    topRadius,
+                    topGlow,
+                )
+                val lowGlow = Offset(size.width * 0.12f, size.height * 0.94f)
+                val lowRadius = size.width.coerceAtLeast(1f) * 0.68f
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(mint.copy(alpha = if (dark) 0.16f else 0.09f), Color.Transparent),
+                        lowGlow,
+                        lowRadius,
+                    ),
+                    lowRadius,
+                    lowGlow,
                 )
             }
+            .border(0.85.dp, Brush.linearGradient(listOf(rimTop, rimBottom)), shape)
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        OnAurora { HealthHeroContent(s, r, onRecord) }
+        HealthHeroContent(s, r, onRecord)
     }
 }
 
 @Composable
 private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
     val dark = cs.background.luminance() < 0.5f
-    val hidden = LocalHideAmounts.current
-    val hairline = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101917).copy(alpha = 0.08f)
+    val hairline = if (dark) Color(0x1FFFFFFF) else cs.onSurface.copy(alpha = 0.08f)
+    val paneFill = if (dark) Color(0x18FFFFFF) else Color(0x85FFFFFF)
+    val paneRim = if (dark) Color(0x2EFFFFFF) else cs.tertiary.copy(alpha = 0.20f)
     val m = r.m
     val weight = animatedCents(m.weightG)
     val today = AppClock.today()
@@ -523,10 +587,14 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("最新体重", color = extra.onHeroMuted, style = MaterialTheme.typography.labelLarge)
+                Text("最新体重", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                 Text(
-                    if (daysAgo == 0L) "今天 " + com.assetboard.domain.Dates.time(m.measuredAt) else dayLabel(m.date, today) + " · " + HealthTrend.lastSeenLabel(daysAgo),
-                    color = extra.onHeroMuted.copy(alpha = 0.84f),
+                    if (daysAgo == 0L) {
+                        "今天 " + Dates.time(m.measuredAt)
+                    } else {
+                        dayLabel(m.date, today) + " · " + HealthTrend.lastSeenLabel(daysAgo)
+                    },
+                    color = cs.onSurfaceVariant.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -537,16 +605,16 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
                 "记录体重",
                 onRecord,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (dark) Color(0xFFF0F6F8) else Color(0xFF15221F),
-                    contentColor = if (dark) Color(0xFF10191C) else Color.White,
+                    containerColor = cs.tertiary,
+                    contentColor = cs.onTertiary,
                 ),
             )
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                amount(Health.kg(weight)),
-                color = extra.onHero,
+                Health.kg(weight),
+                color = cs.onSurface,
                 style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
                 autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 38.sp),
                 maxLines = 1,
@@ -554,7 +622,7 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
             )
             Text(
                 "kg",
-                color = extra.onHeroMuted,
+                color = cs.tertiary,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
@@ -566,12 +634,12 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
                 Modifier
                     .padding(top = 8.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(aurora.pane)
-                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                    .background(paneFill)
+                    .border(0.65.dp, paneRim, RoundedCornerShape(50))
                     .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!hidden && d != 0L) {
+                if (d != 0L) {
                     Icon(
                         if (d > 0) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
                         null,
@@ -581,8 +649,8 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    "较上次 ${amount(Health.kgDelta(d))} kg · ${dayLabel(p.date, today)}",
-                    color = extra.onHero,
+                    "较上次 ${Health.kgDelta(d)} kg · ${dayLabel(p.date, today)}",
+                    color = cs.onSurface,
                     style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                 )
             }
@@ -590,7 +658,7 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
         if (daysAgo > 7) {
             Text(
                 "没称的日子就空着，想起来再记就好",
-                color = extra.onHeroMuted,
+                color = cs.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(top = 6.dp),
             )
@@ -609,31 +677,39 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
                 if (s.profile != null) {
                     HeroMetricTile(
                         label = "BMI",
-                        value = if (hidden) MASKED else r.bmi?.let(Health::bmiText) ?: "—",
-                        badge = if (hidden) null else r.bmiGrade?.let { it.label to gradeColor(it) },
+                        value = r.bmi?.let(Health::bmiText) ?: "—",
+                        badge = r.bmiGrade?.let { it.label to gradeColor(it) },
+                        paneFill = paneFill,
+                        paneRim = paneRim,
                         modifier = tileModifier,
                     )
                 }
                 HeroMetricTile(
                     label = "体脂率",
-                    value = if (hidden) MASKED else m.bodyFatBp?.let { Health.percent(it) + "%" } ?: "—",
-                    badge = if (hidden) null else r.fatGrade?.let { it.label to fatGradeColor(it) },
+                    value = m.bodyFatBp?.let { Health.percent(it) + "%" } ?: "—",
+                    badge = r.fatGrade?.let { it.label to fatGradeColor(it) },
+                    paneFill = paneFill,
+                    paneRim = paneRim,
                     modifier = tileModifier,
                 )
                 if (s.profile != null) {
                     if (burn != null) {
                         HeroMetricTile(
                             label = "基础代谢",
-                            value = "${amount(Energy.kcal(burn.restingCal))} kcal",
+                            value = "${Energy.kcal(burn.restingCal)} kcal",
                             badge = null,
+                            paneFill = paneFill,
+                            paneRim = paneRim,
                             modifier = tileModifier,
                         )
                     } else {
                         val target = Health.targetWeightG(s.profile.heightMm, s.profile.targetWeightG)
                         HeroMetricTile(
                             label = "距目标",
-                            value = "${amount(Health.kgDelta(m.weightG - target, signed = true))} kg",
+                            value = "${Health.kgDelta(m.weightG - target, signed = true)} kg",
                             badge = null,
+                            paneFill = paneFill,
+                            paneRim = paneRim,
                             modifier = tileModifier,
                         )
                     }
@@ -644,31 +720,44 @@ private fun HealthHeroContent(s: HealthState, r: Reading, onRecord: () -> Unit) 
 }
 
 @Composable
-private fun HeroMetricTile(label: String, value: String, badge: Pair<String, Color>?, modifier: Modifier = Modifier) {
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
+private fun HeroMetricTile(
+    label: String,
+    value: String,
+    badge: Pair<String, Color>?,
+    paneFill: Color,
+    paneRim: Color,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
     Column(
         modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(aurora.pane)
-            .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+            .background(paneFill)
+            .border(0.65.dp, paneRim, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                label,
+                color = cs.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (badge != null) {
                 Text(
                     badge.first,
                     color = badge.second,
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
         }
         Text(
             value,
-            color = extra.onHero,
+            color = cs.onSurface,
             style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -677,25 +766,27 @@ private fun HeroMetricTile(label: String, value: String, badge: Pair<String, Col
     }
 }
 
-/**
- * The chosen metric over the chosen period: the summary of what changed between its two ends,
- * the line with its moving average, the target and the healthy band behind it, and a readout
- * of whichever day is being touched.
- */
 @Composable
 private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val accent = metric.accentColor()
     val avgColor = metric.averageColor()
     val period = remember(s.records, range) { HealthTrend.period(s.records, range.days, AppClock.millis()) } ?: return
-    val chart = remember(period, metric, s.profile, accent, avgColor) { healthChart(metric, period.points, s.profile, accent, avgColor, s.records) }
+    val chart = remember(period, metric, s.profile, accent, avgColor) {
+        healthChart(metric, period.points, s.profile, accent, avgColor, s.records)
+    }
     var selected by remember(chart) { mutableStateOf<Int?>(null) }
     SectionCard(contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 SwapText("${metric.label}变化", style = MaterialTheme.typography.titleMedium)
-                SwapText(HealthTrend.coverageLabel(range.days, period.records), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                SwapText(
+                    HealthTrend.coverageLabel(range.days, period.records),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
             }
             val first = chart.records.firstOrNull()
             val last = chart.records.lastOrNull()
@@ -703,17 +794,31 @@ private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) 
                 val h = s.profile?.heightMm
                 val d = metric.value(last, h)!! - metric.value(first, h)!!
                 Column(horizontalAlignment = Alignment.End) {
-                    SwapText(metric.deltaWithUnit(d), style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = accent, textAlign = TextAlign.End)
-                    SwapText("自 ${dayLabel(first.date)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, textAlign = TextAlign.End)
+                    SwapText(
+                        metric.deltaWithUnit(d),
+                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                        color = accent,
+                        textAlign = TextAlign.End,
+                    )
+                    SwapText(
+                        "自 ${dayLabel(first.date)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
         val readout = selected?.let { chart.records.getOrNull(it) }
-        AnimatedContent(readout, transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(120)) }, label = "readout") { r ->
+        AnimatedContent(
+            readout,
+            transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(120)) },
+            label = "readout",
+        ) { r ->
             val h = s.profile?.heightMm
             val labelText = if (r == null) {
-                if (chart.records.size < 2) "新记录不足，无法比较" else "按住曲线查看每一次记录"
+                if (chart.records.size < 2) "新记录不足，无法比较" else "滑动或轻点曲线查看每一次记录"
             } else {
                 dayLabel(r.date) + " · " + metric.withUnit(metric.format(metric.value(r, h)!!))
             }
@@ -721,48 +826,56 @@ private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) 
                 labelText,
                 style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                 color = if (r == null) cs.onSurfaceVariant else accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (r == null) cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f) else accent.copy(alpha = if (dark) 0.18f else 0.10f))
+                    .background(
+                        if (r == null) cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f)
+                        else accent.copy(alpha = if (dark) 0.18f else 0.10f),
+                    )
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
         Spacer(Modifier.height(8.dp))
-        // An empty period fades in place of the chart; the chart itself morphs between views.
-        // Keyed on empty-or-not, so the outgoing side keeps the data it had.
         AnimatedContent(
             chart.takeIf { it.records.isNotEmpty() },
             contentKey = { it == null },
-            transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) },
+            transitionSpec = {
+                val enterMs = if (reducedMotion) 60 else Motion.MEDIUM
+                val exitMs = if (reducedMotion) 60 else Motion.SHORT
+                fadeIn(tween(enterMs)) togetherWith fadeOut(tween(exitMs))
+            },
             label = "chart",
         ) { shown ->
             if (shown == null) {
                 Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
-                    Text(if (metric == HealthMetric.FAT) "这段时间没有记录体脂率" else "这段时间没有记录", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (metric == HealthMetric.FAT) "这段时间没有记录体脂率" else "这段时间没有记录",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             } else {
-                LineChart(
-                    series = shown.series,
+                HealthTrendChart(
+                    chart = shown,
+                    metric = metric,
+                    heightMm = s.profile?.heightMm,
                     modifier = Modifier.fillMaxWidth().height(220.dp),
-                    formatY = metric::format,
                     onSelect = { selected = it },
-                    target = shown.target,
-                    targetLabel = shown.targetLabel,
-                    band = shown.band,
                 )
             }
         }
         Spacer(Modifier.height(10.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(accent, dashed = false, "每次记录")
-            AnimatedVisibility(chart.series.size > 1, enter = fadeIn(tween(260)), exit = fadeOut(tween(160))) {
+            AnimatedVisibility(chart.series.size > 1, enter = fadeIn(tween(Motion.SHORT)), exit = fadeOut(tween(120))) {
                 Legend(avgColor, dashed = true, "7 天平均")
             }
-            // Only when the band actually reaches the plotted values; the chart clips it otherwise.
             val ys = chart.series.first().points.map { it.y }
             val band = chart.band
             val reached = band != null && ys.isNotEmpty() && band.first <= ys.max() && band.last >= ys.min()
-            AnimatedVisibility(reached, enter = fadeIn(tween(260)), exit = fadeOut(tween(160))) {
+            AnimatedVisibility(reached, enter = fadeIn(tween(Motion.SHORT)), exit = fadeOut(tween(120))) {
                 LegendBand(if (metric == HealthMetric.FAT) "标准区间" else "健康区间")
             }
         }
@@ -774,7 +887,10 @@ private fun Legend(color: Color, dashed: Boolean, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.width(18.dp).height(8.dp)) {
             drawLine(
-                color, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), strokeWidth = 2.dp.toPx(),
+                color,
+                Offset(0f, size.height / 2),
+                Offset(size.width, size.height / 2),
+                strokeWidth = 2.dp.toPx(),
                 pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(5f, 4f)) else null,
             )
         }
@@ -786,16 +902,17 @@ private fun Legend(color: Color, dashed: Boolean, label: String) {
 @Composable
 private fun LegendBand(label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(width = 18.dp, height = 10.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)))
+        Box(
+            Modifier
+                .size(width = 18.dp, height = 10.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+        )
         Spacer(Modifier.width(5.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/**
- * Translucent tinted glass cells for body composition metrics, keeping number and unit together
- * at larger font scales.
- */
 @Composable
 private fun FiguresCard(r: Reading, hasProfile: Boolean) {
     val space = AppTheme.spacing
@@ -816,11 +933,22 @@ private fun FiguresCard(r: Reading, hasProfile: Boolean) {
             ) {
                 val cell = Modifier.weight(1f).fillMaxRowHeight()
                 FigureCell(
-                    "BMI", r.bmi?.let(Health::bmiText) ?: "—", "",
-                    r.bmiGrade?.let { it.label to gradeColor(it) }, cs.primary, cell,
+                    "BMI",
+                    r.bmi?.let(Health::bmiText) ?: "—",
+                    "",
+                    r.bmiGrade?.let { it.label to gradeColor(it) },
+                    cs.primary,
+                    cell,
                     hint = if (!hasProfile) "需要身高" else null,
                 )
-                FigureCell("体脂率", r.m.bodyFatBp?.let(Health::percent) ?: "—", "%", r.fatGrade?.let { it.label to fatGradeColor(it) }, cs.secondary, cell)
+                FigureCell(
+                    "体脂率",
+                    r.m.bodyFatBp?.let(Health::percent) ?: "—",
+                    "%",
+                    r.fatGrade?.let { it.label to fatGradeColor(it) },
+                    cs.secondary,
+                    cell,
+                )
                 FigureCell("脂肪量", r.fatMass?.let(Health::kg) ?: "—", "kg", null, cs.secondary, cell)
                 FigureCell("去脂体重", r.leanMass?.let(Health::kg) ?: "—", "kg", null, cs.tertiary, cell)
             }
@@ -853,7 +981,13 @@ private fun FigureCell(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(accent.copy(alpha = 0.85f)))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
@@ -877,13 +1011,10 @@ private fun FigureCell(
     }
 }
 
-/**
- * The target weight, how far away it is, how much of the way this period covered, and the
- * healthy band. Progress is shown only when it means something (see HealthTrend.targetProgress).
- */
 @Composable
 private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRange) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     val latest = s.latest ?: return
     val target = Health.targetWeightG(profile.heightMm, profile.targetWeightG)
     val healthy = Health.healthyRangeG(profile.heightMm)
@@ -897,24 +1028,31 @@ private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRang
                 Text("目标体重", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (profile.targetWeightG == null) "按 BMI 22 计算，可在档案里改" else "自定目标",
-                    style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("${Health.kg(target)} kg", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (gap == 0L) "已经到达" else "还差 ${Health.kg(kotlin.math.abs(gap))} kg",
+                    "${Health.kg(target)} kg",
+                    style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (gap == 0L) "已经到达" else "还差 ${Health.kg(abs(gap))} kg",
                     style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                     color = if (gap == 0L) cs.primary else cs.onSurfaceVariant,
                 )
             }
         }
         if (progress != null && start != null) {
-            val shown = remember { Animatable(0f) }
-            // A slow fill on first show; a switch of range just moves it.
-            LaunchedEffect(progress) {
-                val first = shown.value == 0f
-                shown.animateTo(progress.toFloat(), tween(if (first) 1_000 else 520, delayMillis = if (first) 200 else 0, easing = FastOutSlowInEasing))
+            val shown = remember { Animatable(if (reducedMotion) progress.toFloat() else 0f) }
+            LaunchedEffect(progress, reducedMotion) {
+                if (reducedMotion) {
+                    shown.snapTo(progress.toFloat())
+                } else {
+                    shown.animateTo(progress.toFloat(), tween(Motion.LONG, easing = Motion.Emphasized))
+                }
             }
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(cs.tertiary.copy(alpha = 0.12f))) {
@@ -942,13 +1080,11 @@ private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRang
     }
 }
 
-/**
- * The scale's nine body types in translucent glass matrix cells: BMI down the side, body fat across.
- */
 @Composable
 private fun BodyTypeCard(r: Reading) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val type = r.bodyType
     val rows = listOf(
         "BMI ≥ 24" to listOf(Health.BodyType.STRONG, Health.BodyType.PLUMP, Health.BodyType.OBESE),
@@ -968,21 +1104,45 @@ private fun BodyTypeCard(r: Reading) {
             }
         }
         if (type == null) {
-            Text("记录体脂率后显示身体类型", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, bottom = 4.dp))
+            Text(
+                "记录体脂率后显示身体类型",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+            )
             return@SectionCard
         }
         Row(Modifier.padding(start = 56.dp, bottom = 4.dp)) {
             listOf("体脂 < 10%", "10–20%", "≥ 20%").forEach {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         rows.forEach { (label, cells) ->
             Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, modifier = Modifier.width(56.dp))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.width(56.dp),
+                )
                 cells.forEach { cell ->
                     val on = cell == type
-                    val bg by animateColorAsState(if (on) activeBg else idleBg, tween(300), label = "cell")
-                    val pop by animateFloatAsState(if (on) 1f else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow), label = "dot")
+                    val bg by animateColorAsState(
+                        targetValue = if (on) activeBg else idleBg,
+                        animationSpec = if (reducedMotion) snap() else tween(Motion.MEDIUM),
+                        label = "cell",
+                    )
+                    val pop by animateFloatAsState(
+                        targetValue = if (on) 1f else 0f,
+                        animationSpec = if (reducedMotion) snap() else Motion.soft(),
+                        label = "dot",
+                    )
                     val cellShape = RoundedCornerShape(10.dp)
                     Box(
                         Modifier
@@ -1004,9 +1164,13 @@ private fun BodyTypeCard(r: Reading) {
                         )
                         if (pop > 0.01f) {
                             Box(
-                                Modifier.align(Alignment.TopEnd).offset((-5).dp, 5.dp).size(7.dp)
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset((-5).dp, 5.dp)
+                                    .size(7.dp)
                                     .graphicsLayer { scaleX = pop; scaleY = pop }
-                                    .clip(CircleShape).background(cs.primary),
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
                             )
                         }
                     }
@@ -1019,59 +1183,166 @@ private fun BodyTypeCard(r: Reading) {
 private val RecordSwipeShape = RoundedCornerShape(14.dp)
 
 /**
- * Every record, newest first, folded under its head until opened. Tap edits, long press confirms
- * delete, left swipe deletes with undo snackbar.
+ * Every record, newest first, folded under its head until opened. Uses [Motion.soft] for the
+ * initial preview fold/unfold and virtualizes additional records via the parent [LazyColumn].
  */
 @Composable
 private fun RecordsCard(
     s: HealthState,
+    desc: List<BodyMeasurement>,
+    open: Boolean,
+    showAll: Boolean,
+    hasOverflow: Boolean,
+    swipe: SwipeGroup,
+    onToggleOpen: () -> Unit,
+    onShowAll: () -> Unit,
     onOpen: (BodyMeasurement) -> Unit,
     onDelete: (BodyMeasurement) -> Unit,
     onSwipeDelete: (BodyMeasurement) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val swipe = rememberSwipeGroup()
-    var open by rememberSaveable { mutableStateOf(false) }
-    var all by rememberSaveable { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(220), label = "recordsFold")
-    val desc = s.records.asReversed()
-    val shown = if (all) desc else desc.take(20)
-    SectionCard(contentPadding = PaddingValues(0.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClickLabel = if (open) "收起" else "展开") { open = !open }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Text(
-                if (open) "${s.records.size} 条 · 长按删除" else "${s.records.size} 条",
-                style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                color = cs.onSurfaceVariant,
-            )
-            Icon(Icons.Default.ExpandMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp).size(22.dp).rotate(turn))
-        }
-        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column(Modifier.padding(bottom = 6.dp)) {
-                shown.forEachIndexed { i, m ->
-                    val prev = s.records.getOrNull(s.records.size - 2 - i)
-                    key(m.id) {
-                        if (i > 0) RowDivider(startIndent = 68.dp)
-                        SwipeActionsBox(
-                            key = recordKey(m.id),
-                            group = swipe,
-                            shape = RecordSwipeShape,
-                            onDelete = { onSwipeDelete(m) },
+    val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
+    val turn by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = if (reducedMotion) snap() else Motion.soft(),
+        label = "recordsFold",
+    )
+    val preview = desc.take(INITIAL_RECORDS_PREVIEW)
+    val cardShape = if (hasOverflow) {
+        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+    } else {
+        MaterialTheme.shapes.large
+    }
+    val style = glass
+
+    val cardModifier = if (LocalAmbient.current != null) {
+        Modifier.fillMaxWidth().glass(cardShape, style).clip(cardShape)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    val body: @Composable () -> Unit = {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(onClickLabel = if (open) "收起" else "展开", onClick = onToggleOpen)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    if (open) "${s.records.size} 条 · 长按删除" else "${s.records.size} 条",
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                )
+                Icon(
+                    Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp).size(22.dp).rotate(turn),
+                )
+            }
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+            ) {
+                Column(Modifier.padding(bottom = if (hasOverflow) 0.dp else 6.dp)) {
+                    preview.forEachIndexed { i, m ->
+                        val prev = s.records.getOrNull(s.records.size - 2 - i)
+                        key(m.id) {
+                            if (i > 0) RowDivider(startIndent = 68.dp)
+                            SwipeActionsBox(
+                                key = recordKey(m.id),
+                                group = swipe,
+                                shape = RecordSwipeShape,
+                                onDelete = { onSwipeDelete(m) },
+                            ) {
+                                RecordRow(m, prev, s.profile, onClick = { onOpen(m) }, onLongClick = { onDelete(m) })
+                            }
+                        }
+                    }
+                    if (!showAll && desc.size > preview.size) {
+                        val moreSource = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .heightIn(min = 48.dp)
+                                .pressScale(moreSource, 0.98f)
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.tertiary.copy(alpha = if (dark) 0.16f else 0.09f))
+                                .clickable(
+                                    interactionSource = moreSource,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onShowAll,
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            RecordRow(m, prev, s.profile, onClick = { onOpen(m) }, onLongClick = { onDelete(m) })
+                            Text(
+                                "显示全部 ${desc.size} 条",
+                                style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.tertiary,
+                            )
                         }
                     }
                 }
-                if (!all && desc.size > shown.size) {
-                    TextButton(onClick = { all = true }, modifier = Modifier.fillMaxWidth()) { Text("显示全部 ${desc.size} 条") }
-                }
             }
+        }
+    }
+
+    if (LocalAmbient.current != null) {
+        Box(cardModifier) { body() }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = cardShape,
+            color = cs.surfaceContainer,
+            border = BorderStroke(0.75.dp, style.cardOutline),
+        ) { body() }
+    }
+}
+
+/** Virtualized continuation row rendered lazily inside [LazyColumn] when >15 records are expanded. */
+@Composable
+private fun OverflowRecordItem(
+    m: BodyMeasurement,
+    prev: BodyMeasurement?,
+    profile: HealthProfile?,
+    isLast: Boolean,
+    swipe: SwipeGroup,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    onSwipeDelete: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val style = glass
+    val shape = if (isLast) {
+        RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    } else {
+        RectangleShape
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = if (isLast) 12.dp else 0.dp)
+            .clip(shape)
+            .background(if (LocalAmbient.current != null) style.fill else cs.surfaceContainer)
+            .padding(bottom = if (isLast) 6.dp else 0.dp),
+    ) {
+        RowDivider(startIndent = 68.dp)
+        SwipeActionsBox(
+            key = recordKey(m.id),
+            group = swipe,
+            shape = RecordSwipeShape,
+            onDelete = onSwipeDelete,
+        ) {
+            RecordRow(m, prev, profile, onClick = onOpen, onLongClick = onDelete)
         }
     }
 }
@@ -1080,13 +1351,20 @@ private fun RecordsCard(
 private fun recordKey(id: String) = "health:$id"
 
 @Composable
-private fun RecordRow(m: BodyMeasurement, prev: BodyMeasurement?, profile: HealthProfile?, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun RecordRow(
+    m: BodyMeasurement,
+    prev: BodyMeasurement?,
+    profile: HealthProfile?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val d = LocalDate.parse(m.date)
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1113,7 +1391,15 @@ private fun RecordRow(m: BodyMeasurement, prev: BodyMeasurement?, profile: Healt
                 profile?.let { Health.bmi(m.weightG, it.heightMm) }?.let { "BMI ${Health.bmiText(it)}" },
                 m.note,
             ).joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (prev != null) {
             val delta = m.weightG - prev.weightG
@@ -1125,22 +1411,56 @@ private fun RecordRow(m: BodyMeasurement, prev: BodyMeasurement?, profile: Healt
     }
 }
 
+/**
+ * Clean clickable profile banner using a soft-tinted ocean-blue pill chip instead of a competing
+ * filled primary button under [HealthHero].
+ */
 @Composable
 private fun ProfileBanner(onProfile: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val badgeShape = RoundedCornerShape(12.dp)
     SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), onClick = onProfile) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconTile(Icons.Outlined.ManageAccounts, cs.tertiary, size = 34.dp)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(badgeShape)
+                    .background(cs.tertiary.copy(alpha = if (dark) 0.20f else 0.12f))
+                    .border(0.65.dp, cs.tertiary.copy(alpha = if (dark) 0.36f else 0.24f), badgeShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.ManageAccounts, contentDescription = null, tint = cs.tertiary, modifier = Modifier.size(20.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("完善健康档案", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
                 Text("补充身高生日后显示 BMI、分级与目标", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
-            Button(
-                onClick = onProfile,
-                shape = RoundedCornerShape(50),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.tertiary.copy(alpha = if (dark) 0.18f else 0.11f))
+                    .border(0.6.dp, cs.tertiary.copy(alpha = 0.28f), RoundedCornerShape(50))
+                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text("填写档案", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "填写档案",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.tertiary,
+                )
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = cs.tertiary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
@@ -1166,10 +1486,20 @@ private fun EmptyHealth(onRecord: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "称一次，记下体重（有体脂秤就加上体脂率），这里会画出变化曲线。没称的日子空着就好。",
-                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(20.dp))
-            PrimaryActionButton(Icons.Outlined.MonitorWeight, "记录第一次测量", onRecord)
+            PrimaryActionButton(
+                Icons.Outlined.MonitorWeight,
+                "记录第一次测量",
+                onRecord,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.tertiary,
+                    contentColor = cs.onTertiary,
+                ),
+            )
         }
     }
 }

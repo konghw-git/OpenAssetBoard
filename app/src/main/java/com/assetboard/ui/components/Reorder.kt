@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -75,7 +77,7 @@ class ReorderState internal constructor(
     private val haptic: HapticFeedback,
     private val nestArm: Float,
     private val nestMax: Float,
-    private val maxSpeed: Float,
+    private val maxSpeedPxPerSec: Float,
 ) {
     var dragging by mutableStateOf<Any?>(null)
         private set
@@ -98,7 +100,11 @@ class ReorderState internal constructor(
     internal var stickyKey: Any? = null
     private var scroller: Job? = null
     private var settler: Job? = null
+    private var stackJob: Job? = null
     private val settle = Animatable(0f)
+    private val stackAnim = Animatable(0f)
+    /** Smooth 0..1 fan-out progress for multi-select carried cards peeking under the dragged card. */
+    val stackProgress: Float get() = stackAnim.value
     /** The finger's travel since the pick-up. */
     private var travel by mutableFloatStateOf(0f)
     /** Where the row's slot was at the pick-up, and where it was last seen laid out. */
@@ -153,6 +159,11 @@ class ReorderState internal constructor(
         nestInto = null
         dragging = key
         onStart(key)
+        stackJob?.cancel()
+        stackJob = scope.launch {
+            stackAnim.snapTo(0f)
+            stackAnim.animateTo(1f, Motion.snappy())
+        }
         scroller?.cancel()
         scroller = scope.launch { autoScroll() }
     }
@@ -173,6 +184,8 @@ class ReorderState internal constructor(
     internal fun end(cancelled: Boolean = false) {
         val key = dragging ?: return
         scroller?.cancel()
+        stackJob?.cancel()
+        stackJob = scope.launch { stackAnim.animateTo(0f, Motion.soft()) }
         // A cancelled drag releases the row; it must never turn into a merge.
         val into = nestInto.takeUnless { cancelled }
         val from = offset
@@ -187,7 +200,7 @@ class ReorderState internal constructor(
             settling = key
             settler = scope.launch {
                 settle.snapTo(from)
-                settle.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+                settle.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow))
                 settling = null
             }
         }
@@ -254,14 +267,18 @@ class ReorderState internal constructor(
     }
 
     /**
-     * Scrolls while the finger is near an edge, faster the nearer it is and the longer it waits
-     * there, but never so far that the dragged row's slot leaves the screen: the slot catches up
-     * through moves, one per frame, and the scroll waits for it.
+     * Scrolls while the finger is near an edge using real frame delta `dt` so 60Hz and 120Hz
+     * screens scroll at identical physical speed, never taking the dragged row's slot off screen.
      */
     private suspend fun autoScroll() {
-        var waited = 0
+        var lastNanos = 0L
+        var dwellSeconds = 0f
         while (scope.isActive) {
-            withFrameNanos { }
+            val dt = withFrameNanos { now ->
+                val elapsed = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = now
+                elapsed
+            }
             val key = dragging ?: return
             val info = list.layoutInfo
             val me = info.visibleItemsInfo.firstOrNull { it.key == key } ?: continue
@@ -278,13 +295,17 @@ class ReorderState internal constructor(
                 else -> 0f
             }.coerceIn(-1f, 1f)
             if (pull == 0f) {
-                waited = 0
+                dwellSeconds = 0f
             } else {
-                waited++
-                var speed = pull * maxSpeed * (0.35f + 0.65f * (waited / 40f).coerceAtMost(1f))
-                speed = if (speed < 0) maxOf(speed, -(info.viewportEndOffset - me.offset - 1f).coerceAtLeast(0f))
-                else minOf(speed, (me.offset + me.size - info.viewportStartOffset - 1f).coerceAtLeast(0f))
-                if (speed != 0f) list.scrollBy(speed)
+                dwellSeconds += dt
+                val ramp = 0.35f + 0.65f * (dwellSeconds / 0.64f).coerceAtMost(1f)
+                var stepPx = pull * maxSpeedPxPerSec * ramp * dt
+                stepPx = if (stepPx < 0f) {
+                    maxOf(stepPx, -(info.viewportEndOffset - me.offset - 1f).coerceAtLeast(0f))
+                } else {
+                    minOf(stepPx, (me.offset + me.size - info.viewportStartOffset - 1f).coerceAtLeast(0f))
+                }
+                if (stepPx != 0f) list.scrollBy(stepPx)
             }
             swapIfCrossed()
             updateNest()
@@ -295,19 +316,31 @@ class ReorderState internal constructor(
 private const val CLICK_AFTER_RELEASE_NS = 300_000_000L
 
 /**
- * The rows carried along with a held one, peeking out under it as a little stack: up to two
- * cards, each a little narrower and lower. [side] and [top] are the held card's inset in the
- * row, [corner] its corner radius.
+ * The rows carried along with a held one, peeking out under it as a neat layered stack: up to two
+ * cards, each slightly narrower and lower with a subtle hairline rim.
  */
 fun DrawScope.stackUnder(carried: Int, color: Color, side: Float, top: Float, corner: Float) {
     val n = minOf(carried, 2)
+    val rimStroke = Stroke(0.65.dp.toPx())
     for (k in n downTo 1) {
-        val inset = side + 10.dp.toPx() * k
+        val inset = side + 9.dp.toPx() * k
+        val dy = top + 5.dp.toPx() * k
+        val w = (size.width - inset * 2).coerceAtLeast(0f)
+        val h = (size.height - top * 2).coerceAtLeast(0f)
+        if (w <= 0f || h <= 0f) continue
+        val cr = CornerRadius(corner)
         drawRoundRect(
-            color.copy(alpha = 0.10f + 0.06f * (n - k)),
-            topLeft = Offset(inset, top + 5.dp.toPx() * k),
-            size = Size(size.width - inset * 2, size.height - top * 2),
-            cornerRadius = CornerRadius(corner),
+            color.copy(alpha = 0.11f + 0.06f * (n - k)),
+            topLeft = Offset(inset, dy),
+            size = Size(w, h),
+            cornerRadius = cr,
+        )
+        drawRoundRect(
+            color.copy(alpha = 0.24f + 0.08f * (n - k)),
+            topLeft = Offset(inset, dy),
+            size = Size(w, h),
+            cornerRadius = cr,
+            style = rimStroke,
         )
     }
 }
@@ -318,15 +351,15 @@ fun CarryBadge(text: String, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     Text(
         text,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
         fontWeight = FontWeight.SemiBold,
-        color = cs.onPrimary,
+        color = contrastingInkOn(cs.primary),
         maxLines = 1,
         modifier = modifier
             .shadow(4.dp, RoundedCornerShape(50))
             .clip(RoundedCornerShape(50))
             .background(cs.primary)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .padding(horizontal = 9.dp, vertical = 2.5.dp),
     )
 }
 
@@ -356,9 +389,9 @@ fun rememberReorderState(
     val slop = with(density) { 10.dp.toPx() }
     val nestArm = with(density) { NestArm.toPx() }
     val nestMax = with(density) { NestMax.toPx() }
-    val maxSpeed = with(density) { 9.dp.toPx() }
+    val maxSpeedPxPerSec = with(density) { 440.dp.toPx() }
     val haptic = LocalHapticFeedback.current
-    val state = remember(list) { ReorderState(list, scope, edge, slop, haptic, nestArm, nestMax, maxSpeed) }
+    val state = remember(list) { ReorderState(list, scope, edge, slop, haptic, nestArm, nestMax, maxSpeedPxPerSec) }
     val move by rememberUpdatedState(onMove)
     val drop by rememberUpdatedState(onDrop)
     val hold by rememberUpdatedState(onHold)
@@ -393,13 +426,33 @@ fun Modifier.reorderable(state: ReorderState, key: Any, enabled: Boolean = true)
         )
     }
 
-/** Press and drag [key]'s dedicated handle to reorder it immediately without waiting for a long press. */
+/**
+ * Press and drag [key]'s dedicated handle to reorder it without waiting for a long press.
+ * Waits for vertical travel past half of touchSlop before claiming the gesture so taps and
+ * incidental horizontal swipes near the right edge are never hijacked.
+ */
 fun Modifier.reorderableHandle(state: ReorderState, key: Any, enabled: Boolean = true): Modifier =
     if (!enabled) this else pointerInput(state, key) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
-            state.start(key, down.position)
+            val verticalThreshold = viewConfiguration.touchSlop * 0.5f
+            val horizontalBail = viewConfiguration.touchSlop
+            var pending = Offset.Zero
+            var started = false
+            while (!started) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                pending += change.positionChange()
+                if (abs(pending.y) >= verticalThreshold) {
+                    change.consume()
+                    state.start(key, down.position)
+                    state.drag(pending.x, pending.y)
+                    started = true
+                } else if (abs(pending.x) > horizontalBail && abs(pending.y) < verticalThreshold) {
+                    return@awaitEachGesture
+                }
+            }
             var finished = false
             try {
                 while (true) {

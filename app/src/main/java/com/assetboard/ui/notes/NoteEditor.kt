@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,7 +54,7 @@ import androidx.compose.material.icons.outlined.Toc
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -104,9 +106,20 @@ import com.assetboard.domain.Dates
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdown.Kind
 import com.assetboard.domain.notes.NoteMarkdownEdit
+import com.assetboard.ui.components.DelayedFocusEffect
 import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.LocalBackdrop
+import com.assetboard.ui.components.RowDivider
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
+import com.assetboard.ui.components.frosted
 import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.verticalScrollWithIndicator
+import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -163,22 +176,36 @@ fun NoteEditor(
             }
         }
     }
-    LaunchedEffect(session, editing, autoFocus) {
-        if (editing && (autoFocus || onRequestEdit != null)) {
+
+    // New notes wait ~260ms for the push transition to settle before raising the keyboard;
+    // existing notes focus immediately when the user taps 编辑 or taps the reading body.
+    var initialNewNoteFocusPending by remember(session) { mutableStateOf(autoFocus) }
+    DelayedFocusEffect(
+        focusRequester = focus,
+        enabled = editing && initialNewNoteFocusPending,
+        onFocused = {
+            initialNewNoteFocusPending = false
+            keyboard?.show()
+        },
+    )
+    LaunchedEffect(session, editing, initialNewNoteFocusPending) {
+        if (editing && !initialNewNoteFocusPending) {
             runCatching { focus.requestFocus() }
             keyboard?.show()
         }
     }
-    LaunchedEffect(state.focused, value.selection.start, state.layout, scrollState.viewportSize, bottomInset) {
+
+    LaunchedEffect(state.focused, value.selection.start, value.selection.end, state.layout, scrollState.viewportSize, bottomInset) {
         if (!state.focused) return@LaunchedEffect
         val layout = state.layout ?: return@LaunchedEffect
         val textLen = value.text.length
         if (layout.layoutInput.text.length != textLen || scrollState.viewportSize <= 0) return@LaunchedEffect
-        val safeOffset = value.selection.start.coerceIn(0, textLen)
+        val safeOffset = value.selection.end.coerceIn(0, textLen)
+        val cursorRect = runCatching { layout.getCursorRect(safeOffset) }.getOrNull()
         val lineIndex = layout.getLineForOffset(safeOffset)
         val baseY = editorTop + textTop + with(density) { 8.dp.toPx() }
-        val lineTop = baseY + layout.getLineTop(lineIndex)
-        val lineBottom = baseY + layout.getLineBottom(lineIndex)
+        val lineTop = baseY + (cursorRect?.top ?: layout.getLineTop(lineIndex))
+        val lineBottom = baseY + (cursorRect?.bottom ?: layout.getLineBottom(lineIndex))
         val clearanceBottom = with(density) { (bottomInset + 24.dp).toPx() }
         val clearanceTop = with(density) { 16.dp.toPx() }
         val visibleBottom = scrollState.value + scrollState.viewportSize - clearanceBottom
@@ -193,18 +220,32 @@ fun NoteEditor(
         }
     }
 
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { editorTop = it.positionInParent().y.roundToInt() }) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { editorTop = it.positionInParent().y.roundToInt() },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         if (status == NoteSession.Status.UNSAVED) {
-            Surface(color = cs.errorContainer, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val warnShape = MaterialTheme.shapes.large
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(warnShape, glass, cs.error.copy(alpha = 0.12f))
+                    .border(0.75.dp, cs.error.copy(alpha = 0.30f), warnShape)
+                    .clip(warnShape),
+            ) {
+                Row(Modifier.padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "无法保存，请先复制内容", color = cs.onErrorContainer, fontWeight = FontWeight.SemiBold,
+                        "无法保存，请先复制内容",
+                        color = cs.error,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = {
                         context.getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText("笔记", value.text))
-                    }) { Text("复制全部") }
+                    }) { Text("复制全部", color = cs.error, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -243,7 +284,11 @@ internal fun LocalSaveStatus(dirty: Boolean, savedAt: Long?, hasText: Boolean) {
         hasText -> "已存本机"
         else -> "输入后自动保存"
     }
-    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 /** Single-row horizontally scrollable `#tag` suggestions shown above [NoteFormatBar] while typing `#`. */
@@ -255,11 +300,13 @@ fun TagSuggestionBar(
 ) {
     val cs = MaterialTheme.colorScheme
     val rowScroll = rememberScrollState()
+    val barShape = RoundedCornerShape(16.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(14.dp), glass, elevation = 8.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .frosted(LocalBackdrop.current, barShape, glass, elevation = 10.dp)
+            .clip(barShape)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -280,26 +327,35 @@ fun TagSuggestionBar(
                 val source = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .height(32.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(cs.primary.copy(alpha = 0.11f))
                         .focusProperties { canFocus = false }
                         .clickable(
                             interactionSource = source,
                             indication = ripple(bounded = true),
                             role = Role.Button,
                             onClick = { onPick(tag) },
-                        )
-                        .padding(horizontal = 11.dp),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "#$tag",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        Modifier
+                            .height(32.dp)
+                            .pressScale(source, 0.94f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = 0.12f))
+                            .border(0.6.dp, cs.primary.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "#$tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -314,6 +370,7 @@ fun NoteFormatBar(
     onAi: (AiAction) -> Unit = {},
     aiBusy: AiAction? = null,
     onOutline: (() -> Unit)? = null,
+    showUndoRedo: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
     val doc = state.document()
@@ -322,11 +379,13 @@ fun NoteFormatBar(
         NoteMarkdown.activeInlines(doc, state.value.selection.start)
     }
     val rowScroll = rememberScrollState()
+    val barShape = RoundedCornerShape(16.dp)
     Row(
         modifier
             .fillMaxWidth()
             .testTag("note-format-bar")
-            .glass(RoundedCornerShape(16.dp), glass, elevation = 12.dp)
+            .frosted(LocalBackdrop.current, barShape, glass, elevation = 12.dp)
+            .clip(barShape)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -352,8 +411,10 @@ fun NoteFormatBar(
             FormatButton(Icons.Outlined.HorizontalRule, "分割线", "分割线", line.kind == Kind.DIVIDER) { state.format(Format.DIVIDER) }
             FormatButton(Icons.Outlined.FormatIndentIncrease, "增加缩进", "增加缩进", false) { state.format(Format.INDENT) }
             FormatButton(Icons.Outlined.FormatIndentDecrease, "减少缩进", "减少缩进", false) { state.format(Format.OUTDENT) }
-            FormatButton(Icons.Outlined.Undo, "撤销", "撤销上一步", false, enabled = state.canUndo) { state.undo() }
-            FormatButton(Icons.Outlined.Redo, "重做", "重做被撤销的一步", false, enabled = state.canRedo) { state.redo() }
+            if (showUndoRedo) {
+                FormatButton(Icons.Outlined.Undo, "撤销", "撤销上一步", false, enabled = state.canUndo) { state.undo() }
+                FormatButton(Icons.Outlined.Redo, "重做", "重做被撤销的一步", false, enabled = state.canRedo) { state.redo() }
+            }
             onOutline?.let {
                 FormatButton(Icons.Outlined.Toc, "大纲", "大纲：按标题跳转，也可以用 AI 整理全文结构", false, onClick = it)
             }
@@ -363,7 +424,7 @@ fun NoteFormatBar(
                 .padding(horizontal = 4.dp)
                 .width(0.5.dp)
                 .height(24.dp)
-                .background(cs.outline.copy(alpha = 0.18f)),
+                .background(cs.outline.copy(alpha = 0.22f)),
         )
         AiMenuButton(aiBusy = aiBusy, onAi = onAi)
     }
@@ -393,13 +454,19 @@ private fun TooltippedButton(
     // hide the new tip early.
     var tipJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     Box(
-        Modifier.width(size).height(48.dp).clip(MaterialTheme.shapes.small)
+        Modifier
+            .width(size)
+            .height(48.dp)
+            .then(if (enabled) Modifier.pressScale(source, 0.92f) else Modifier)
+            .clip(MaterialTheme.shapes.small)
             .background(if (active) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
             .focusProperties { canFocus = false }
             .semantics { selected = active }
             .combinedClickable(
-                interactionSource = source, indication = ripple(bounded = true), enabled = enabled,
-                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = source,
+                indication = ripple(bounded = true),
+                enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -438,7 +505,11 @@ private fun HeadingButton(text: String, label: String, tip: String, active: Bool
     val cs = MaterialTheme.colorScheme
     TooltippedButton(tip, size = size, active = active, onClick = onClick) {
         Box(Modifier.semantics { contentDescription = label }) {
-            Text(text, style = MaterialTheme.typography.labelLarge, color = if (active) cs.primary else cs.onSurfaceVariant)
+            Text(
+                text,
+                style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                color = if (active) cs.primary else cs.onSurfaceVariant,
+            )
         }
     }
 }
@@ -472,9 +543,10 @@ private fun AiMenuButton(
     onAi: (AiAction) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     var menuOpen by remember { mutableStateOf(false) }
     val busy = aiBusy != null
-    val pulse = if (busy) {
+    val pulse = if (busy && !reducedMotion) {
         val transition = rememberInfiniteTransition(label = "aiBusy")
         transition.animateFloat(
             initialValue = 0.55f,
@@ -505,8 +577,10 @@ private fun AiMenuButton(
             Row(
                 Modifier
                     .height(34.dp)
+                    .then(if (!busy) Modifier.pressScale(source, 0.93f) else Modifier)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(if (busy) cs.primary.copy(alpha = 0.22f * pulse) else cs.primary.copy(alpha = 0.11f))
+                    .background(if (busy) cs.primary.copy(alpha = 0.22f * pulse) else cs.primary.copy(alpha = 0.12f))
+                    .border(0.6.dp, cs.primary.copy(alpha = 0.24f), RoundedCornerShape(11.dp))
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -528,7 +602,8 @@ private fun AiMenuButton(
         DropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            containerColor = cs.surfaceContainer,
         ) {
             AiMenuItem(
                 icon = Icons.Outlined.AutoFixHigh,
@@ -591,19 +666,22 @@ private fun AiMenuItem(
     )
 }
 
-/** The outline's way in while reading: a small glass pill above the tab bar's spot. */
+/** The outline's way in while reading: a frosted glass pill floating above the note text. */
 @Composable
 fun NoteOutlinePill(onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
+    val pillShape = RoundedCornerShape(50)
     Row(
-        Modifier.height(48.dp)
-            .glass(RoundedCornerShape(50), glass, elevation = 8.dp)
-            .clip(RoundedCornerShape(50))
+        Modifier
+            .height(48.dp)
+            .pressScale(source, 0.95f)
+            .frosted(LocalBackdrop.current, pillShape, glass, elevation = 10.dp)
+            .clip(pillShape)
             .focusProperties { canFocus = false }
             .semantics { contentDescription = "大纲" }
             .clickable(interactionSource = source, indication = ripple(bounded = true), onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Outlined.Toc, null, tint = cs.primary, modifier = Modifier.size(17.dp))
@@ -613,6 +691,7 @@ fun NoteOutlinePill(onClick: () -> Unit) {
 }
 
 /** The document's structure: its headings, and a way to the first unfinished task. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoteOutlineSheet(
     doc: NoteMarkdown.Doc,
@@ -623,39 +702,38 @@ fun NoteOutlineSheet(
     aiBusy: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
-    GlassSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss, accent = cs.primary) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
         Column(
-            Modifier.fillMaxWidth().verticalScrollWithIndicator(rememberScrollState())
-                .padding(horizontal = 20.dp).padding(bottom = 18.dp).navigationBarsPadding(),
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 16.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("大纲", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        buildString {
-                            append("${doc.headings.size} 个小标题 · ${doc.wordCount} 字")
-                            if (doc.tasks.isNotEmpty()) append(" · 待办 ${doc.doneTasks}/${doc.tasks.size}")
-                        },
-                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                    )
-                }
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.10f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Outlined.Toc, null, tint = cs.primary, modifier = Modifier.size(22.dp))
-                }
-            }
+            SheetHeader(
+                title = "大纲",
+                subtitle = buildString {
+                    append("${doc.headings.size} 个小标题 · ${doc.wordCount} 字")
+                    if (doc.tasks.isNotEmpty()) append(" · 待办 ${doc.doneTasks}/${doc.tasks.size}")
+                },
+                icon = Icons.Outlined.Toc,
+                accent = cs.primary,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
             if (onOrganize != null || onSummarize != null) {
                 val aiShape = RoundedCornerShape(16.dp)
                 val canRun = doc.text.isNotBlank() && !aiBusy
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp)
                         .clip(aiShape)
                         .background(cs.primary.copy(alpha = 0.065f))
-                        .border(0.75.dp, cs.primary.copy(alpha = 0.16f), aiShape)
+                        .border(0.75.dp, cs.primary.copy(alpha = 0.18f), aiShape)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -677,7 +755,7 @@ fun NoteOutlineSheet(
                                 icon = Icons.Outlined.AutoAwesome,
                                 label = "AI提炼要点",
                                 enabled = canRun,
-                                onClick = onSummarize,
+                                onClick = { runAfterHide { onSummarize() } },
                             )
                         }
                         if (onOrganize != null) {
@@ -685,47 +763,60 @@ fun NoteOutlineSheet(
                                 icon = Icons.Outlined.AutoFixHigh,
                                 label = "AI整理大纲",
                                 enabled = canRun,
-                                onClick = onOrganize,
+                                onClick = { runAfterHide { onOrganize() } },
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
             if (doc.headings.isEmpty()) {
                 EmptyOutline()
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    doc.headings.forEach { heading -> OutlineRow(heading) { onJump(heading.offset) } }
+                SheetGroupCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
+                    doc.headings.forEachIndexed { idx, heading ->
+                        if (idx > 0) RowDivider(startIndent = (12 + (heading.level - 1) * 14).dp)
+                        OutlineRow(heading) { runAfterHide { onJump(heading.offset) } }
+                    }
                 }
             }
             if (doc.tasks.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = cs.outline.copy(alpha = 0.14f))
-                Spacer(Modifier.height(10.dp))
                 val first = doc.tasks.firstOrNull { !it.checked }
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = first != null) { first?.let { onJump(it.start) } }
-                        .padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(cs.primary.copy(alpha = 0.10f)),
-                        contentAlignment = Alignment.Center,
+                val taskSource = remember { MutableInteractionSource() }
+                SheetGroupCard(contentPadding = PaddingValues(4.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (first != null) Modifier.pressScale(taskSource, 0.985f) else Modifier)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(
+                                enabled = first != null,
+                                interactionSource = taskSource,
+                                indication = LocalIndication.current,
+                            ) { first?.let { runAfterHide { onJump(it.start) } } }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.CheckBox, null, tint = cs.primary, modifier = Modifier.size(17.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("待办 ${doc.doneTasks}/${doc.tasks.size}", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (first != null) "跳到第一条未完成" else "都完成了",
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                        )
-                    }
-                    if (first != null) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
+                        Box(
+                            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(cs.primary.copy(alpha = 0.11f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.CheckBox, null, tint = cs.primary, modifier = Modifier.size(17.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "待办 ${doc.doneTasks}/${doc.tasks.size}",
+                                style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
+                            )
+                            Text(
+                                if (first != null) "跳到第一条未完成" else "都完成了",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        if (first != null) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -739,34 +830,51 @@ private fun OutlineAiPill(icon: ImageVector, label: String, enabled: Boolean, on
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
     val tint = if (enabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f)
-    Row(
+    Box(
         Modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
-            .background(if (enabled) cs.primaryContainer.copy(alpha = 0.85f) else cs.surfaceContainerHigh)
-            .border(0.75.dp, if (enabled) cs.primary.copy(alpha = 0.28f) else cs.outlineVariant, shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = source,
                 indication = ripple(bounded = true),
                 role = Role.Button,
                 onClick = onClick,
-            )
-            .padding(horizontal = 13.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = if (enabled) cs.onPrimaryContainer else tint, maxLines = 1)
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .then(if (enabled) Modifier.pressScale(source, 0.95f) else Modifier)
+                .clip(shape)
+                .background(if (enabled) cs.primaryContainer.copy(alpha = 0.85f) else cs.surfaceContainerHigh)
+                .border(0.75.dp, if (enabled) cs.primary.copy(alpha = 0.28f) else cs.outlineVariant, shape)
+                .padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, color = if (enabled) cs.onPrimaryContainer else tint, maxLines = 1)
+        }
     }
 }
 
 @Composable
 private fun OutlineRow(heading: NoteMarkdown.Heading, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
-            .padding(start = (8 + (heading.level - 1) * 14).dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        Modifier
+            .fillMaxWidth()
+            .pressScale(source, 0.985f)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .padding(start = (10 + (heading.level - 1) * 14).dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -775,7 +883,7 @@ private fun OutlineRow(heading: NoteMarkdown.Heading, onClick: () -> Unit) {
         ) {
             Text(
                 "H${heading.level.coerceAtMost(6)}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                 color = cs.primary,
             )
         }
@@ -784,7 +892,8 @@ private fun OutlineRow(heading: NoteMarkdown.Heading, onClick: () -> Unit) {
             heading.text,
             style = if (heading.level <= 2) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
             fontWeight = if (heading.level <= 2) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.outline, modifier = Modifier.size(18.dp))
@@ -808,8 +917,10 @@ private fun EmptyOutline() {
         Text("还没有小标题", style = MaterialTheme.typography.titleMedium)
         Text(
             "用 AI 整理全文结构，或在工具栏设置标题。短笔记也可以直接阅读，无需强行分节。",
-            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, start = 16.dp, end = 16.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 4.dp, start = 16.dp, end = 16.dp),
         )
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -818,7 +929,9 @@ private fun EmptyOutline() {
                     it,
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                     color = cs.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(cs.surfaceContainerHigh)
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.surfaceContainerHigh)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }

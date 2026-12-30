@@ -1,15 +1,19 @@
 package com.assetboard.ui.health
 
-import com.assetboard.domain.AppClock
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,8 +65,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,7 +95,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,6 +107,7 @@ import com.assetboard.data.FoodEntry
 import com.assetboard.data.FoodUnit
 import com.assetboard.data.HealthProfile
 import com.assetboard.data.Sex
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.health.Energy
 import com.assetboard.domain.health.Health
 import com.assetboard.domain.todo.Recurrence
@@ -113,8 +120,7 @@ import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.LocalDust
-import com.assetboard.ui.components.LocalHideAmounts
-import com.assetboard.ui.components.MASKED
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.PullToCreateBox
 import com.assetboard.ui.components.RowDivider
@@ -123,17 +129,17 @@ import com.assetboard.ui.components.SwipeAction
 import com.assetboard.ui.components.SwipeActionsBox
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
-import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.appear
-import com.assetboard.ui.components.auroraSurface
+import com.assetboard.ui.components.dissolvable
+import com.assetboard.ui.components.glass
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.rememberPullToCreate
+import com.assetboard.ui.components.rememberReducedMotion
 import com.assetboard.ui.components.rememberSwipeGroup
 import com.assetboard.ui.components.scrollIndicator
-import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
-import com.assetboard.ui.theme.OnAurora
+import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -141,7 +147,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 
 /** Every entry, oldest first, with what the burn needs: the profile and the weigh-ins. */
 data class FoodState(val entries: List<FoodEntry>, val profile: HealthProfile?, val records: List<BodyMeasurement>) {
@@ -216,9 +221,9 @@ private fun foodShort(e: FoodEntry): String {
 }
 
 /**
- * What was eaten on a day, against what that day burned: the day's intake on a luminous frosted
- * glass hero, every entry folded neatly beneath, the macro & sodium breakdown, and a unified 7-day
- * bar chart with continuous resting-rate curve.
+ * What was eaten on a day, against what that day burned: warm-amber/emerald luminous hero,
+ * folded meal pills & expanded inset-grouped rows, macro & sodium breakdown, and 7-day bar chart
+ * with smooth continuous resting-rate curve.
  */
 @Composable
 fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () -> Unit = {}) {
@@ -235,8 +240,10 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
     var picking by rememberSaveable { mutableStateOf(false) }
     var profileOpen by rememberSaveable { mutableStateOf(false) }
     val day = LocalDate.parse(selected)
-    // Pulling the page down past its top is the hero's 记一笔.
     val pull = rememberPullToCreate(enabled = editing == null && !profileOpen) { editing = NEW }
+    val dust = LocalDust.current
+    val screenScope = rememberCoroutineScope()
+    val dustCell = with(LocalDensity.current) { 3.dp.toPx() }
 
     GlassScaffold(
         topBar = { FoodArtHeader(onBack = onBack, onPickDate = { picking = true }) },
@@ -249,7 +256,7 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
         }
         PullToCreateBox(pull, "下拉记一笔", "松手记一笔", Modifier.fillMaxSize().padding(padding), icon = Icons.Outlined.Restaurant) {
             FoodContent(
-                s, day, today, with(LocalDensity.current) { pull.pulled.toDp() },
+                s, day, today,
                 onSelect = { selected = it.toString() },
                 onRecord = { editing = NEW },
                 onOpen = { editing = it.id },
@@ -264,11 +271,7 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
     val s = state
     if (s != null) {
         editing?.let { id ->
-            val dust = LocalDust.current
-            val scope = rememberCoroutineScope()
-            val cell = with(LocalDensity.current) { 3.dp.toPx() }
             val existing = if (id == NEW) null else s.entries.firstOrNull { it.id == id }
-            // An entry gone while its sheet was open (an undo, a restore): nothing left to edit.
             val gone = id != NEW && existing == null
             LaunchedEffect(gone) { if (gone) editing = null }
             if (gone) return@let
@@ -278,11 +281,13 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
                 recent = s.recent,
                 onDismiss = { editing = null },
                 onSave = { draft -> vm.save(draft) { editing = null; selected = draft.date.toString() } },
-                // Deleted from its sheet, the entry's row still goes in dust, as a swiped one does.
+                // FoodEditSheet slides down smoothly before invoking onDelete; wait one frame after
+                // unmounting the sheet scrim so either the expanded row or folded pill dissolves cleanly.
                 onDelete = { e ->
                     editing = null
-                    scope.launch {
-                        dust?.dissolve(listOf("food:${e.id}"), cell = cell)
+                    screenScope.launch {
+                        withFrameNanos {}
+                        dust?.dissolve(listOf("food:${e.id}"), cell = dustCell)
                         vm.delete(e.id)
                     }
                 },
@@ -307,8 +312,6 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
 }
 
 private const val NEW = "new"
-
-/** How many things eaten before the sheet offers. */
 private const val RECENT_MAX = 30
 
 /** Editorial art top bar for Diet: glass back action + hand-drawn warm bowl/leaf doodle + serif "饮食" + calendar chip. */
@@ -378,7 +381,6 @@ private fun FoodDoodleIcon(modifier: Modifier = Modifier) {
         drawCircle(mint.copy(alpha = if (dark) 0.22f else 0.16f), w * 0.22f, Offset(w * 0.66f, h * 0.32f))
 
         val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        // Organic sketched bowl rim and belly.
         val bowl = Path().apply {
             moveTo(w * 0.16f, h * 0.52f)
             lineTo(w * 0.78f, h * 0.52f)
@@ -386,10 +388,8 @@ private fun FoodDoodleIcon(modifier: Modifier = Modifier) {
             cubicTo(w * 0.31f, h * 0.86f, w * 0.18f, h * 0.78f, w * 0.16f, h * 0.52f)
         }
         drawPath(bowl, color = ink, style = stroke)
-        // Foot base of bowl.
         drawLine(ink, Offset(w * 0.36f, h * 0.89f), Offset(w * 0.58f, h * 0.89f), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
 
-        // Tender leaf sprouting above the bowl.
         val leaf = Path().apply {
             moveTo(w * 0.46f, h * 0.50f)
             quadraticTo(w * 0.46f, h * 0.28f, w * 0.64f, h * 0.24f)
@@ -397,7 +397,6 @@ private fun FoodDoodleIcon(modifier: Modifier = Modifier) {
         }
         drawPath(leaf, color = mint, style = stroke)
 
-        // 4-point warm gold sparkle top-right.
         val sx = w * 0.82f
         val sy = h * 0.24f
         val sr = w * 0.10f
@@ -419,8 +418,6 @@ private fun FoodContent(
     s: FoodState,
     date: LocalDate,
     today: LocalDate,
-    /** The space a pull opens above the page. */
-    top: Dp,
     onSelect: (LocalDate) -> Unit,
     onRecord: () -> Unit,
     onOpen: (FoodEntry) -> Unit,
@@ -429,18 +426,53 @@ private fun FoodContent(
     onProfile: () -> Unit,
     onWeigh: () -> Unit,
 ) {
-    val day = remember(s, date) { s.day(date) }
+    val latestState by rememberUpdatedState(s)
     val barState = rememberLazyListState()
+    val reducedMotion = rememberReducedMotion()
     LazyColumn(
-        Modifier.fillMaxSize().scrollIndicator(barState), state = barState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top, bottom = 40.dp),
+        Modifier.fillMaxSize().scrollIndicator(barState),
+        state = barState,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Box(Modifier.appear(0)) { DayHero(s, day, today, onSelect, onRecord, onProfile, onWeigh) } }
-        item { Box(Modifier.appear(1)) { EntriesCard(day, today, onOpen, onDelete, onAgain) } }
-        if (day.totals.hasNutrients) item { Box(Modifier.appear(2)) { NutrientsCard(day) } }
-        item { Box(Modifier.appear(3)) { WeekCard(s, today, date, onSelect) } }
-        item {
+        item(key = "daySection") {
+            AnimatedContent(
+                targetState = date,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(60)) togetherWith fadeOut(tween(60))
+                    } else {
+                        val forward = targetState.isAfter(initialState)
+                        (
+                            slideInHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { w ->
+                                if (forward) w / 6 else -w / 6
+                            } + fadeIn(tween(Motion.SHORT))
+                            ).togetherWith(
+                            slideOutHorizontally(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { w ->
+                                if (forward) -w / 6 else w / 6
+                            } + fadeOut(tween(120)),
+                        ).using(SizeTransform(clip = false))
+                    }
+                },
+                label = "foodDateSwitch",
+            ) { targetDate ->
+                val activeState = latestState
+                val day = remember(activeState, targetDate) { activeState.day(targetDate) }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.appear(0)) { DayHero(activeState, day, today, onSelect, onRecord, onProfile, onWeigh) }
+                    Box(Modifier.appear(1)) { EntriesCard(day, today, onOpen, onDelete, onAgain) }
+                    AnimatedVisibility(
+                        visible = day.totals.hasNutrients,
+                        enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                        exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+                    ) {
+                        NutrientsCard(day)
+                    }
+                }
+            }
+        }
+        item(key = "weekCard") { Box(Modifier.appear(2)) { WeekCard(s, today, date, onSelect) } }
+        item(key = "disclaimer") {
             Text(
                 "基础代谢按 Mifflin-St Jeor 公式估算。优先采用当天或之前最近的体重，更早的日期采用首次称重。图中比较已记摄入与基础代谢，全天消耗还受活动等因素影响。",
                 style = MaterialTheme.typography.bodySmall,
@@ -460,8 +492,9 @@ private fun datePillLabel(d: LocalDate, today: LocalDate): String = when (d) {
 }
 
 /**
- * Luminous frosted glass day hero: date stepper + capsule "记一笔" CTA, bold tabular kcal readout,
- * tinted deficit/surplus status capsule, bounded resting-rate bar, and frosted BMR/weight sub-panes.
+ * Dedicated warm-amber & emerald clear luminous day hero surface (reserving `auroraSurface` strictly
+ * for net-worth assets): 48dp date stepper + capsule "记一笔" CTA, bold tabular kcal readout,
+ * deficit/surplus status capsule, bounded resting-rate bar, and frosted BMR/weight sub-panes.
  */
 @Composable
 private fun DayHero(
@@ -474,30 +507,47 @@ private fun DayHero(
     onWeigh: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
     val dark = cs.background.luminance() < 0.5f
-    val amberTint = cs.secondary
+    val amber = cs.secondary
+    val mint = cs.primary
+    val shape = MaterialTheme.shapes.extraLarge
+    val style = glass
+    val rimTop = if (dark) Color(0x42FFFFFF) else Color(0xF5FFFFFF)
+    val rimBottom = amber.copy(alpha = if (dark) 0.30f else 0.22f)
+
     Box(
         Modifier
             .fillMaxWidth()
-            .auroraSurface(MaterialTheme.shapes.extraLarge, aurora)
+            .glass(shape, style, elevation = 6.dp)
+            .clip(shape)
             .drawBehind {
-                val glowCenter = Offset(size.width * 0.88f, size.height * 0.14f)
-                val radius = size.width.coerceAtLeast(1f) * 0.78f
+                val topGlow = Offset(size.width * 0.88f, size.height * 0.12f)
+                val topRadius = size.width.coerceAtLeast(1f) * 0.82f
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(amberTint.copy(alpha = if (dark) 0.18f else 0.12f), Color.Transparent),
-                        glowCenter,
-                        radius,
+                        listOf(amber.copy(alpha = if (dark) 0.24f else 0.14f), Color.Transparent),
+                        topGlow,
+                        topRadius,
                     ),
-                    radius,
-                    glowCenter,
+                    topRadius,
+                    topGlow,
+                )
+                val lowGlow = Offset(size.width * 0.12f, size.height * 0.94f)
+                val lowRadius = size.width.coerceAtLeast(1f) * 0.68f
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(mint.copy(alpha = if (dark) 0.16f else 0.09f), Color.Transparent),
+                        lowGlow,
+                        lowRadius,
+                    ),
+                    lowRadius,
+                    lowGlow,
                 )
             }
+            .border(0.85.dp, Brush.linearGradient(listOf(rimTop, rimBottom)), shape)
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        OnAurora { DayHeroContent(s, day, today, onSelect, onRecord, onProfile, onWeigh) }
+        DayHeroContent(s, day, today, onSelect, onRecord, onProfile, onWeigh)
     }
 }
 
@@ -512,11 +562,10 @@ private fun DayHeroContent(
     onWeigh: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
     val dark = cs.background.luminance() < 0.5f
-    val hidden = LocalHideAmounts.current
-    val hairline = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101917).copy(alpha = 0.08f)
+    val hairline = if (dark) Color(0x1FFFFFFF) else cs.onSurface.copy(alpha = 0.08f)
+    val paneFill = if (dark) Color(0x18FFFFFF) else Color(0x85FFFFFF)
+    val paneRim = if (dark) Color(0x2EFFFFFF) else cs.secondary.copy(alpha = 0.22f)
     val intake = animatedCents(day.intakeCal)
     val isToday = day.date == today
     val canNext = day.date.isBefore(today)
@@ -528,47 +577,78 @@ private fun DayHeroContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Compact prev/next day stepper pill flanking the date.
+            // Prev/next day stepper with >=48dp touch targets around 32dp visual chips.
             Row(
                 Modifier
                     .weight(1f, fill = false)
                     .padding(end = 8.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(aurora.pane)
-                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                    .background(paneFill)
+                    .border(0.65.dp, paneRim, RoundedCornerShape(50)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val prevSource = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) { onSelect(day.date.minusDays(1)) },
+                        .clickable(
+                            interactionSource = prevSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                        ) { onSelect(day.date.minusDays(1)) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前一天", tint = extra.onHeroMuted, modifier = Modifier.size(18.dp))
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .pressScale(prevSource, 0.90f)
+                            .clip(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            "前一天",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
                 Text(
                     datePillLabel(day.date, today),
-                    color = extra.onHero,
+                    color = cs.onSurface,
                     style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
+                val nextSource = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = canNext, role = Role.Button) { onSelect(day.date.plusDays(1)) },
+                        .clickable(
+                            enabled = canNext,
+                            interactionSource = nextSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                        ) { onSelect(day.date.plusDays(1)) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        "后一天",
-                        tint = if (canNext) extra.onHeroMuted else extra.onHeroMuted.copy(alpha = 0.28f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .pressScale(nextSource, 0.90f)
+                            .clip(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            "后一天",
+                            tint = if (canNext) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
             PrimaryActionButton(
@@ -576,16 +656,16 @@ private fun DayHeroContent(
                 "记一笔",
                 onRecord,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (dark) Color(0xFFF0F6F8) else Color(0xFF15221F),
-                    contentColor = if (dark) Color(0xFF10191C) else Color.White,
+                    containerColor = cs.secondary,
+                    contentColor = cs.onSecondary,
                 ),
             )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                amount(Energy.kcal(intake)),
-                color = extra.onHero,
+                Energy.kcal(intake),
+                color = cs.onSurface,
                 style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
                 autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 38.sp),
                 maxLines = 1,
@@ -593,64 +673,78 @@ private fun DayHeroContent(
             )
             Text(
                 "kcal",
-                color = extra.onHeroMuted,
+                color = cs.secondary,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
             )
         }
         FlowRow(
-            Modifier.padding(top = 8.dp),
+            Modifier.padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val deficit = day.deficitCal
             val (statusText, statusDot) = when {
-                day.entries.isEmpty() -> (if (isToday) "今日暂无记录" else "当日暂无记录") to extra.onHeroMuted
+                day.entries.isEmpty() -> (if (isToday) "今日暂无记录" else "当日暂无记录") to cs.onSurfaceVariant
                 deficit == null -> (if (isToday) "今日已记 ${day.entries.size} 笔" else "当日已记 ${day.entries.size} 笔") to cs.secondary
-                deficit >= 0 -> ("缺口 ${amount(Energy.kcal(deficit))} kcal" + if (isToday) " · 截至现在" else "") to cs.primary
-                else -> ("超出 ${amount(Energy.kcal(-deficit))} kcal" + if (isToday) " · 截至现在" else "") to cs.secondary
+                deficit >= 0 -> ("缺口 ${Energy.kcal(deficit)} kcal" + if (isToday) " · 截至现在" else "") to cs.primary
+                else -> ("超出 ${Energy.kcal(-deficit)} kcal" + if (isToday) " · 截至现在" else "") to cs.secondary
             }
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(aurora.pane)
-                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .background(paneFill)
+                    .border(0.65.dp, paneRim, RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Dot(if (hidden) extra.onHeroMuted else statusDot, 6.dp)
-                Text(statusText, color = extra.onHero, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), maxLines = 1)
+                Dot(statusDot, 6.dp)
+                Text(statusText, color = cs.onSurface, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), maxLines = 1)
             }
             if (!isToday) {
-                Text(
-                    "回到今天",
-                    color = cs.secondary,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(cs.secondary.copy(alpha = if (dark) 0.20f else 0.12f))
-                        .clickable { onSelect(today) }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                val todaySource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            interactionSource = todaySource,
+                            indication = null,
+                            role = Role.Button,
+                        ) { onSelect(today) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "回到今天",
+                        color = cs.secondary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .pressScale(todaySource, 0.94f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.secondary.copy(alpha = if (dark) 0.22f else 0.13f))
+                            .border(0.6.dp, cs.secondary.copy(alpha = 0.30f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().height(0.65.dp).background(hairline))
         Spacer(Modifier.height(12.dp))
         if (burn != null) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     "已记摄入占基础代谢",
-                    color = extra.onHeroMuted,
+                    color = cs.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.weight(1f).padding(bottom = 2.dp),
                 )
                 Text(
-                    if (hidden) MASKED else "${(intake * 100 + burn.restingCal / 2) / burn.restingCal}%",
-                    color = extra.onHero,
+                    "${(intake * 100 + burn.restingCal / 2) / burn.restingCal}%",
+                    color = cs.onSurface,
                     style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -662,12 +756,16 @@ private fun DayHeroContent(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FrostedStatPane(
                     label = "基础代谢",
-                    value = "${amount(Energy.kcal(burn.restingCal))} kcal",
+                    value = "${Energy.kcal(burn.restingCal)} kcal",
+                    paneFill = paneFill,
+                    paneRim = paneRim,
                     modifier = Modifier.weight(1f),
                 )
                 FrostedStatPane(
                     label = "采用体重 · ${dayLabel(burn.weight.date, today)}",
-                    value = "${amount(Health.kg(burn.weight.weightG))} kg",
+                    value = "${Health.kg(burn.weight.weightG)} kg",
+                    paneFill = paneFill,
+                    paneRim = paneRim,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -680,21 +778,27 @@ private fun DayHeroContent(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(aurora.pane)
-                    .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+                    .background(paneFill)
+                    .border(0.65.dp, paneRim, RoundedCornerShape(14.dp))
                     .then(if (action != null) Modifier.clickable(onClick = action) else Modifier)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text,
-                    color = if (action != null) extra.onHero else extra.onHeroMuted,
+                    color = if (action != null) cs.onSurface else cs.onSurfaceVariant,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.weight(1f),
                 )
                 if (action != null) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = extra.onHeroMuted, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -702,36 +806,55 @@ private fun DayHeroContent(
 }
 
 @Composable
-private fun FrostedStatPane(label: String, value: String, modifier: Modifier = Modifier) {
-    val extra = AppTheme.extra
-    val aurora = extra.aurora
+private fun FrostedStatPane(
+    label: String,
+    value: String,
+    paneFill: Color,
+    paneRim: Color,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
     Column(
         modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(aurora.pane)
-            .border(0.65.dp, aurora.paneRim, RoundedCornerShape(14.dp))
+            .background(paneFill)
+            .border(0.65.dp, paneRim, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(label, color = extra.onHeroMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, color = extra.onHero, style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            label,
+            color = cs.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            value,
+            color = cs.onSurface,
+            style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 
 /**
- * Intake against the day's resting rate on one bounded track. The 7dp track sits centered inside a
- * 12dp container so the resting-rate tick never overflows outside its bounds.
+ * Intake against the day's resting rate on one bounded track, respecting [rememberReducedMotion].
  */
 @Composable
 private fun IntakeBar(intakeCal: Long, burnCal: Long) {
     val cs = MaterialTheme.colorScheme
-    val extra = AppTheme.extra
+    val reducedMotion = rememberReducedMotion()
     val top = maxOf(intakeCal, burnCal).coerceAtLeast(1).toFloat()
     val fill = intakeCal / top
     val mark = burnCal / top
     val over = intakeCal > burnCal
-    val shown = remember { Animatable(0f) }
-    LaunchedEffect(fill) { shown.animateTo(fill, tween(900, delayMillis = 160, easing = FastOutSlowInEasing)) }
+    val shown = remember { Animatable(if (reducedMotion) fill else 0f) }
+    LaunchedEffect(fill, reducedMotion) {
+        if (reducedMotion) shown.snapTo(fill)
+        else shown.animateTo(fill, tween(Motion.LONG, easing = Motion.Emphasized))
+    }
     val fillStart = if (over) cs.secondary.copy(alpha = 0.72f) else cs.primary.copy(alpha = 0.72f)
     val fillEnd = if (over) cs.secondary else cs.primary
     Box(
@@ -740,7 +863,7 @@ private fun IntakeBar(intakeCal: Long, burnCal: Long) {
             val topY = (size.height - trackH) / 2f
             val r = CornerRadius(trackH / 2f)
             drawRoundRect(
-                extra.onHero.copy(alpha = 0.12f),
+                cs.onSurface.copy(alpha = 0.12f),
                 topLeft = Offset(0f, topY),
                 size = Size(size.width, trackH),
                 cornerRadius = r,
@@ -757,7 +880,7 @@ private fun IntakeBar(intakeCal: Long, burnCal: Long) {
             if (mark < 1f) {
                 val x = (size.width * mark).coerceIn(1.dp.toPx(), size.width - 1.dp.toPx())
                 drawLine(
-                    extra.onHero.copy(alpha = 0.85f),
+                    cs.onSurface.copy(alpha = 0.85f),
                     Offset(x, 1.dp.toPx()),
                     Offset(x, size.height - 1.dp.toPx()),
                     strokeWidth = 2.dp.toPx(),
@@ -770,24 +893,31 @@ private fun IntakeBar(intakeCal: Long, burnCal: Long) {
 
 private val EntryActionShape = RoundedCornerShape(14.dp)
 
-/**
- * The day's entries folded neatly to warm meal tags until its header is tapped; expanded, rows sit
- * directly inside one clean inset-grouped SectionCard with hairline dividers, swipe-to-delete /
- * swipe-to-eat-again, and a tactile "再来" pill button.
- */
 @Composable
-private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -> Unit, onDelete: (FoodEntry) -> Unit, onAgain: (FoodEntry) -> Unit) {
+private fun EntriesCard(
+    day: Energy.Day,
+    today: LocalDate,
+    onOpen: (FoodEntry) -> Unit,
+    onDelete: (FoodEntry) -> Unit,
+    onAgain: (FoodEntry) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val swipe = rememberSwipeGroup()
     val again = if (day.date == today) "再来一份" else "记到今天"
     var open by rememberSaveable { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(220), label = "entriesFold")
+    val turn by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = if (reducedMotion) snap() else Motion.soft(),
+        label = "entriesFold",
+    )
     val any = day.entries.isNotEmpty()
     SectionCard(contentPadding = PaddingValues(0.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = 52.dp)
                 .then(if (any) Modifier.clickable(onClickLabel = if (open) "收起" else "展开") { open = !open } else Modifier)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -808,7 +938,7 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
             Spacer(Modifier.weight(1f))
             if (any) {
                 Text(
-                    if (day.intakeCal > 0L) "${amount(Energy.kcal(day.intakeCal))} kcal" else "未记热量",
+                    if (day.intakeCal > 0L) "${Energy.kcal(day.intakeCal)} kcal" else "未记热量",
                     style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
@@ -841,18 +971,21 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 previewItems.forEach { e ->
-                    Text(
-                        foodShort(e),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurface.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(cs.secondary.copy(alpha = if (dark) 0.14f else 0.08f))
-                            .border(0.5.dp, cs.secondary.copy(alpha = if (dark) 0.28f else 0.18f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    key(e.id) {
+                        Text(
+                            foodShort(e),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurface.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .dissolvable("food:${e.id}")
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.secondary.copy(alpha = if (dark) 0.14f else 0.08f))
+                                .border(0.5.dp, cs.secondary.copy(alpha = if (dark) 0.28f else 0.18f), RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 if (day.entries.size > previewItems.size) {
                     Text(
@@ -868,7 +1001,11 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
                 }
             }
         }
-        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(120)),
+        ) {
             Column(Modifier.padding(bottom = 6.dp)) {
                 Text(
                     "右滑$again · 左滑删除 · 点一下修改",
@@ -880,7 +1017,10 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
                     key(e.id) {
                         if (idx > 0) RowDivider(startIndent = 64.dp)
                         SwipeActionsBox(
-                            key = "food:${e.id}", group = swipe, shape = EntryActionShape, onDelete = { onDelete(e) },
+                            key = "food:${e.id}",
+                            group = swipe,
+                            shape = EntryActionShape,
+                            onDelete = { onDelete(e) },
                             actions = listOf(SwipeAction(again, Icons.Outlined.ContentCopy, cs.secondary) { onAgain(e) }),
                         ) {
                             EntryRow(e, onClick = { onOpen(e) }, onAgain = { onAgain(e) })
@@ -898,14 +1038,24 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
     val dark = cs.background.luminance() < 0.5f
     val againSource = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(11.dp))
-                .background(Brush.linearGradient(listOf(cs.secondary.copy(alpha = if (dark) 0.30f else 0.22f), cs.secondary.copy(alpha = if (dark) 0.14f else 0.09f)))),
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            cs.secondary.copy(alpha = if (dark) 0.30f else 0.22f),
+                            cs.secondary.copy(alpha = if (dark) 0.14f else 0.09f),
+                        ),
+                    ),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Text(e.name?.take(1) ?: "食", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = cs.secondary)
@@ -927,21 +1077,44 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(10.dp))
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val cal = Energy.energyOf(e)
-            if (cal > 0L || e.unit in FoodUnit.labelUnits) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(amount(Energy.kcal(cal)), style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
-                    Text(" kcal", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 1.dp))
-                }
-            } else {
+        Spacer(Modifier.width(8.dp))
+        val cal = Energy.energyOf(e)
+        if (cal > 0L || e.unit in FoodUnit.labelUnits) {
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    "未记热量",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.outline,
+                    Energy.kcal(cal),
+                    style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    " kcal",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 1.dp),
                 )
             }
+        } else {
+            Text(
+                "未记热量",
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.outline,
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        // Dedicated >=48dp touch area around "再来" capsule so quick taps never misclick into edit.
+        Box(
+            Modifier
+                .heightIn(min = 48.dp)
+                .width(56.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(
+                    interactionSource = againSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onAgain,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 "再来",
                 style = MaterialTheme.typography.labelSmall,
@@ -950,23 +1123,19 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
                 modifier = Modifier
                     .pressScale(againSource, 0.92f)
                     .clip(RoundedCornerShape(50))
-                    .background(cs.secondary.copy(alpha = if (dark) 0.18f else 0.11f))
-                    .clickable(interactionSource = againSource, indication = LocalIndication.current, onClick = onAgain)
-                    .padding(horizontal = 9.dp, vertical = 2.dp),
+                    .background(cs.secondary.copy(alpha = if (dark) 0.20f else 0.12f))
+                    .border(0.6.dp, cs.secondary.copy(alpha = 0.28f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
     }
 }
 
-/**
- * Protein, fat and carbohydrate as three balanced tinted macro cards beneath a stacked proportion
- * bar, plus an aligned sodium daily-reference row. Guards cleanly against sodium-only entries.
- */
 @Composable
 private fun NutrientsCard(day: Energy.Day) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
-    val hidden = LocalHideAmounts.current
+    val reducedMotion = rememberReducedMotion()
     val t = day.totals
     val parts = listOf(
         Triple("蛋白质", t.proteinMg, t.proteinMg * 4) to cs.primary,
@@ -975,8 +1144,11 @@ private fun NutrientsCard(day: Energy.Day) {
     )
     val hasMacros = t.proteinMg > 0 || t.fatMg > 0 || t.carbMg > 0
     val macroEnergy = parts.sumOf { it.first.third }.coerceAtLeast(1)
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(850, delayMillis = 160, easing = FastOutSlowInEasing)) }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(Motion.LONG, easing = Motion.Emphasized))
+    }
     SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("营养素", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -986,7 +1158,7 @@ private fun NutrientsCard(day: Energy.Day) {
         }
         if (hasMacros) {
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(reveal.value).height(7.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(reveal.value.coerceAtLeast(0.01f)).height(7.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 parts.filter { it.first.third > 0 }.forEach { (p, color) ->
                     Box(Modifier.weight(p.third.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color))
                 }
@@ -994,7 +1166,7 @@ private fun NutrientsCard(day: Energy.Day) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 parts.forEach { (p, color) ->
-                    val share = if (hidden) MASKED else "${(p.third * 100 + macroEnergy / 2) / macroEnergy}%"
+                    val share = "${(p.third * 100 + macroEnergy / 2) / macroEnergy}%"
                     Column(
                         Modifier
                             .weight(1f)
@@ -1006,7 +1178,13 @@ private fun NutrientsCard(day: Energy.Day) {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Dot(color, 6.dp)
-                            Text(p.first, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                p.first,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         Text(
                             "${Energy.grams(p.second)} g",
@@ -1038,7 +1216,12 @@ private fun NutrientsCard(day: Energy.Day) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("钠", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
                     Spacer(Modifier.width(8.dp))
-                    Text("${Energy.milligrams(t.sodiumMg)} mg", style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = sodiumTone, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${Energy.milligrams(t.sodiumMg)} mg",
+                        style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
+                        color = sodiumTone,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Spacer(Modifier.weight(1f))
                     Text("日参考 2,000 mg", style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant)
                 }
@@ -1050,7 +1233,8 @@ private fun NutrientsCard(day: Energy.Day) {
         if (t.partial) {
             Text(
                 "有几笔没填全营养素，这里只算填了的",
-                style = MaterialTheme.typography.labelSmall, color = cs.outline,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.outline,
                 modifier = Modifier.padding(start = 2.dp, top = 8.dp),
             )
         }
@@ -1058,24 +1242,27 @@ private fun NutrientsCard(day: Energy.Day) {
 }
 
 /**
- * Seven days around the selected day in ONE unified Canvas so the dashed resting-rate curve runs
- * continuously across all 7 days (even over unrecorded days), with week navigation arrows in header.
+ * Seven days around the selected day in one unified Canvas: >=11sp bar-top labels, >=48dp week
+ * navigation and day selector touch targets, and smooth monotone resting-rate curve.
  */
 @Composable
 private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSelect: (LocalDate) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val reducedMotion = rememberReducedMotion()
     val end = today.minusWeeks((today.toEpochDay() - selected.toEpochDay()).coerceAtLeast(0) / 7)
     val canNextWeek = end.isBefore(today)
     val days = remember(s, end) { (6 downTo 0).map { s.day(end.minusDays(it.toLong())) } }
-    // Only completed days inside the visible chart contribute to its comparison.
     val average = remember(s, end, today) {
         val current = end == today
         Energy.averageDeficit(if (current) today else end.plusDays(1), if (current) 6 else 7, s.entries, s.profile, s.records)
     }
     val top = days.maxOf { maxOf(it.intakeCal, it.burn?.restingCal ?: 0L) }.coerceAtLeast(1L)
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 150, easing = FastOutSlowInEasing)) }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else reveal.animateTo(1f, tween(Motion.LONG, easing = Motion.Emphasized))
+    }
     val bar = cs.secondary
     val level = cs.onSurfaceVariant
 
@@ -1089,53 +1276,58 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
                 Text(
                     when {
                         average == null -> "这段时间还没有可比较的完整日记录"
-                        average.first >= 0 -> "${average.second} 个已结束记录日，日均缺口 ${amount(Energy.kcal(average.first))} kcal"
-                        else -> "${average.second} 个已结束记录日，日均超出 ${amount(Energy.kcal(-average.first))} kcal"
+                        average.first >= 0 -> "${average.second} 个已结束记录日，日均缺口 ${Energy.kcal(average.first)} kcal"
+                        else -> "${average.second} 个已结束记录日，日均超出 ${Energy.kcal(-average.first)} kcal"
                     },
                     style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onSelect(selected.minusDays(7)) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一周", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                IconButton(onClick = { onSelect(selected.minusDays(7)) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一周", tint = cs.onSurfaceVariant, modifier = Modifier.size(21.dp))
                 }
                 IconButton(
                     onClick = { onSelect(minOf(selected.plusDays(7), today)) },
                     enabled = canNextWeek,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         "下一周",
                         tint = if (canNextWeek) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.28f),
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
-        // Kcal figures above the unified bar canvas.
+        // Kcal figures above the unified bar canvas (strictly >= 11.sp).
         Row(Modifier.fillMaxWidth()) {
             days.forEach { d ->
                 val on = d.date == selected
                 Box(
-                    Modifier.weight(1f).clickable { onSelect(d.date) }.padding(bottom = 4.dp),
+                    Modifier
+                        .weight(1f)
+                        .clickable { onSelect(d.date) }
+                        .padding(bottom = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (d.entries.isEmpty()) " " else amount(Energy.kcal(d.intakeCal)),
-                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                        if (d.entries.isEmpty()) " " else Energy.kcal(d.intakeCal),
+                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle).copy(
+                            fontSize = 11.sp,
+                            letterSpacing = (-0.25).sp,
+                        ),
                         color = if (on) cs.onSurface else cs.onSurfaceVariant,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 11.sp),
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
-        // Single unified Canvas so the resting-rate dashed curve flows seamlessly across all 7 days.
         Canvas(
             Modifier
                 .fillMaxWidth()
@@ -1154,7 +1346,6 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
             val barW = minOf(18.dp.toPx(), colW * 0.46f)
             val baseLineY = size.height - botPad
 
-            // Selected day column soft highlight.
             val selectedIndex = days.indexOfFirst { it.date == selected }
             if (selectedIndex >= 0) {
                 drawRoundRect(
@@ -1165,7 +1356,6 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
                 )
             }
 
-            // Capsule bars per day.
             days.forEachIndexed { i, d ->
                 val cx = colW * i + colW / 2f
                 val on = d.date == selected
@@ -1184,30 +1374,27 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
                         cornerRadius = CornerRadius(barW / 2f),
                     )
                     if (on) {
-                        drawCircle(Color.White.copy(alpha = 0.85f), 2.dp.toPx(), Offset(cx, topY + minOf(barW / 2f, barH / 2f)))
+                        drawCircle(Color(0xD9FFFFFF), 2.dp.toPx(), Offset(cx, topY + minOf(barW / 2f, barH / 2f)))
                     }
                 }
             }
 
-            // Continuous dashed resting-rate line running uninterrupted across all 7 days.
-            val burnPath = Path()
-            var started = false
-            days.forEachIndexed { i, d ->
-                val b = d.burn ?: return@forEachIndexed
-                val y = baseLineY - chartH * b.restingCal / top
-                val x = when (i) {
-                    0 -> 2.dp.toPx()
-                    days.lastIndex -> size.width - 2.dp.toPx()
-                    else -> colW * i + colW / 2f
-                }
-                if (!started) {
-                    burnPath.moveTo(x, y)
-                    started = true
-                } else {
-                    burnPath.lineTo(x, y)
+            // Smooth monotone cubic dashed resting-rate curve across all 7 days.
+            val canvasWidth = size.width
+            val burnCoords = buildList {
+                days.forEachIndexed { i, d ->
+                    val b = d.burn ?: return@forEachIndexed
+                    val y = baseLineY - chartH * b.restingCal / top
+                    val x = when (i) {
+                        0 -> 2.dp.toPx()
+                        days.lastIndex -> canvasWidth - 2.dp.toPx()
+                        else -> colW * i + colW / 2f
+                    }
+                    add(Offset(x, y))
                 }
             }
-            if (started) {
+            if (burnCoords.isNotEmpty()) {
+                val burnPath = buildMonotoneCubicPath(burnCoords)
                 drawPath(
                     path = burnPath,
                     color = level.copy(alpha = 0.78f),
@@ -1219,31 +1406,39 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
                 )
             }
         }
-        // Day-of-week pills below the canvas.
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        // Day-of-week pills below the canvas (>=48dp touch height, >=11sp font size).
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
             days.forEach { d ->
                 val on = d.date == selected
                 Box(
                     Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (on) bar.copy(alpha = if (dark) 0.22f else 0.14f) else Color.Transparent)
-                        .clickable { onSelect(d.date) }
-                        .padding(vertical = 4.dp),
+                        .clickable { onSelect(d.date) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        if (d.date == today) "今天" else Recurrence.weekName(d.date.dayOfWeek).removePrefix("周"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (on) bar else cs.onSurfaceVariant,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 11.sp),
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (on) bar.copy(alpha = if (dark) 0.22f else 0.14f) else Color.Transparent)
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (d.date == today) "今天" else Recurrence.weekName(d.date.dayOfWeek).removePrefix("周"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = if (on) bar else cs.onSurfaceVariant,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(width = 10.dp, height = 10.dp).clip(RoundedCornerShape(50)).background(bar))

@@ -11,7 +11,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import com.assetboard.data.DeckMode
 import com.assetboard.data.ThemeMode
 import com.assetboard.ui.components.CardDeckContent
 import com.assetboard.ui.components.DeckCard
@@ -59,7 +58,6 @@ class DeckListModeTest {
                     onPick = { picks += it }, onDismiss = {},
                     onRename = { renames += it }, onDelete = { deletes += it }, onReorder = { orders += it },
                     undoEvents = undoEvents, onUndo = onUndo,
-                    rememberedMode = DeckMode.LIST,
                 )
             }
         }

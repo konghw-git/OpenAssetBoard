@@ -5,39 +5,31 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.round
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,32 +38,51 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.zIndex
 import com.assetboard.data.ChecklistItem
 import com.assetboard.data.ExtractPlacement
+import com.assetboard.ui.components.Motion
+import com.assetboard.ui.components.glass
+import com.assetboard.ui.components.rememberReducedMotion
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal data class ChecklistDrop(val todoId: String, val beforeId: String?)
 
@@ -81,6 +92,16 @@ internal data class ChecklistExtractDrop(
     val indicatorY: Float? = null,
     val indicatorLeft: Float = 0f,
     val indicatorRight: Float = 0f,
+)
+
+internal data class ChecklistSettling(
+    val item: ChecklistItem,
+    val bounds: Rect,
+    val fromRootTopLeft: Offset,
+    val toRootTopLeft: Offset,
+    val toScale: Float,
+    val extracting: Boolean,
+    val activeBorder: Boolean,
 )
 
 internal val LocalChecklistDrag = staticCompositionLocalOf<ChecklistDragState?> { null }
@@ -94,6 +115,8 @@ internal class ChecklistDragState(
     private val edgeBand: Float,
     private val parentTopBand: Float,
     private val indicatorPad: Float,
+    private val dragSlop: Float,
+    private val maxScrollPxPerSec: Float,
 ) {
     var item by mutableStateOf<ChecklistItem?>(null)
         private set
@@ -104,6 +127,12 @@ internal class ChecklistDragState(
     /** Non-null when releasing now extracts the held item into a standalone todo (at [ChecklistExtractDrop.placement]). */
     var extract by mutableStateOf<ChecklistExtractDrop?>(null)
         private set
+    /** Visual-only post-drop settling snapshot (~150ms scale/fade exit after synchronous persistence). */
+    var settling by mutableStateOf<ChecklistSettling?>(null)
+        private set
+    private val settleAnim = Animatable(0f)
+    val settleProgress: Float get() = settleAnim.value
+    var reducedMotion: Boolean = false
     var originalBounds = Rect.Zero
         private set
     var grab = Offset.Zero
@@ -123,9 +152,19 @@ internal class ChecklistDragState(
     var onExtract: (String, ExtractPlacement?) -> Unit = { _, _ -> }
     var onStart: () -> Unit = {}
     var scroll: suspend (Float) -> Unit = {}
+
+    private var startPointer = Offset.Zero
+    private var movedPastSlop = false
     private var scroller: Job? = null
+    private var settleJob: Job? = null
     private var releasedAt = 0L
     private var released: String? = null
+
+    fun cancelSettling() {
+        settleJob?.cancel()
+        settleJob = null
+        settling = null
+    }
 
     fun ownsClick(id: String) = item?.id == id || (released == id && System.nanoTime() - releasedAt < 300_000_000L)
 
@@ -135,29 +174,46 @@ internal class ChecklistDragState(
 
     fun start(source: ChecklistItem, point: Offset) {
         originalBounds = rows[source.id] ?: return
+        cancelSettling()
         item = source
+        startPointer = point
         pointer = point
+        movedPastSlop = false
+        drop = null
+        extract = null
         grab = point - originalBounds.topLeft
         onStart()
         haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-        updateTarget()
+        scroller?.cancel()
         scroller = scope.launch {
+            var lastNanos = 0L
             while (isActive && item != null) {
-                withFrameNanos { }
+                val dtSec = withFrameNanos { now ->
+                    val dt = if (lastNanos == 0L) (1f / 60f) else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    lastNanos = now
+                    dt
+                }
+                if (!movedPastSlop) continue
                 val bounds = viewport ?: continue
-                val speed = when {
+                val factor = when {
                     pointer.x !in bounds.left..bounds.right -> 0f
-                    pointer.y < bounds.top + edge -> -((bounds.top + edge - pointer.y) / edge).coerceIn(0f, 1f) * 18f
-                    pointer.y > bounds.bottom - edge -> ((pointer.y - bounds.bottom + edge) / edge).coerceIn(0f, 1f) * 18f
+                    pointer.y < bounds.top + edge -> -((bounds.top + edge - pointer.y) / edge).coerceIn(0f, 1f)
+                    pointer.y > bounds.bottom - edge -> ((pointer.y - bounds.bottom + edge) / edge).coerceIn(0f, 1f)
                     else -> 0f
                 }
-                if (speed != 0f) scroll(speed)
+                if (factor != 0f) scroll(factor * maxScrollPxPerSec * dtSec)
                 updateTarget()
             }
         }
     }
 
-    fun move(point: Offset) { pointer = point; updateTarget() }
+    fun move(point: Offset) {
+        pointer = point
+        if (!movedPastSlop && (point - startPointer).getDistance() >= dragSlop) {
+            movedPastSlop = true
+        }
+        updateTarget()
+    }
 
     private fun applyExtract(next: ChecklistExtractDrop) {
         val prev = extract
@@ -240,6 +296,13 @@ internal class ChecklistDragState(
 
     private fun updateTarget() {
         val held = item ?: return
+        // Require a deliberate movement threshold past long-press pickup so a static press near a
+        // card edge never accidentally extracts a checklist item into a standalone todo.
+        if (!movedPastSlop) {
+            extract = null
+            drop = null
+            return
+        }
         val visibleCards = cards.entries
             .filter { (id, _) -> id in allowed }
             .sortedBy { it.value.top }
@@ -287,21 +350,61 @@ internal class ChecklistDragState(
 
     fun finish(cancelled: Boolean) {
         val held = item ?: return
+        val wasMoved = movedPastSlop
         val target = drop
         val letsGo = extract
+        val fromRootTopLeft = pointer - grab
+        val bounds = originalBounds
         scroller?.cancel()
         released = held.id
         releasedAt = System.nanoTime()
         item = null
+        movedPastSlop = false
         drop = null
         extract = null
-        if (!cancelled && held.todoId in allowed) {
-            if (letsGo != null) {
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                onExtract(held.id, letsGo.placement)
-            } else if (target != null && target.todoId in allowed) {
-                if (target.todoId != held.todoId) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                onMove(held.id, target.todoId, target.beforeId)
+        val validAction = !cancelled && wasMoved && held.todoId in allowed
+        val didExtract = validAction && letsGo != null
+        val didMove = validAction && !didExtract && target != null && target.todoId in allowed
+        if (didExtract) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onExtract(held.id, letsGo!!.placement)
+        } else if (didMove) {
+            if (target!!.todoId != held.todoId) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onMove(held.id, target.todoId, target.beforeId)
+        }
+        if (!reducedMotion && wasMoved) {
+            val vp = viewport
+            fun inViewport(r: Rect): Boolean = vp == null || (r.bottom >= vp.top && r.top <= vp.bottom)
+            val toRootTopLeft = when {
+                didExtract -> letsGo?.indicatorY?.let { y ->
+                    Offset(letsGo.indicatorLeft, y - bounds.height * 0.5f)
+                } ?: fromRootTopLeft
+                didMove -> rows[held.id]?.takeIf(::inViewport)?.topLeft
+                    ?: cards[target!!.todoId]?.takeIf(::inViewport)?.let {
+                        Offset(it.left, (it.bottom - bounds.height).coerceAtLeast(it.top))
+                    }
+                    ?: fromRootTopLeft
+                else -> rows[held.id]?.takeIf(::inViewport)?.topLeft ?: fromRootTopLeft
+            }
+            val toScale = when {
+                didExtract -> 0.94f
+                didMove -> 0.97f
+                else -> 0.92f
+            }
+            settleJob?.cancel()
+            settling = ChecklistSettling(
+                item = held,
+                bounds = bounds,
+                fromRootTopLeft = fromRootTopLeft,
+                toRootTopLeft = toRootTopLeft,
+                toScale = toScale,
+                extracting = didExtract,
+                activeBorder = didExtract || (didMove && target!!.todoId != held.todoId),
+            )
+            settleJob = scope.launch {
+                settleAnim.snapTo(0f)
+                settleAnim.animateTo(1f, tween(durationMillis = Motion.SHORT, easing = Motion.Emphasized))
+                settling = null
             }
         }
     }
@@ -327,8 +430,22 @@ internal fun rememberChecklistDragState(
     val edgeBand = with(density) { 12.dp.toPx() }
     val parentTopBand = with(density) { 8.dp.toPx() }
     val indicatorPad = with(density) { 4.dp.toPx() }
-    val state = remember { ChecklistDragState(scope, haptic, edge, edgeBand, parentTopBand, indicatorPad) }
+    val dragSlop = with(density) { 6.dp.toPx() }
+    val maxScrollPxPerSec = with(density) { 540.dp.toPx() }
+    val state = remember {
+        ChecklistDragState(
+            scope = scope,
+            haptic = haptic,
+            edge = edge,
+            edgeBand = edgeBand,
+            parentTopBand = parentTopBand,
+            indicatorPad = indicatorPad,
+            dragSlop = dragSlop,
+            maxScrollPxPerSec = maxScrollPxPerSec,
+        )
+    }
     state.items = remember(items) { items.associateBy { it.id } }
+    state.reducedMotion = rememberReducedMotion()
     state.todoTitles = todoTitles
     state.todoSections = todoSections
     state.overrideSection = overrideSection
@@ -338,7 +455,12 @@ internal fun rememberChecklistDragState(
     state.onStart = onStart
     state.onMove = onMove
     state.onExtract = onExtract
-    DisposableEffect(state) { onDispose { state.finish(cancelled = true) } }
+    DisposableEffect(state) {
+        onDispose {
+            state.finish(cancelled = true)
+            state.cancelSettling()
+        }
+    }
     return state
 }
 
@@ -372,7 +494,8 @@ internal fun Modifier.checklistDragHost(state: ChecklistDragState): Modifier =
         }
     }
 
-internal fun Modifier.checklistViewport(state: ChecklistDragState): Modifier = onGloballyPositioned { state.viewport = it.boundsInRoot() }
+internal fun Modifier.checklistViewport(state: ChecklistDragState): Modifier =
+    onGloballyPositioned { state.viewport = it.boundsInRoot() }
 
 /** Card bounds decide the destination; the rows inside make room where the item would land. */
 internal fun Modifier.checklistTarget(todoId: String): Modifier = composed {
@@ -384,8 +507,7 @@ internal fun Modifier.checklistTarget(todoId: String): Modifier = composed {
 /**
  * [items] of [todoId] as they would stand if the held item were let go now: gone from the card
  * it left, and in at the drop, where its row shows as an empty slot. The other rows slide out of
- * its way ([slideToPlace]), the way todo cards trade places. The drop is read from where rows are
- * laid out, gap included, so the gap only moves on once the finger passes the next row's middle.
+ * its way ([slideToPlace]), the way todo cards trade places.
  */
 internal fun ChecklistDragState?.preview(todoId: String, items: List<ChecklistItem>): List<ChecklistItem> {
     val held = this?.item ?: return items
@@ -403,18 +525,26 @@ internal fun ChecklistDragState?.preview(todoId: String, items: List<ChecklistIt
  */
 internal fun Modifier.slideToPlace(): Modifier = composed {
     val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotion()
     var target by remember { mutableStateOf<IntOffset?>(null) }
     val anim = remember { Animatable(IntOffset.Zero, IntOffset.VectorConverter) }
     onPlaced { c ->
         val at = c.positionInParent().round()
         val was = target
         target = at
-        if (was != null && was != at) {
+        if (was != null && was != at && !reducedMotion) {
             // Start from where the row is drawn now, so a slide interrupted mid-way stays smooth.
             val from = anim.value + (was - at)
             scope.launch {
                 anim.snapTo(from)
-                anim.animateTo(IntOffset.Zero, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold))
+                anim.animateTo(
+                    IntOffset.Zero,
+                    spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow,
+                        visibilityThreshold = IntOffset.VisibilityThreshold,
+                    ),
+                )
             }
         }
     }.offset { anim.value }
@@ -436,11 +566,15 @@ internal fun Modifier.checklistRow(item: ChecklistItem, handle: Boolean = true):
         // The held item's slot, where it will land: a dashed outline over a faint tint.
         val inset = 1.dp.toPx()
         drawRoundRect(
-            color.copy(alpha = 0.08f), topLeft = Offset(inset, inset), size = Size(size.width - inset * 2, size.height - inset * 2),
+            color.copy(alpha = 0.08f),
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = CornerRadius(10.dp.toPx()),
         )
         drawRoundRect(
-            color.copy(alpha = 0.55f), topLeft = Offset(inset, inset), size = Size(size.width - inset * 2, size.height - inset * 2),
+            color.copy(alpha = 0.55f),
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = CornerRadius(10.dp.toPx()),
             style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
         )
@@ -453,76 +587,148 @@ internal fun Modifier.checklistHandle(id: String): Modifier = composed {
 }
 
 /**
- * The held item, lifted off the list under the finger: the same node and strip as on the card,
- * a little larger and casting a shadow. Morphs its check emblem and shows a concise status pill
- * when poised to extract into a standalone todo or move into another todo's checklist.
+ * The held checklist item, lifted off the list under the finger on a clean Liquid Glass surface,
+ * wearing its authentic [CheckNodeShape] (or morphing into a [CheckSquircleShape] todo emblem when
+ * poised to extract into a standalone todo).
  */
 @Composable
 internal fun ChecklistDragPreview(state: ChecklistDragState) {
-    val item = state.item ?: return
+    val activeItem = state.item
+    val snap = if (activeItem == null) state.settling else null
+    val item = activeItem ?: snap?.item ?: return
+    val isSettling = snap != null
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(12.dp)
+    val reducedMotion = rememberReducedMotion()
+    val shape = RoundedCornerShape(14.dp)
     val cs = MaterialTheme.colorScheme
-    val lift = remember(item.id) { Animatable(0f) }
-    LaunchedEffect(item.id) { lift.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow)) }
-    val extracting = state.extract != null
-    val targetTodoId = state.drop?.todoId?.takeIf { it != item.todoId }
+    val dark = cs.background.luminance() < 0.5f
+    val glassStyle = glass
+    val lift = remember(item.id) { Animatable(if (reducedMotion || isSettling) 1f else 0f) }
+    LaunchedEffect(item.id, reducedMotion, isSettling) {
+        if (reducedMotion || isSettling) lift.snapTo(1f)
+        else lift.animateTo(1f, Motion.snappy())
+    }
+    val settleP = if (isSettling) state.settleProgress else 0f
+    val bounds = snap?.bounds ?: state.originalBounds
+    val extracting = snap?.extracting ?: (state.extract != null)
+    val targetTodoId = if (isSettling) null else state.drop?.todoId?.takeIf { it != item.todoId }
     val targetTitle = targetTodoId?.let { state.todoTitles[it]?.take(10) }
-    val activeBorder = extracting || targetTodoId != null
-    val emblemShape = if (extracting) CheckSquircleShape else CircleShape
+    val activeBorder = snap?.activeBorder ?: (extracting || targetTodoId != null)
+    val emblemShape = if (extracting) CheckSquircleShape else CheckNodeShape
 
-    val cardTop = state.pointer - state.grab - state.hostOrigin
-    val hint = when {
-        extracting -> if (state.extract?.indicatorY != null) "松手，在此变成独立待办" else "松手，变成独立待办"
-        targetTodoId != null -> if (targetTitle != null) "移入「$targetTitle」" else "移入该待办"
-        else -> null
+    val cardTop = if (snap != null) {
+        val rootTopLeft = snap.fromRootTopLeft + (snap.toRootTopLeft - snap.fromRootTopLeft) * settleP
+        rootTopLeft - state.hostOrigin
+    } else {
+        state.pointer - state.grab - state.hostOrigin
+    }
+    val hint = if (isSettling) {
+        null
+    } else {
+        when {
+            extracting -> if (state.extract?.indicatorY != null) "松手，在此变成独立待办" else "松手，变成独立待办"
+            targetTodoId != null -> if (targetTitle != null) "移入「$targetTitle」" else "移入该待办"
+            else -> null
+        }
     }
     val topClearancePx = with(density) { 56.dp.toPx() }
     val badgeAboveOffsetPx = with(density) { 30.dp.toPx() }
     val badgeBelowGapPx = with(density) { 6.dp.toPx() }
     val badgeInsetXPx = with(density) { 12.dp.toPx() }
 
+    val surfaceFill = glassStyle.floatFill.copy(alpha = (glassStyle.floatFill.alpha + 0.10f).coerceAtMost(0.97f))
+    val borderColor = if (activeBorder) {
+        cs.primary.copy(alpha = if (dark) 0.82f else 0.72f)
+    } else {
+        cs.primary.copy(alpha = if (dark) 0.42f else 0.34f)
+    }
+    val shadowElev = if (isSettling) {
+        16.dp * (1f - settleP * 0.7f)
+    } else {
+        8.dp + 8.dp * lift.value
+    }
+
     Row(
         Modifier
             .zIndex(10f)
+            .then(if (isSettling) Modifier.clearAndSetSemantics {} else Modifier)
             .offset { IntOffset(cardTop.x.roundToInt(), cardTop.y.roundToInt()) }
-            .width(with(density) { state.originalBounds.width.toDp() })
+            .width(with(density) { bounds.width.toDp() })
             .graphicsLayer {
-                val s = 1f + 0.04f * lift.value
-                scaleX = s; scaleY = s
-                rotationZ = -1.2f * lift.value
+                if (snap != null) {
+                    val s = 1.035f + (snap.toScale - 1.035f) * settleP
+                    scaleX = s
+                    scaleY = s
+                    rotationZ = -1.0f * (1f - settleP)
+                    alpha = (1f - settleP).coerceIn(0f, 1f)
+                } else if (!reducedMotion) {
+                    val s = 1f + 0.035f * lift.value
+                    scaleX = s
+                    scaleY = s
+                    rotationZ = -1.0f * lift.value
+                }
             }
-            .shadow(6.dp + 10.dp * lift.value, shape, spotColor = cs.primary.copy(alpha = 0.4f))
-            .background(cs.surfaceContainerHigh, shape)
-            .border(if (activeBorder) 1.2.dp else 1.dp, cs.primary.copy(alpha = if (activeBorder) 0.78f else 0.35f), shape)
-            .heightIn(min = with(density) { state.originalBounds.height.toDp() })
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .shadow(
+                shadowElev,
+                shape,
+                ambientColor = cs.primary.copy(alpha = 0.25f),
+                spotColor = cs.primary.copy(alpha = 0.38f),
+            )
+            .clip(shape)
+            .background(surfaceFill)
+            .drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (dark) 0.08f else 0.35f),
+                        0.5f to Color.Transparent,
+                    ),
+                )
+            }
+            .border(if (activeBorder) 1.25.dp else 0.85.dp, borderColor, shape)
+            .heightIn(min = with(density) { bounds.height.toDp() })
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val showChecked = item.done && !extracting
         Box(
             Modifier
-                .size(if (extracting) 15.dp else 14.dp)
+                .size(if (extracting) 16.dp else 14.5.dp)
                 .clip(emblemShape)
+                .background(
+                    when {
+                        showChecked -> cs.primary
+                        extracting -> cs.primary.copy(alpha = 0.12f)
+                        else -> cs.surfaceContainerHighest.copy(alpha = 0.45f)
+                    },
+                )
                 .border(
-                    if (extracting) 1.6.dp else 1.4.dp,
-                    if (extracting || item.done) cs.primary else cs.outline,
-                    emblemShape,
+                    width = if (showChecked) 0.dp else if (extracting) 1.6.dp else 1.4.dp,
+                    color = if (showChecked) Color.Transparent else if (extracting) cs.primary else cs.outline,
+                    shape = emblemShape,
                 ),
-        )
-        Spacer(Modifier.width(12.dp))
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showChecked) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
+            }
+        }
+        Spacer(Modifier.width(11.dp))
         Text(
-            item.text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            textDecoration = if (item.done) TextDecoration.LineThrough else null,
+            item.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textDecoration = if (item.done && !extracting) TextDecoration.LineThrough else null,
         )
     }
     if (hint != null) {
-        // Prefer placing the pill above the dragged row so fingers and the bottom nav bar never cover it;
-        // flip below when near the top of the screen so it stays clear of the status bar.
         val badgeY = if (cardTop.y > topClearancePx) {
             cardTop.y - badgeAboveOffsetPx
         } else {
-            cardTop.y + state.originalBounds.height + badgeBelowGapPx
+            cardTop.y + bounds.height + badgeBelowGapPx
         }
+        val pillShape = RoundedCornerShape(50)
         Text(
             hint,
             style = MaterialTheme.typography.labelMedium,
@@ -532,10 +738,11 @@ internal fun ChecklistDragPreview(state: ChecklistDragState) {
             modifier = Modifier
                 .zIndex(11f)
                 .offset { IntOffset((cardTop.x + badgeInsetXPx).roundToInt(), badgeY.roundToInt()) }
-                .shadow(4.dp, RoundedCornerShape(50))
-                .clip(RoundedCornerShape(50))
+                .shadow(6.dp, pillShape, spotColor = cs.primary.copy(alpha = 0.35f))
+                .clip(pillShape)
                 .background(cs.primary)
-                .padding(horizontal = 10.dp, vertical = 3.dp),
+                .border(0.65.dp, Color.White.copy(alpha = if (dark) 0.22f else 0.34f), pillShape)
+                .padding(horizontal = 11.dp, vertical = 3.5.dp),
         )
     }
 }
@@ -555,9 +762,11 @@ internal fun ChecklistExtractIndicator(state: ChecklistDragState) {
     if (widthPx <= 0f) return
     val relX = target.indicatorLeft - state.hostOrigin.x
     val relY = rawY - state.hostOrigin.y
+    val reducedMotion = rememberReducedMotion()
     val animY = remember { Animatable(relY) }
-    LaunchedEffect(relY) {
-        animY.animateTo(relY, spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium))
+    LaunchedEffect(relY, reducedMotion) {
+        if (reducedMotion) animY.snapTo(relY)
+        else animY.animateTo(relY, Motion.snappy())
     }
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current

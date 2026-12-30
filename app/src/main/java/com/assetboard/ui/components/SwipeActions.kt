@@ -262,7 +262,7 @@ fun SwipeActionsBox(
                     onDelta = ::dragBy,
                     onStop = ::stopped,
                 )
-                .dissolvable(key),
+                .dissolvable(key, active = abs(x) > 0.5f || dragging),
         ) {
             CompositionLocalProvider(LocalSwipeAtRest provides atRest) { content() }
             // While open, a tap on the card closes it instead of opening the item.
@@ -347,7 +347,7 @@ private fun DeleteAction(x: Float, open: Float, armed: Boolean, shape: RoundedCo
 
 @Composable
 private fun ActionButton(label: String, icon: ImageVector, color: Color, shape: RoundedCornerShape, modifier: Modifier, iconScale: Float = 1f, iconOnly: Boolean = false, onClick: () -> Unit) {
-    val on = Color.White
+    val on = contrastingInkOn(color)
     Box(
         modifier
             .clip(shape)

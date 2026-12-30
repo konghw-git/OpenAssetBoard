@@ -1,21 +1,28 @@
 package com.assetboard.ui.todo
 
 import com.assetboard.domain.todo.Deadline
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -65,10 +74,11 @@ import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -108,6 +118,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -158,20 +169,28 @@ import com.assetboard.ui.components.DustHost
 import com.assetboard.ui.components.DustState
 import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.FieldShape
+import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalDust
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.PrimaryActionButton
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
+import com.assetboard.ui.components.SheetGroupCard
+import com.assetboard.ui.components.SheetHeader
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
+import com.assetboard.ui.components.contrastingInkOn
 import com.assetboard.ui.components.dissolvable
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
+import com.assetboard.ui.components.rememberReducedMotion
+import com.assetboard.ui.components.rememberSheetAction
+import com.assetboard.ui.components.rememberSheetDismiss
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
@@ -360,8 +379,11 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     // The detail is usually a sheet, a window over the app's dust overlay: it has dust of its own.
     val dust = remember { DustState() }
     DisposableEffect(vm) { onDispose { vm.flush(container) } }
+    // Retain the last non-null todo while a smooth sheet dismiss animation runs after deletion.
+    var retainedTodo by remember(todoId) { mutableStateOf<Todo?>(null) }
+    state.todo?.let { retainedTodo = it }
     LaunchedEffect(state.loaded, state.todo) { if (state.loaded && state.todo == null) onClose() }
-    val t = state.todo ?: return
+    val t = state.todo ?: retainedTodo ?: return
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     var menu by remember { mutableStateOf(false) }
@@ -491,6 +513,8 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                         .weight(1f, fill = false)
                         .checklistViewport(checklistDrag)
                         .verticalScrollWithIndicator(detailScroll)
+                        .imePadding()
+                        .then(if (inSheet) Modifier.navigationBarsPadding() else Modifier)
                         .padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -677,8 +701,14 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                             RowDivider(60.dp)
                             ListRow(
                                 title = "重要",
+                                modifier = Modifier.toggleable(
+                                    value = t.important,
+                                    enabled = editable,
+                                    role = Role.Switch,
+                                    onValueChange = { vm.setImportant(it) },
+                                ),
                                 leading = { DetailIconBadge(Icons.Default.Flag, cs.error) },
-                                trailing = { Switch(t.important, { vm.setImportant(it) }, enabled = editable) },
+                                trailing = { Switch(t.important, null, enabled = editable) },
                                 chevron = false,
                             )
                         }
@@ -856,103 +886,123 @@ private fun TodoDetailArtHeader(
     }
     val sparkColor = if (dark) AppTheme.extra.gilded.spark else cs.secondary
     val inkColor = cs.primary
+    val fontScale = LocalDensity.current.fontScale
+    val compactTitle = fontScale >= 1.2f
 
-    Row(
-        Modifier
+    Layout(
+        modifier = Modifier
             .fillMaxWidth()
             .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HeaderAction(
-            icon = if (inSheet) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
-            description = if (inSheet) "关闭" else "返回",
-            onClick = onLeave,
-        )
-        Row(
-            Modifier.weight(1f).padding(start = 4.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DetailDoodleEmblem(
-                important = important,
-                repeat = repeat,
-                done = done,
-                record = record,
-                accent = accent,
-                dark = dark,
-            )
-            Spacer(Modifier.width(8.dp))
-            Row(verticalAlignment = Alignment.Top, modifier = Modifier.weight(1f, fill = false)) {
-                Text(
-                    text = if (record) "完成记录" else "待办详情",
-                    style = TextStyle(
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.1.sp,
-                        brush = titleBrush,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .semantics { heading() }
-                        .drawBehind {
-                            val w = size.width
-                            val h = size.height
-                            val strokeH = 4.dp.toPx()
-                            val baseY = h - 1.dp.toPx()
-                            val brushPath = Path().apply {
-                                moveTo(-1.dp.toPx(), baseY)
-                                quadraticTo(w * 0.45f, baseY - strokeH * 0.55f, w + 3.dp.toPx(), baseY - strokeH * 0.8f)
-                                quadraticTo(w * 0.48f, baseY + strokeH * 0.35f, -1.dp.toPx(), baseY + strokeH * 0.25f)
-                                close()
-                            }
-                            drawPath(
-                                path = brushPath,
-                                brush = Brush.horizontalGradient(
-                                    0f to inkColor.copy(alpha = if (dark) 0.24f else 0.19f),
-                                    0.65f to inkColor.copy(alpha = if (dark) 0.12f else 0.09f),
-                                    1f to Color.Transparent,
-                                    startX = 0f,
-                                    endX = w + 3.dp.toPx(),
-                                ),
-                            )
-                        },
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HeaderAction(
+                    icon = if (inSheet) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                    description = if (inSheet) "关闭" else "返回",
+                    onClick = onLeave,
                 )
-                Canvas(Modifier.padding(start = 1.5.dp, top = 2.dp).size(5.dp)) {
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    val r = 1.9.dp.toPx()
-                    val star = Path().apply {
-                        moveTo(cx, cy - r)
-                        quadraticTo(cx, cy, cx + r, cy)
-                        quadraticTo(cx, cy, cx, cy + r)
-                        quadraticTo(cx, cy, cx - r, cy)
-                        quadraticTo(cx, cy, cx, cy - r)
-                        close()
-                    }
-                    drawPath(star, sparkColor)
-                }
-            }
-        }
-        if (editable) {
-            SaveReturnPill(onClick = onSaveReturn)
-        }
-        Box {
-            HeaderAction(Icons.Default.MoreVert, "更多", onClick = { onMenuToggle(true) })
-            DropdownMenu(menuOpen, { onMenuToggle(false) }, shape = RoundedCornerShape(18.dp)) {
-                if (canSkip) {
-                    DropdownMenuItem(
-                        text = { Text("跳过本期") },
-                        leadingIcon = { Icon(Icons.Outlined.SkipNext, null) },
-                        onClick = onSkip,
+                Spacer(Modifier.width(2.dp))
+                DetailDoodleEmblem(
+                    important = important,
+                    repeat = repeat,
+                    done = done,
+                    record = record,
+                    accent = accent,
+                    dark = dark,
+                )
+                Spacer(Modifier.width(7.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = if (record) "完成记录" else "待办详情",
+                        style = TextStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontSize = if (compactTitle) 17.sp else 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = if (compactTitle) 0.5.sp else 1.0.sp,
+                            brush = titleBrush,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .semantics { heading() }
+                            .drawBehind {
+                                val w = size.width
+                                val h = size.height
+                                val strokeH = 4.dp.toPx()
+                                val baseY = h - 1.dp.toPx()
+                                val brushPath = Path().apply {
+                                    moveTo(-1.dp.toPx(), baseY)
+                                    quadraticTo(w * 0.45f, baseY - strokeH * 0.55f, w + 3.dp.toPx(), baseY - strokeH * 0.8f)
+                                    quadraticTo(w * 0.48f, baseY + strokeH * 0.35f, -1.dp.toPx(), baseY + strokeH * 0.25f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = brushPath,
+                                    brush = Brush.horizontalGradient(
+                                        0f to inkColor.copy(alpha = if (dark) 0.24f else 0.19f),
+                                        0.65f to inkColor.copy(alpha = if (dark) 0.12f else 0.09f),
+                                        1f to Color.Transparent,
+                                        startX = 0f,
+                                        endX = w + 3.dp.toPx(),
+                                    ),
+                                )
+                            },
                     )
+                    Canvas(Modifier.padding(start = 1.5.dp, top = 2.dp).size(5.dp)) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val r = 1.9.dp.toPx()
+                        val star = Path().apply {
+                            moveTo(cx, cy - r)
+                            quadraticTo(cx, cy, cx + r, cy)
+                            quadraticTo(cx, cy, cx, cy + r)
+                            quadraticTo(cx, cy, cx - r, cy)
+                            quadraticTo(cx, cy, cx, cy - r)
+                            close()
+                        }
+                        drawPath(star, sparkColor)
+                    }
                 }
-                DropdownMenuItem(
-                    text = { Text("删除", color = cs.error) },
-                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
-                    onClick = onDelete,
-                )
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (editable) {
+                    SaveReturnPill(onClick = onSaveReturn)
+                }
+                Box {
+                    HeaderAction(Icons.Default.MoreVert, "更多", onClick = { onMenuToggle(true) })
+                    DropdownMenu(menuOpen, { onMenuToggle(false) }, shape = RoundedCornerShape(18.dp)) {
+                        if (canSkip) {
+                            DropdownMenuItem(
+                                text = { Text("跳过本期") },
+                                leadingIcon = { Icon(Icons.Outlined.SkipNext, null) },
+                                onClick = onSkip,
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("删除", color = cs.error) },
+                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                            onClick = onDelete,
+                        )
+                    }
+                }
+            }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val actionsBox = children[1].measure(loose)
+        val width = constraints.maxWidth
+        val gutter = 6.dp.roundToPx()
+        val leftLoose = loose.copy(maxWidth = width)
+        val leftBox = children[0].measure(leftLoose)
+        val stackActions = leftBox.width + gutter + actionsBox.width > width
+        val topHeight = if (stackActions) leftBox.height else maxOf(leftBox.height, actionsBox.height)
+        val stackGap = if (stackActions) 2.dp.roundToPx() else 0
+        val height = topHeight + if (stackActions) stackGap + actionsBox.height else 0
+        layout(width, height) {
+            leftBox.placeRelative(0, (topHeight - leftBox.height) / 2)
+            actionsBox.placeRelative(
+                (width - actionsBox.width).coerceAtLeast(0),
+                if (stackActions) topHeight + stackGap else (topHeight - actionsBox.height) / 2,
+            )
         }
     }
 }
@@ -1212,22 +1262,34 @@ private fun Schedule(
             trailing = { DetailValuePill(t.remindTime ?: "不定时", active = t.remindTime != null, color = blue, tabular = true) },
             onClick = if (editable && !t.someday) ({ onDialog("remind") }) else null,
         )
-        if (t.remindTime != null) {
-            RowDivider(60.dp)
-            ListRow(
-                title = "提前提醒",
-                leading = { DetailIconBadge(Icons.Outlined.NotificationsActive, amber) },
-                trailing = { DetailValuePill(ReminderState.advanceLabel(t.remindBefore), active = t.remindBefore > 0, color = amber, tabular = true) },
-                onClick = if (editable) ({ onDialog("advance") }) else null,
-            )
-            RowDivider(60.dp)
-            ListRow(
-                title = "强提醒",
-                subtitle = "到点全屏响铃，锁屏也会亮，最长 5 分钟",
-                leading = { DetailIconBadge(Icons.Outlined.Alarm, cs.error) },
-                trailing = { Switch(t.strongRemind, { vm.setStrong(it) }, enabled = editable) },
-                chevron = false,
-            )
+        AnimatedVisibility(
+            visible = t.remindTime != null,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                RowDivider(60.dp)
+                ListRow(
+                    title = "提前提醒",
+                    leading = { DetailIconBadge(Icons.Outlined.NotificationsActive, amber) },
+                    trailing = { DetailValuePill(ReminderState.advanceLabel(t.remindBefore), active = t.remindBefore > 0, color = amber, tabular = true) },
+                    onClick = if (editable) ({ onDialog("advance") }) else null,
+                )
+                RowDivider(60.dp)
+                ListRow(
+                    title = "强提醒",
+                    subtitle = "到点全屏响铃，锁屏也会亮，最长 5 分钟",
+                    modifier = Modifier.toggleable(
+                        value = t.strongRemind,
+                        enabled = editable,
+                        role = Role.Switch,
+                        onValueChange = { vm.setStrong(it) },
+                    ),
+                    leading = { DetailIconBadge(Icons.Outlined.Alarm, cs.error) },
+                    trailing = { Switch(t.strongRemind, null, enabled = editable) },
+                    chevron = false,
+                )
+            }
         }
         RowDivider(60.dp)
         val deadlineUrgent = deadline != null && (deadline.isBefore(today) || (plan != null && deadline.isBefore(plan)))
@@ -1256,7 +1318,7 @@ private fun Schedule(
                             tabular = true,
                         )
                         if (editable) {
-                            IconButton(onClick = { vm.setDeadline(null) }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { vm.setDeadline(null) }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.Close, "清除截止日", Modifier.size(16.dp), tint = cs.onSurfaceVariant)
                             }
                         }
@@ -1290,55 +1352,121 @@ private fun Schedule(
             RowDivider(60.dp)
             ListRow(
                 title = "以后再说",
+                modifier = Modifier.toggleable(
+                    value = t.someday,
+                    enabled = editable,
+                    role = Role.Switch,
+                    onValueChange = { vm.setSomeday(it) },
+                ),
                 leading = { DetailIconBadge(Icons.Outlined.Archive, slate) },
-                trailing = { Switch(t.someday, { vm.setSomeday(it) }, enabled = editable) },
+                trailing = { Switch(t.someday, null, enabled = editable) },
                 chevron = false,
             )
         }
-        if (plan != null && !t.someday) {
-            RowDivider(60.dp)
-            ListRow(
-                title = if (calendarLink == null) "写入系统日历" else "系统日历",
-                subtitle = when {
-                    calendarBusy -> "正在写入…"
-                    calendarLink != null -> "已写入" + (calendarName?.let { "「$it」" } ?: "手机日历") + "，改过安排后再点一下更新"
-                    else -> "加到手机的每日计划：有时间就是日程，没时间就是全天"
-                },
-                leading = { DetailIconBadge(Icons.Outlined.EventAvailable, teal) },
-                trailing = {
-                    if (calendarLink != null) {
-                        TextButton(onClick = onRemoveCalendar) { Text("移除", color = cs.error) }
-                    } else {
-                        DetailValuePill(if (calendarBusy) "写入中" else "写入", active = true, color = teal)
-                    }
-                },
-                onClick = if (editable && !calendarBusy) onCalendar else null,
-            )
+        AnimatedVisibility(
+            visible = plan != null && !t.someday,
+            enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+            exit = shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                RowDivider(60.dp)
+                ListRow(
+                    title = if (calendarLink == null) "写入系统日历" else "系统日历",
+                    subtitle = when {
+                        calendarBusy -> "正在写入…"
+                        calendarLink != null -> "已写入" + (calendarName?.let { "「$it」" } ?: "手机日历") + "，改过安排后再点一下更新"
+                        else -> "加到手机的每日计划：有时间就是日程，没时间就是全天"
+                    },
+                    leading = { DetailIconBadge(Icons.Outlined.EventAvailable, teal) },
+                    trailing = {
+                        if (calendarLink != null) {
+                            TextButton(onClick = onRemoveCalendar) { Text("移除", color = cs.error) }
+                        } else {
+                            DetailValuePill(if (calendarBusy) "写入中" else "写入", active = true, color = teal)
+                        }
+                    },
+                    onClick = if (editable && !calendarBusy) onCalendar else null,
+                )
+            }
         }
     }
 }
 
-/** How far ahead of its time the reminder goes off: one tap on a preset, the current one marked. */
+/** How far ahead of its time the reminder goes off: clean Liquid Glass bottom sheet of presets. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdvanceDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("提前提醒", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReminderState.ADVANCE_CHOICES.forEach { m ->
-                    SelectionPill(
-                        label = ReminderState.advanceLabel(m),
-                        selected = m == current,
-                        onClick = { onPick(m) },
-                        tabular = true,
-                    )
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val amber = if (dark) Color(0xFFF2C16B) else Color(0xFFC27B1A)
+
+    GlassSheet(onDismissRequest = onDismiss, accent = amber) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = "提前提醒",
+                subtitle = "在设定时刻之前提前发出提醒通知",
+                icon = Icons.Outlined.NotificationsActive,
+                accent = amber,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
+
+            SheetGroupCard {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ReminderState.ADVANCE_CHOICES.forEach { m ->
+                        SelectionPill(
+                            label = ReminderState.advanceLabel(m),
+                            selected = m == current,
+                            tint = if (m == current && m > 0) amber else null,
+                            onClick = { runAfterHide { onPick(m) } },
+                            tabular = true,
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+
+            val cancelSource = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .pressScale(cancelSource, 0.97f)
+                    .clip(pillShape)
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                    .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                    .clickable(
+                        interactionSource = cancelSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = dismiss,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "取消",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1403,7 +1531,7 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDa
                         .checklistRow(item, handle = false)
                         .slideToPlace()
                         .dissolvable(checklistKey(item.id))
-                        .padding(start = 4.dp, end = 6.dp),
+                        .padding(start = 4.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     DetailCheckNode(
@@ -1447,13 +1575,21 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDa
                         }
                     }
                     if (editable) {
-                        // Quiet controls, so the items' words carry the row.
-                        Icon(
-                            Icons.Outlined.DragHandle,
-                            "拖动检查项：${item.text}",
-                            Modifier.size(34.dp).checklistHandle(item.id).padding(5.dp),
-                            tint = cs.outline.copy(alpha = 0.55f),
-                        )
+                        // Quiet controls with full 48dp touch targets, so the items' words carry the row.
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .checklistHandle(item.id)
+                                .semantics { contentDescription = "拖动检查项：${item.text}" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.DragHandle,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = cs.outline.copy(alpha = 0.55f),
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 // The item alone turns to dust, as a swiped todo does.
@@ -1462,9 +1598,9 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDa
                                     vm.deleteItem(item.id)
                                 }
                             },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(Icons.Default.Close, "删除检查项", Modifier.size(15.dp), tint = cs.outline.copy(alpha = 0.55f))
+                            Icon(Icons.Default.Close, "删除检查项", Modifier.size(16.dp), tint = cs.outline.copy(alpha = 0.55f))
                         }
                     }
                 }
@@ -1485,7 +1621,7 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDa
                     Modifier
                         .width(44.dp)
                         .fillMaxHeight()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .drawBehind {
                             if (shown.isNotEmpty()) {
                                 val x = size.width / 2f
@@ -1541,16 +1677,29 @@ private fun DetailCheckNode(
     onToggle: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val scale by animateFloatAsState(if (checked) 1f else 0.90f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "detailNode")
-    val fill by animateColorAsState(if (checked) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f), tween(200), label = "detailNodeFill")
-    val aboveColor by animateColorAsState(if (checked) cs.primary.copy(alpha = 0.45f) else cs.outline.copy(alpha = 0.30f), tween(240), label = "detailThread")
+    val reducedMotion = rememberReducedMotion()
+    val scale by animateFloatAsState(
+        if (checked) 1f else 0.90f,
+        if (reducedMotion) snap() else Motion.snappy(),
+        label = "detailNode",
+    )
+    val fill by animateColorAsState(
+        if (checked) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.35f),
+        if (reducedMotion) snap() else tween(200),
+        label = "detailNodeFill",
+    )
+    val aboveColor by animateColorAsState(
+        if (checked) cs.primary.copy(alpha = 0.45f) else cs.outline.copy(alpha = 0.30f),
+        if (reducedMotion) snap() else tween(240),
+        label = "detailThread",
+    )
     val belowColor = cs.outline.copy(alpha = 0.30f)
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
             .width(44.dp)
             .fillMaxHeight()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .drawBehind {
                 val x = size.width / 2f
                 val mid = size.height / 2f
@@ -1577,7 +1726,11 @@ private fun DetailCheckNode(
                 .border(if (checked) 0.dp else 1.4.dp, cs.outline, CheckNodeShape),
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedVisibility(checked, enter = scaleIn(spring(dampingRatio = 0.45f)) + fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(
+                checked,
+                enter = if (reducedMotion) EnterTransition.None else scaleIn(Motion.snappy()) + fadeIn(tween(Motion.SHORT)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(Motion.SHORT)),
+            ) {
                 Icon(Icons.Rounded.Check, null, tint = cs.onPrimary, modifier = Modifier.size(10.dp))
             }
         }
@@ -1616,138 +1769,585 @@ private fun RecordCard(t: Todo, source: Todo?, onOpenSource: () -> Unit, onUndo:
 
 // ---------------------------------------------------------------- repeat editor
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RepeatDialog(current: RepeatRule?, plan: LocalDate, occurrenceCount: Int, onDismiss: () -> Unit, onSave: (RepeatRule?) -> Unit) {
+fun RepeatDialog(
+    current: RepeatRule?,
+    plan: LocalDate,
+    occurrenceCount: Int,
+    onDismiss: () -> Unit,
+    onSave: (RepeatRule?) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val indigo = if (dark) Color(0xFFB39EE8) else Color(0xFF6A52B3)
+    val confirmInk = contrastingInkOn(indigo)
+    val holidayTable by LocalContainer.current.holidays.table.collectAsStateWithLifecycle()
+
     val lunar = remember(plan) { com.nlf.calendar.Solar.fromYmd(plan.year, plan.monthValue, plan.dayOfMonth).lunar }
     var type by rememberSaveable { mutableStateOf(current?.type ?: RepeatType.DAILY) }
     var interval by rememberSaveable { mutableStateOf((current?.interval ?: 1).toString()) }
     var unit by rememberSaveable { mutableStateOf(current?.unit ?: IntervalUnit.DAY) }
-    var weekdays by rememberSaveable { mutableStateOf(current?.weekdays?.takeIf { it.isNotEmpty() } ?: listOf(plan.dayOfWeek.value)) }
-    var day by rememberSaveable { mutableStateOf((current?.day?.takeIf { current.type != RepeatType.LUNAR_YEARLY } ?: plan.dayOfMonth).toString()) }
-    var month by rememberSaveable { mutableStateOf((current?.month?.takeIf { current.type == RepeatType.YEARLY } ?: plan.monthValue).toString()) }
-    var lunarMonth by rememberSaveable { mutableStateOf(if (current?.type == RepeatType.LUNAR_YEARLY) current.month else kotlin.math.abs(lunar.month)) }
-    var lunarDay by rememberSaveable { mutableStateOf(if (current?.type == RepeatType.LUNAR_YEARLY) current.day else lunar.day) }
-    var end by rememberSaveable { mutableStateOf(when { current?.count != null -> "count"; current?.untilDate != null -> "until"; else -> "none" }) }
+    var weekdays by rememberSaveable {
+        mutableStateOf(current?.weekdays?.takeIf { it.isNotEmpty() } ?: listOf(plan.dayOfWeek.value))
+    }
+    var day by rememberSaveable {
+        mutableStateOf((current?.day?.takeIf { current.type != RepeatType.LUNAR_YEARLY } ?: plan.dayOfMonth).toString())
+    }
+    var month by rememberSaveable {
+        mutableStateOf((current?.month?.takeIf { current.type == RepeatType.YEARLY } ?: plan.monthValue).toString())
+    }
+    var lunarMonth by rememberSaveable {
+        mutableStateOf(if (current?.type == RepeatType.LUNAR_YEARLY) current.month else kotlin.math.abs(lunar.month))
+    }
+    var lunarDay by rememberSaveable {
+        mutableStateOf(if (current?.type == RepeatType.LUNAR_YEARLY) current.day else lunar.day)
+    }
+    var end by rememberSaveable {
+        mutableStateOf(
+            when {
+                current?.count != null -> "count"
+                current?.untilDate != null -> "until"
+                else -> "none"
+            },
+        )
+    }
     var count by rememberSaveable { mutableStateOf((current?.count ?: 10).toString()) }
     var until by rememberSaveable { mutableStateOf(current?.untilDate ?: plan.plusMonths(1).toString()) }
     var picking by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf<String?>(null) }
 
     fun build(): RepeatRule = RepeatRule(
         type = type,
         interval = interval.toIntOrNull() ?: 0,
         unit = unit,
         weekdays = if (type == RepeatType.WEEKLY) weekdays.sorted() else emptyList(),
-        month = when (type) { RepeatType.YEARLY -> month.toIntOrNull() ?: 0; RepeatType.LUNAR_YEARLY -> lunarMonth; else -> 1 },
-        day = when (type) { RepeatType.MONTHLY_DAY, RepeatType.YEARLY -> day.toIntOrNull() ?: 0; RepeatType.LUNAR_YEARLY -> lunarDay; else -> 1 },
+        month = when (type) {
+            RepeatType.YEARLY -> month.toIntOrNull() ?: 0
+            RepeatType.LUNAR_YEARLY -> lunarMonth
+            else -> 1
+        },
+        day = when (type) {
+            RepeatType.MONTHLY_DAY, RepeatType.YEARLY -> day.toIntOrNull() ?: 0
+            RepeatType.LUNAR_YEARLY -> lunarDay
+            else -> 1
+        },
         untilDate = until.takeIf { end == "until" },
         count = count.toIntOrNull()?.takeIf { end == "count" } ?: if (end == "count") 0 else null,
         countBase = current?.countBase ?: 0,
     )
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("重复", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(Modifier.verticalScrollWithIndicator(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val candidate = remember(type, interval, unit, weekdays, month, day, lunarMonth, lunarDay, end, count, until, current) {
+        build()
+    }
+    val validationError = remember(candidate, plan, occurrenceCount, holidayTable) {
+        runCatching { Recurrence.validate(candidate, plan, occurrenceCount, holidayTable) }
+            .exceptionOrNull()?.message
+    }
+    val subtitleText = if (validationError != null) {
+        "请修正规则：$validationError"
+    } else {
+        "当前规则：${Recurrence.describe(candidate)}"
+    }
+
+    GlassSheet(onDismissRequest = onDismiss, accent = indigo) {
+        val dismiss = rememberSheetDismiss(onDismiss)
+        val runAfterHide = rememberSheetAction()
+        val pillShape = RoundedCornerShape(50)
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScrollWithIndicator(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+                .imePadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetHeader(
+                title = "重复",
+                subtitle = subtitleText,
+                icon = Icons.Outlined.Repeat,
+                accent = indigo,
+                closeDescription = "关闭",
+                onClose = dismiss,
+            )
+
+            SheetGroupCard {
+                Text(
+                    "重复频率",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     RepeatType.entries.forEach { rt ->
-                        SelectionPill(rt.label, selected = type == rt, onClick = { type = rt })
+                        SelectionPill(
+                            label = rt.label,
+                            selected = type == rt,
+                            onClick = { type = rt },
+                        )
                     }
                 }
-                when (type) {
-                    RepeatType.DAILY -> NumberLine("每", interval, "天") { interval = it }
-                    RepeatType.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (1..7).forEach { d ->
-                            SelectionPill(
-                                label = Recurrence.WEEK_NAMES[d - 1],
-                                selected = d in weekdays,
-                                onClick = { weekdays = if (d in weekdays) weekdays - d else weekdays + d },
+
+                Spacer(Modifier.height(12.dp))
+                RowDivider(startIndent = 0.dp)
+                Spacer(Modifier.height(12.dp))
+
+                AnimatedContent(
+                    targetState = type,
+                    transitionSpec = {
+                        (fadeIn(tween(Motion.SHORT)) togetherWith fadeOut(tween(Motion.SHORT))) using
+                            SizeTransform(clip = false) { _, _ -> Motion.soft() }
+                    },
+                    label = "repeatTypeParams",
+                ) { activeType ->
+                    when (activeType) {
+                        RepeatType.DAILY -> NumberStepperLine(
+                            prefix = "每",
+                            value = interval,
+                            suffix = "天",
+                            range = 1..999,
+                            onChange = { interval = it },
+                        )
+                        RepeatType.WEEKLY -> FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            (1..7).forEach { d ->
+                                SelectionPill(
+                                    label = "周" + Recurrence.WEEK_NAMES[d - 1],
+                                    selected = d in weekdays,
+                                    onClick = { weekdays = if (d in weekdays) weekdays - d else weekdays + d },
+                                )
+                            }
+                        }
+                        RepeatType.MONTHLY_DAY -> NumberStepperLine(
+                            prefix = "每月",
+                            value = day,
+                            suffix = "号（小月落到月末）",
+                            range = 1..31,
+                            onChange = { day = it },
+                        )
+                        RepeatType.MONTHLY_LAST -> Text(
+                            "每月的最后一天自动排期",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        RepeatType.YEARLY -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NumberStepperLine(
+                                prefix = "每年",
+                                value = month,
+                                suffix = "月",
+                                range = 1..12,
+                                onChange = { month = it },
+                            )
+                            NumberStepperLine(
+                                prefix = "第",
+                                value = day,
+                                suffix = "日",
+                                range = 1..31,
+                                onChange = { day = it },
                             )
                         }
-                    }
-                    RepeatType.MONTHLY_DAY -> NumberLine("每月", day, "号（小月落到月末）") { day = it }
-                    RepeatType.MONTHLY_LAST -> Text("每月的最后一天", style = MaterialTheme.typography.bodyMedium)
-                    RepeatType.YEARLY -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NumberLine("每年", month, "月", Modifier.weight(1f)) { month = it }
-                        NumberLine("", day, "日", Modifier.weight(1f)) { day = it }
-                    }
-                    RepeatType.WORKDAY -> Text("按法定节假日和调休判断，缺少某年数据时按周一到周五。", style = MaterialTheme.typography.bodyMedium)
-                    RepeatType.AFTER_COMPLETION -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NumberLine("完成后", interval, "") { interval = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IntervalUnit.entries.forEach { u ->
-                                SelectionPill(u.label, selected = unit == u, onClick = { unit = u })
+                        RepeatType.WORKDAY -> Text(
+                            "按法定节假日和调休判断，缺少某年数据时按周一到周五。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        RepeatType.AFTER_COMPLETION -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            NumberStepperLine(
+                                prefix = "完成后",
+                                value = interval,
+                                suffix = "",
+                                range = 1..999,
+                                onChange = { interval = it },
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                IntervalUnit.entries.forEach { u ->
+                                    SelectionPill(
+                                        label = u.label,
+                                        selected = unit == u,
+                                        onClick = { unit = u },
+                                    )
+                                }
                             }
                         }
-                    }
-                    RepeatType.LUNAR_YEARLY -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("农历", style = MaterialTheme.typography.bodyMedium)
-                        Box {
-                            OutlinedButton(onClick = { menu = "m" }, shape = RoundedCornerShape(12.dp)) { Text(ChineseCalendar.lunarMonthName(lunarMonth)) }
-                            DropdownMenu(menu == "m", { menu = null }, shape = RoundedCornerShape(18.dp)) {
-                                (1..12).forEach { m -> DropdownMenuItem(text = { Text(ChineseCalendar.lunarMonthName(m)) }, onClick = { lunarMonth = m; menu = null }) }
-                            }
-                        }
-                        Box {
-                            OutlinedButton(onClick = { menu = "d" }, shape = RoundedCornerShape(12.dp)) { Text(ChineseCalendar.lunarDayName(lunarDay)) }
-                            DropdownMenu(menu == "d", { menu = null }, shape = RoundedCornerShape(18.dp)) {
-                                (1..30).forEach { d -> DropdownMenuItem(text = { Text(ChineseCalendar.lunarDayName(d)) }, onClick = { lunarDay = d; menu = null }) }
-                            }
-                        }
-                    }
-                }
-                Text("结束", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectionPill("不结束", selected = end == "none", onClick = { end = "none" })
-                    SelectionPill(
-                        if (end == "until") Deadline.label(LocalDate.parse(until), rememberDeadlineNow()) else "截止某日",
-                        selected = end == "until",
-                        onClick = { end = "until"; picking = true },
-                    )
-                    SelectionPill("共 N 次", selected = end == "count", onClick = { end = "count" })
-                }
-                if (end == "count") {
-                    NumberLine("共", count, "次（完成和跳过都算）") { count = it }
-                    current?.let {
-                        Text(
-                            "从设置重复时开始计数，目前已执行 ${Recurrence.executed(it, occurrenceCount)} 次",
-                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        RepeatType.LUNAR_YEARLY -> LunarMonthDayPicker(
+                            selectedMonth = lunarMonth,
+                            selectedDay = lunarDay,
+                            onSelectMonth = { lunarMonth = it },
+                            onSelectDay = { lunarDay = it },
                         )
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = { onSave(build()) }, shape = RoundedCornerShape(50)) { Text("保存") }
-        },
-        dismissButton = {
-            Row {
-                if (current != null) TextButton(onClick = { onSave(null) }) { Text("不再重复", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("取消") }
+
+            SheetGroupCard {
+                Text(
+                    "结束条件",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    SelectionPill("不结束", selected = end == "none", onClick = { end = "none" })
+                    SelectionPill(
+                        label = if (end == "until") "至 $until" else "截止某日",
+                        selected = end == "until",
+                        tabular = end == "until",
+                        onClick = {
+                            end = "until"
+                            picking = true
+                        },
+                    )
+                    SelectionPill("共 N 次", selected = end == "count", onClick = { end = "count" })
+                }
+
+                AnimatedVisibility(
+                    visible = end == "until",
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+                ) {
+                    Text(
+                        Deadline.label(LocalDate.parse(until), rememberDeadlineNow()),
+                        style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = end == "count",
+                    enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                    exit = shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NumberStepperLine(
+                            prefix = "共",
+                            value = count,
+                            suffix = "次（完成和跳过都算）",
+                            range = 1..9999,
+                            onChange = { count = it },
+                        )
+                        current?.let {
+                            Text(
+                                "从设置重复时开始计数，目前已执行 ${Recurrence.executed(it, occurrenceCount)} 次",
+                                style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
-        },
-    )
+
+            AnimatedVisibility(
+                visible = validationError != null,
+                enter = expandVertically(Motion.soft()) + fadeIn(tween(Motion.SHORT)),
+                exit = shrinkVertically(Motion.soft()) + fadeOut(tween(Motion.SHORT)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.error.copy(alpha = if (dark) 0.16f else 0.08f))
+                        .border(0.65.dp, cs.error.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        validationError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = cs.error,
+                    )
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (current != null) {
+                    val stopRepeatSource = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .pressScale(stopRepeatSource, 0.96f)
+                            .clip(pillShape)
+                            .background(cs.error.copy(alpha = if (dark) 0.16f else 0.09f))
+                            .border(0.75.dp, cs.error.copy(alpha = 0.36f), pillShape)
+                            .clickable(
+                                interactionSource = stopRepeatSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) { runAfterHide { onSave(null) } }
+                            .padding(horizontal = 15.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "不再重复",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.error,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                val cancelSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(cancelSource, 0.96f)
+                        .clip(pillShape)
+                        .background(cs.onSurface.copy(alpha = if (dark) 0.09f else 0.055f))
+                        .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.55f), pillShape)
+                        .clickable(
+                            interactionSource = cancelSource,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = dismiss,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                    )
+                }
+
+                val saveSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        if (validationError == null) {
+                            runAfterHide { onSave(candidate) }
+                        }
+                    },
+                    enabled = validationError == null,
+                    interactionSource = saveSource,
+                    shape = pillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = indigo,
+                        contentColor = confirmInk,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .heightIn(min = 48.dp)
+                        .pressScale(saveSource, 0.96f),
+                ) {
+                    Text(
+                        "保存",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+
     if (picking) {
-        DatePickDialog(initial = LocalDate.parse(until), minDate = plan, maxDate = null, onDismiss = { picking = false }, onPick = { until = it.toString(); picking = false })
+        DatePickDialog(
+            initial = LocalDate.parse(until),
+            minDate = plan,
+            maxDate = null,
+            onDismiss = { picking = false },
+            onPick = {
+                until = it.toString()
+                picking = false
+            },
+        )
+    }
+}
+
+/**
+ * Clean dual-band capsule picker for lunar month (正月..腊月) and lunar day (初一..三十),
+ * completely eliminating the two 30-item nested `DropdownMenu` popups.
+ */
+@Composable
+private fun LunarMonthDayPicker(
+    selectedMonth: Int,
+    selectedDay: Int,
+    onSelectMonth: (Int) -> Unit,
+    onSelectDay: (Int) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "农历月份",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = cs.onSurfaceVariant,
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            (1..12).forEach { m ->
+                SelectionPill(
+                    label = ChineseCalendar.lunarMonthName(m),
+                    selected = selectedMonth == m,
+                    onClick = { onSelectMonth(m) },
+                )
+            }
+        }
+        Text(
+            "农历日期",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = cs.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            (1..30).forEach { d ->
+                SelectionPill(
+                    label = ChineseCalendar.lunarDayName(d),
+                    selected = selectedDay == d,
+                    onClick = { onSelectDay(d) },
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun NumberLine(prefix: String, value: String, suffix: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (prefix.isNotEmpty()) Text(prefix, modifier = Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
+private fun NumberStepperLine(
+    prefix: String,
+    value: String,
+    suffix: String,
+    range: IntRange,
+    modifier: Modifier = Modifier,
+    onChange: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val parsed = value.toIntOrNull()
+    val invalid = parsed == null || parsed !in range
+
+    Row(
+        modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (prefix.isNotEmpty()) {
+            Text(prefix, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+        }
+        val decEnabled = (parsed ?: range.first) > range.first
+        val decSource = remember { MutableInteractionSource() }
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    enabled = decEnabled,
+                    interactionSource = decSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                ) {
+                    val next = ((parsed ?: (range.first + 1)) - 1).coerceIn(range)
+                    onChange(next.toString())
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .pressScale(decSource, 0.90f)
+                    .clip(CircleShape)
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                    .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.6f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Remove,
+                    contentDescription = "减少",
+                    tint = if (decEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
         OutlinedTextField(
             value = value,
             onValueChange = { v -> onChange(v.filter(Char::isDigit).take(4)) },
             singleLine = true,
+            isError = invalid,
             shape = FieldShape,
             colors = glassFieldColors(),
-            textStyle = LocalTextStyle.current.merge(NumberStyle),
+            textStyle = LocalTextStyle.current.merge(NumberStyle).copy(textAlign = TextAlign.Center),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.width(80.dp),
+            modifier = Modifier.width(84.dp),
         )
-        if (suffix.isNotEmpty()) Text(suffix, modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium)
+
+        val incEnabled = (parsed ?: 0) < range.last
+        val incSource = remember { MutableInteractionSource() }
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    enabled = incEnabled,
+                    interactionSource = incSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                ) {
+                    val next = ((parsed ?: 0) + 1).coerceIn(range)
+                    onChange(next.toString())
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .pressScale(incSource, 0.90f)
+                    .clip(CircleShape)
+                    .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                    .border(0.65.dp, cs.outlineVariant.copy(alpha = 0.6f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "增加",
+                    tint = if (incEnabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        if (suffix.isNotEmpty()) {
+            Text(
+                suffix,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

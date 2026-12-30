@@ -7,9 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.ripple
@@ -56,8 +54,10 @@ import com.assetboard.data.NoteText
 import com.assetboard.data.NoteTopic
 import com.assetboard.domain.Dates
 import com.assetboard.domain.notes.NoteMarkdown
+import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.theme.AppTheme
+import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 
 /** A topic's colour follows its place in the list, like the todo lists' do; 未归类 stays neutral. */
@@ -117,7 +117,7 @@ private fun TaskProgressBadge(done: Int, total: Int, compact: Boolean = false, m
         Icon(Icons.Outlined.CheckBox, null, tint = fg, modifier = Modifier.size(if (compact) 11.dp else 12.dp))
         Text(
             "$done/$total",
-            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+            style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium).merge(NumberStyle),
             color = fg,
             maxLines = 1,
         )
@@ -152,7 +152,7 @@ fun NoteCard(
     val body = preview ?: remember(note.body, cs.primary) { tagged(NoteText.preview(note.body), cs.primary) }
     val taskTotal = doc.tasks.size
     val taskDone = doc.doneTasks
-    val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(stiffness = Spring.StiffnessMediumLow), label = "lift")
+    val lift by animateFloatAsState(if (lifted) 1f else 0f, Motion.snappy(), label = "lift")
     val ring by animateColorAsState(
         when {
             selected -> cs.primary.copy(alpha = 0.72f)
@@ -262,7 +262,7 @@ fun NoteCard(
                 }
                 Text(
                     whenLabel(note.updatedAt),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
                 )
@@ -378,7 +378,7 @@ fun NoteGridCard(
             Spacer(Modifier.weight(1f))
             Text(
                 whenLabel(note.updatedAt),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -390,12 +390,21 @@ fun NoteGridCard(
 @Composable
 fun SourceChip(date: LocalDate, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(cs.tertiary.copy(alpha = 0.10f)).clickable(onClick = onClick).padding(start = 9.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        Modifier
+            .heightIn(min = 36.dp)
+            .pressScale(source, 0.96f)
+            .clip(shape)
+            .background(cs.tertiary.copy(alpha = 0.10f))
+            .border(0.6.dp, cs.tertiary.copy(alpha = 0.22f), shape)
+            .clickable(interactionSource = source, indication = ripple(bounded = true), onClick = onClick)
+            .padding(start = 10.dp, end = 13.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Outlined.Event, null, tint = cs.tertiary, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))
-        Text("${dayLabel(date)}的日记", style = MaterialTheme.typography.labelMedium, color = cs.tertiary)
+        Text("${dayLabel(date)}的日记", style = MaterialTheme.typography.labelMedium.merge(NumberStyle), color = cs.tertiary)
     }
 }
