@@ -56,6 +56,7 @@ import com.assetboard.data.NoteText
 import com.assetboard.data.NoteTopic
 import com.assetboard.domain.Dates
 import com.assetboard.domain.notes.NoteMarkdown
+import com.assetboard.domain.notes.NoteTags
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.theme.AppTheme
 import java.time.LocalDate
@@ -75,13 +76,23 @@ fun whenLabel(at: Long, now: Long = AppClock.millis()): String =
 fun dayLabel(date: LocalDate, today: LocalDate = AppClock.today()): String =
     if (date.year == today.year) "${date.monthValue}月${date.dayOfMonth}日" else "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
 
-/** `#标签` in [color], everything else as it is. */
+/** `#标签` in [color], excluding code spans and URL anchors via single-source [NoteTags.validTagsInLine]. */
 fun tagged(text: String, color: Color): AnnotatedString = buildAnnotatedString {
+    if ('#' !in text) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    val doc = NoteMarkdown.parse(text)
+    val ranges = doc.lines.flatMap { line -> NoteTags.validTagsInLine(text, line).map { it.first } }
+        .sortedBy { it.first }
     var at = 0
-    for (m in NoteText.TAG.findAll(text)) {
-        append(text.substring(at, m.range.first))
-        withStyle(SpanStyle(color = color, fontWeight = FontWeight.Medium)) { append(m.value) }
-        at = m.range.last + 1
+    for (r in ranges) {
+        if (r.first < at || r.last >= text.length) continue
+        append(text.substring(at, r.first))
+        withStyle(SpanStyle(color = color, fontWeight = FontWeight.Medium)) {
+            append(text.substring(r.first, r.last + 1))
+        }
+        at = r.last + 1
     }
     append(text.substring(at))
 }

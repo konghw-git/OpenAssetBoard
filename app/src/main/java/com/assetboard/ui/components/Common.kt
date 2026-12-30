@@ -52,9 +52,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -179,13 +184,31 @@ fun MoneyText(
 @Composable
 fun CalcKeys(input: String, onInput: (String) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("+", "−", "×", "÷").forEach { op ->
+    val operators = listOf(
+        "+" to "加",
+        "−" to "减",
+        "×" to "乘",
+        "÷" to "除",
+    )
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+        operators.forEach { (op, spoken) ->
             Box(
-                Modifier.size(30.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.10f))
-                    .clickable { onInput(input.trimEnd().trimEnd('+', '-', '−', '×', '÷', '*', '/') + op) },
+                Modifier
+                    .size(48.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClick = { onInput(input.trimEnd().trimEnd('+', '-', '−', '×', '÷', '*', '/') + op) },
+                    )
+                    .semantics { contentDescription = "运算符$spoken" },
                 contentAlignment = Alignment.Center,
-            ) { Text(op, style = MaterialTheme.typography.titleMedium, color = cs.primary) }
+            ) {
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(op, style = MaterialTheme.typography.titleMedium, color = cs.primary)
+                }
+            }
         }
         if (Money.isExpression(input)) {
             val result = Money.parse(input)
@@ -288,6 +311,11 @@ fun SelectField(
 ) {
     val cs = MaterialTheme.colorScheme
     val well = glassFieldColors()
+    val description = buildString {
+        append(label)
+        if (value.isNotBlank()) append("，").append(value)
+        if (!supportingText.isNullOrBlank()) append("，").append(supportingText)
+    }
     OutlinedTextField(
         value = value,
         onValueChange = {},
@@ -298,7 +326,17 @@ fun SelectField(
         trailingIcon = icon,
         supportingText = supportingText?.let { { Text(it) } },
         singleLine = true,
-        modifier = modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = description
+                this[SemanticsProperties.Text] = buildList {
+                    add(AnnotatedString(label))
+                    if (value.isNotBlank()) add(AnnotatedString(value))
+                    if (!supportingText.isNullOrBlank()) add(AnnotatedString(supportingText))
+                }
+            },
         colors = well.copy(
             disabledTextColor = if (enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.45f),
             disabledLabelColor = cs.onSurfaceVariant,

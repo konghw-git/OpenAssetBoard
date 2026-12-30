@@ -27,7 +27,11 @@ private data class HolidayCnDay(val name: String, val date: String, val isOffDay
  * updated weekly from November. A device-local cache, never backed up; it holds no user data, so
  * it is written outside the write gate.
  */
-class HolidayRepository(private val context: Context, private val db: AppDatabase) {
+class HolidayRepository(
+    private val context: Context,
+    private val db: AppDatabase,
+    private val settings: SettingsStore? = null,
+) {
     private val json = Json { ignoreUnknownKeys = true }
     private val _table = MutableStateFlow(HolidayTable.EMPTY)
     val table: StateFlow<HolidayTable> = _table.asStateFlow()
@@ -58,6 +62,7 @@ class HolidayRepository(private val context: Context, private val db: AppDatabas
         ensure(file.days.all { runCatching { LocalDate.parse(it.date) }.isSuccess }) { "节假日数据里有无效日期" }
         db.withTransaction {
             db.metaDao().clearHolidayYear(file.year.toString())
+            for (day in file.days) db.metaDao().deleteHolidayDate(day.date)
             db.metaDao().putHolidays(file.days.map { Holiday(it.date, it.name, it.isOffDay) })
             db.metaDao().putHolidayYear(HolidayYear(file.year, source, AppClock.millis()))
         }
@@ -65,23 +70,44 @@ class HolidayRepository(private val context: Context, private val db: AppDatabas
     }
 
     /**
-     * From November on, looks for next year's schedule (and refreshes the current one). Failures
-     * are silent and reported by the return value (whether anything landed); the weekly worker
-     * tries again rather than waiting out the six-day window.
+     * From November on, looks for next year's schedule (and refreshes the current one).
+     * Returns true ONLY when every target year is now loaded in [table] (so a partial failure where
+     * the current year succeeded but next year failed is retried tomorrow instead of locked out for 6 days).
      */
     suspend fun updateOnline(today: LocalDate = AppClock.today()): Boolean = withContext(Dispatchers.IO) {
-        // November on: next year's schedule, and this year's again, as it can still change.
+        if (settings != null && !settings.holidayUpdateAllowed) return@withContext false
         val years = buildList {
             if (today.monthValue >= 11) add(today.year + 1)
             add(today.year)
         }
         var changed = false
+        var allLanded = true
         for (y in years) {
-            val text = runCatching { download("https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/$y.json") }.getOrNull() ?: continue
-            if (runCatching { store(text, source = "online") }.getOrDefault(false)) changed = true
+            if (settings != null && !settings.holidayUpdateAllowed) return@withContext false
+            val text = downloadYear(y)
+            val stored = text != null && runCatching { store(text, source = "online") }.getOrDefault(false)
+            if (stored) {
+                changed = true
+            } else if (!_table.value.hasYear(y)) {
+                allLanded = false
+            }
         }
         if (changed) reload()
-        changed
+        changed && allLanded
+    }
+
+    private fun downloadYear(year: Int): String? {
+        val urls = listOf(
+            "https://fastly.jsdelivr.net/gh/NateScarlet/holiday-cn@master/$year.json",
+            "https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/$year.json",
+            "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/$year.json",
+        )
+        for (url in urls) {
+            if (settings != null && !settings.holidayUpdateAllowed) return null
+            val body = runCatching { download(url) }.getOrNull()
+            if (body != null) return body
+        }
+        return null
     }
 
     private fun download(url: String): String {

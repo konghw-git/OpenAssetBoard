@@ -33,6 +33,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -76,7 +79,10 @@ fun LineChart(
     target: Long? = null,
     targetLabel: String? = null,
     band: LongRange? = null,
+    maskWhenHidden: Boolean = true,
 ) {
+    val hidden = LocalHideAmounts.current && maskWhenHidden
+    val reducedMotion = rememberReducedMotion()
     val measurer = rememberTextMeasurer()
     val grid = AppTheme.extra.chartGrid
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -84,24 +90,50 @@ fun LineChart(
     val surface = MaterialTheme.colorScheme.surfaceContainer
     val targetColor = MaterialTheme.colorScheme.tertiary
     val bandColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-    val labelStyle = TextStyle(fontSize = 10.sp, color = labelColor, fontFeatureSettings = "tnum")
+    val labelStyle = remember(labelColor) { TextStyle(fontSize = 11.sp, color = labelColor, fontFeatureSettings = "tnum") }
     var selected by remember(series) { mutableStateOf<Int?>(null) }
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(hidden) {
+        if (hidden && selected != null) {
+            selected = null
+            onSelect(null)
+        }
+    }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) reveal.snapTo(1f)
+        else if (reveal.value < 1f) reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
+    }
     // The frame last drawn; a change of data morphs from it.
     val last = remember { arrayOfNulls<ChartFrame>(1) }
-    val change = remember(series, band, target) { Any() }
+    val change = remember(series, band, target, targetLabel) { Any() }
     val from = remember(change) { last[0] }
-    val morph = remember(change) { Animatable(if (from == null) 1f else 0f) }
-    LaunchedEffect(morph) { morph.animateTo(1f, tween(450, easing = MorphEasing)) }
+    val morph = remember(change) { Animatable(if (from == null || reducedMotion) 1f else 0f) }
+    LaunchedEffect(morph, reducedMotion) {
+        if (reducedMotion) morph.snapTo(1f)
+        else if (morph.value < 1f) morph.animateTo(1f, tween(450, easing = MorphEasing))
+    }
 
     // Plot bounds from the last draw, so touch x maps onto the same axis the lines use.
     val plotBounds = remember { floatArrayOf(0f, 1f) }
     val primary = series.firstOrNull()?.points.orEmpty()
     val allPoints = series.flatMap { it.points }
     if (allPoints.isEmpty()) {
-        Box(modifier, contentAlignment = Alignment.Center) {
+        Box(modifier.semantics { contentDescription = "折线图，还没有数据" }, contentAlignment = Alignment.Center) {
             Text("还没有数据", style = MaterialTheme.typography.bodyMedium, color = labelColor)
+        }
+        return
+    }
+    if (hidden) {
+        Box(modifier.semantics { contentDescription = "折线图，金额已隐藏" }, contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val top = 8.dp.toPx()
+                val bottom = size.height - 20.dp.toPx()
+                for (i in 0..3) {
+                    val y = bottom - (bottom - top) * (i / 3f)
+                    drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
+                }
+            }
+            Text("金额已隐藏", style = MaterialTheme.typography.bodyMedium, color = labelColor)
         }
         return
     }
@@ -120,18 +152,34 @@ fun LineChart(
     }
     fun nx(x: Long): Float = if (maxX == minX) 0.5f else (x - minX).toFloat() / (maxX - minX).toFloat()
     fun ny(y: Long): Float = (y - minY).toFloat() / (maxY - minY).toFloat()
-    val frame = ChartFrame(
-        shape = primary.map { nx(it.x) to ny(it.y) },
-        yTexts = (0..3).map { i -> formatY(minY + (maxY - minY) * i / 3) },
-        xTexts = listOfNotNull(formatX(minX), formatX(maxX).takeIf { maxX != minX }),
-        band = band?.let { ny(it.first).coerceIn(0f, 1f) to ny(it.last).coerceIn(0f, 1f) }?.takeIf { it.second > it.first },
-        target = target?.takeIf { it in minY..maxY }?.let(::ny),
-        targetLabel = targetLabel,
-    )
+    val frame = remember(series, band, target, targetLabel, formatY, formatX, measurer, labelStyle, targetColor) {
+        val yTexts = (0..3).map { i -> formatY(minY + (maxY - minY) * i / 3) }
+        val xTexts = listOfNotNull(formatX(minX), formatX(maxX).takeIf { maxX != minX })
+        ChartFrame(
+            shape = primary.map { nx(it.x) to ny(it.y) },
+            yTexts = yTexts,
+            xTexts = xTexts,
+            yLayouts = yTexts.map { measurer.measure(it, labelStyle) },
+            xLayouts = xTexts.map { measurer.measure(it, labelStyle) },
+            targetLayout = targetLabel?.let { measurer.measure(it, labelStyle.copy(color = targetColor)) },
+            band = band?.let { ny(it.first).coerceIn(0f, 1f) to ny(it.last).coerceIn(0f, 1f) }?.takeIf { it.second > it.first },
+            target = target?.takeIf { it in minY..maxY }?.let(::ny),
+            targetLabel = targetLabel,
+        )
+    }
     SideEffect { last[0] = frame }
+
+    val chartDescription = remember(primary, frame, formatY) {
+        buildString {
+            append("趋势折线图，共 ${primary.size} 个数据点")
+            if (frame.xTexts.isNotEmpty()) append("，范围 ").append(frame.xTexts.joinToString(" 至 "))
+            primary.lastOrNull()?.let { append("，最新 ").append(formatY(it.y)) }
+        }
+    }
 
     Canvas(
         modifier
+            .semantics { contentDescription = chartDescription }
             .pointerInput(series) {
                 detectTapGestures(
                     onPress = { offset ->
@@ -157,8 +205,7 @@ fun LineChart(
         val old = from?.takeIf { t < 1f }
         val top = 8.dp.toPx()
         val bottom = size.height - 20.dp.toPx()
-        val yLabels = frame.yTexts.map { measurer.measure(it, labelStyle) }
-        frame.gutter = yLabels.maxOf { it.size.width } + 8.dp.toPx()
+        frame.gutter = frame.maxYWidth + 8.dp.toPx()
         val gutter = if (old != null) old.gutter + (frame.gutter - old.gutter) * t else frame.gutter
         val inset = 6.dp.toPx()
         val left = inset
@@ -180,24 +227,23 @@ fun LineChart(
             val y = sy(i / 3f)
             drawLine(grid, Offset(0f, y), Offset(right + inset, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
             if (old != null) {
-                val o = measurer.measure(old.yTexts[i], labelStyle)
+                val o = old.yLayouts[i]
                 drawText(o, topLeft = Offset(size.width - o.size.width, y - o.size.height / 2f), alpha = fadeOutAlpha(t))
             }
-            val l = yLabels[i]
+            val l = frame.yLayouts[i]
             drawText(l, topLeft = Offset(size.width - l.size.width, y - l.size.height / 2f), alpha = if (old != null) fadeInAlpha(t) else 1f)
         }
-        fun xLabels(texts: List<String>, alpha: Float) {
-            texts.getOrNull(0)?.let { drawText(measurer.measure(it, labelStyle), topLeft = Offset(0f, bottom + 4.dp.toPx()), alpha = alpha) }
-            texts.getOrNull(1)?.let {
-                val l = measurer.measure(it, labelStyle)
+        fun xLabels(layouts: List<TextLayoutResult>, alpha: Float) {
+            layouts.getOrNull(0)?.let { drawText(it, topLeft = Offset(0f, bottom + 4.dp.toPx()), alpha = alpha) }
+            layouts.getOrNull(1)?.let { l ->
                 drawText(l, topLeft = Offset(right - l.size.width, bottom + 4.dp.toPx()), alpha = alpha)
             }
         }
         if (old != null && old.xTexts != frame.xTexts) {
-            xLabels(old.xTexts, fadeOutAlpha(t))
-            xLabels(frame.xTexts, fadeInAlpha(t))
+            xLabels(old.xLayouts, fadeOutAlpha(t))
+            xLabels(frame.xLayouts, fadeInAlpha(t))
         } else {
-            xLabels(frame.xTexts, 1f)
+            xLabels(frame.xLayouts, 1f)
         }
 
         // Background: the band and the target, only where they fall inside the plotted range.
@@ -211,8 +257,7 @@ fun LineChart(
                     targetColor.copy(alpha = alpha), Offset(left - inset, y), Offset(right + inset, y), strokeWidth = 1.4.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
                 )
-                f.targetLabel?.let {
-                    val layout = measurer.measure(it, labelStyle.copy(color = targetColor))
+                f.targetLayout?.let { layout ->
                     val above = y - layout.size.height - 2.dp.toPx()
                     drawText(layout, topLeft = Offset(right - layout.size.width - 2.dp.toPx(), if (above >= top) above else y + 2.dp.toPx()), alpha = alpha)
                 }
@@ -289,10 +334,14 @@ internal class ChartFrame(
     val shape: List<Pair<Float, Float>>,
     val yTexts: List<String>,
     val xTexts: List<String>,
+    val yLayouts: List<TextLayoutResult> = emptyList(),
+    val xLayouts: List<TextLayoutResult> = emptyList(),
+    val targetLayout: TextLayoutResult? = null,
     val band: Pair<Float, Float>? = null,
     val target: Float? = null,
     val targetLabel: String? = null,
 ) {
+    val maxYWidth: Int = yLayouts.maxOfOrNull { it.size.width } ?: 0
     var gutter = 0f
 
     /** The line's height at [x] across the plot, straight between its points and flat past its ends. */
@@ -319,9 +368,11 @@ private fun nearestIndex(points: List<ChartPoint>, x: Float, bounds: FloatArray,
 @Composable
 fun Sparkline(values: List<Long>, color: Color, modifier: Modifier = Modifier, animate: Boolean = false) {
     if (values.size < 2) return
-    val reveal = remember { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(values, animate) {
-        if (animate) {
+    val reducedMotion = rememberReducedMotion()
+    val shouldAnimate = animate && !reducedMotion
+    val reveal = remember { Animatable(if (shouldAnimate) 0f else 1f) }
+    LaunchedEffect(values, shouldAnimate) {
+        if (shouldAnimate) {
             reveal.snapTo(0f)
             reveal.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
         } else reveal.snapTo(1f)

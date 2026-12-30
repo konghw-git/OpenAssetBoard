@@ -1,6 +1,7 @@
 package com.assetboard.ui.record
 
 import com.assetboard.domain.AppClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -93,6 +96,11 @@ class ValuationEditViewModel(
     var input by mutableStateOf("")
     var note by mutableStateOf("")
 
+    private var initialAtSnap = at
+    private var initialInputSnap = ""
+    private var initialNoteSnap = ""
+    private var savedExit by mutableStateOf(false)
+
     /** A second tap while the first is still writing would create a duplicate valuation. */
     var saving by mutableStateOf(false)
         private set
@@ -114,9 +122,18 @@ class ValuationEditViewModel(
             } else {
                 input = Money.toInput(l.toDisplay(a.id, l.currentBalance(a.id)))
             }
+            initialAtSnap = at
+            initialInputSnap = input
+            initialNoteSnap = note
             loaded = true
         }
     }
+
+    val isDirty: Boolean
+        get() {
+            if (!loaded || missing || isBaseline || saving || savedExit) return false
+            return at != initialAtSnap || input != initialInputSnap || note != initialNoteSnap
+        }
 
     /** What the ledger would say at [at] without this record, in display sign. */
     fun implied(): Long? {
@@ -130,7 +147,7 @@ class ValuationEditViewModel(
     fun save(onDone: () -> Unit) {
         if (saving) return
         saving = true
-        action(onSuccess = onDone, onFailure = { saving = false }) {
+        action(onSuccess = { savedExit = true; onDone() }, onFailure = { saving = false }) {
             val value = Money.parse(input) ?: throw LedgerException("金额格式不对")
             if (valuationId == null) repo.addValuation(accountId, at, value, note)
             else repo.updateValuation(valuationId, at, value, note)
@@ -139,7 +156,7 @@ class ValuationEditViewModel(
 
     fun delete(onDone: () -> Unit) {
         val id = valuationId ?: return
-        action(onDone) { repo.deleteValuation(id) }
+        action({ savedExit = true; onDone() }) { repo.deleteValuation(id) }
     }
 }
 
@@ -150,6 +167,7 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
     val error by vm.error.collectAsStateWithLifecycle()
     ErrorDialog(error) { vm.error.value = null }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var discardDialog by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val extra = AppTheme.extra
@@ -162,11 +180,14 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
         else -> "余额"
     }
 
+    val requestBack = { if (vm.isDirty) discardDialog = true else onBack() }
+    BackHandler(enabled = vm.isDirty && !discardDialog) { discardDialog = true }
+
     GlassScaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (valuationId == null) "更新$noun" else "编辑记录") },
-                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", requestBack) },
                 actions = {
                     val saveSource = remember { MutableInteractionSource() }
                     Button(
@@ -233,6 +254,7 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                     isError = Money.parse(vm.input) == null,
                     enabled = !vm.isBaseline,
                     textStyle = MaterialTheme.typography.headlineSmall.merge(NumberStyle),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                     shape = FieldShape,
@@ -308,6 +330,16 @@ fun ValuationEditScreen(accountId: String, valuationId: String?, onBack: () -> U
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
         }
+    }
+    if (discardDialog) {
+        ConfirmDialog(
+            title = "放弃未保存的修改？",
+            text = "当前编辑的金额或备注尚未保存，离开后不会生效。",
+            confirmLabel = "放弃修改",
+            destructive = true,
+            onConfirm = { discardDialog = false; onBack() },
+            onDismiss = { discardDialog = false },
+        )
     }
     if (confirmDelete) {
         ConfirmDialog(

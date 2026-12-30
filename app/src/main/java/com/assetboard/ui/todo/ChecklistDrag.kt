@@ -71,6 +71,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 internal data class ChecklistDrop(val todoId: String, val beforeId: String?)
@@ -116,7 +117,9 @@ internal class ChecklistDragState(
     var items: Map<String, ChecklistItem> = emptyMap()
     var todoTitles: Map<String, String> = emptyMap()
     var todoSections: Map<String, String?> = emptyMap()
+    var todoPlanDates: Map<String, LocalDate?> = emptyMap()
     var overrideSection: Boolean = false
+    var overridePlanDate: Boolean = false
     var allowBetweenCards: Boolean = false
     var allowed: Set<String> = emptySet()
     var onMove: (String, String, String?) -> Unit = { _, _, _ -> }
@@ -168,8 +171,9 @@ internal class ChecklistDragState(
         if (drop != null) drop = null
     }
 
-    private fun sameSectionGap(aId: String, bId: String): Boolean =
-        !overrideSection || todoSections[aId] == todoSections[bId]
+    private fun sameGroupGap(aId: String, bId: String): Boolean =
+        (!overrideSection || todoSections[aId] == todoSections[bId]) &&
+            (!overridePlanDate || todoPlanDates[aId] == todoPlanDates[bId])
 
     private fun extractAbove(
         owner: String,
@@ -178,7 +182,7 @@ internal class ChecklistDragState(
     ): ChecklistExtractDrop {
         val idx = visibleCards.indexOfFirst { it.key == owner }
         val prev = if (idx > 0) visibleCards[idx - 1] else null
-        val indicatorY = if (prev != null && sameSectionGap(prev.key, owner)) {
+        val indicatorY = if (prev != null && sameGroupGap(prev.key, owner)) {
             (prev.value.bottom + rect.top) / 2f
         } else {
             rect.top - indicatorPad
@@ -187,6 +191,8 @@ internal class ChecklistDragState(
             beforeTodoId = owner,
             overrideSection = overrideSection,
             sectionId = if (overrideSection) todoSections[owner] else null,
+            overridePlanDate = overridePlanDate,
+            planDate = if (overridePlanDate) todoPlanDates[owner] else null,
         )
         return ChecklistExtractDrop(placement, indicatorY, rect.left, rect.right)
     }
@@ -198,12 +204,14 @@ internal class ChecklistDragState(
     ): ChecklistExtractDrop {
         val idx = visibleCards.indexOfFirst { it.key == owner }
         val next = if (idx >= 0 && idx < visibleCards.lastIndex) visibleCards[idx + 1] else null
-        if (next != null && sameSectionGap(owner, next.key)) {
-            // Canonicalize adjacent same-section boundary to "before next" so crossing the gap is seamless.
+        if (next != null && sameGroupGap(owner, next.key)) {
+            // Canonicalize adjacent same-group boundary to "before next" so crossing the gap is seamless.
             val placement = ExtractPlacement(
                 beforeTodoId = next.key,
                 overrideSection = overrideSection,
                 sectionId = if (overrideSection) todoSections[next.key] else null,
+                overridePlanDate = overridePlanDate,
+                planDate = if (overridePlanDate) todoPlanDates[next.key] else null,
             )
             return ChecklistExtractDrop(placement, (rect.bottom + next.value.top) / 2f, rect.left, rect.right)
         }
@@ -211,6 +219,8 @@ internal class ChecklistDragState(
             afterTodoId = owner,
             overrideSection = overrideSection,
             sectionId = if (overrideSection) todoSections[owner] else null,
+            overridePlanDate = overridePlanDate,
+            planDate = if (overridePlanDate) todoPlanDates[owner] else null,
         )
         return ChecklistExtractDrop(placement, rect.bottom + indicatorPad, rect.left, rect.right)
     }
@@ -231,7 +241,7 @@ internal class ChecklistDragState(
         }
         val prev = visibleCards[idx - 1]
         val curr = visibleCards[idx]
-        return if (sameSectionGap(prev.key, curr.key) || y >= (prev.value.bottom + curr.value.top) / 2f) {
+        return if (sameGroupGap(prev.key, curr.key) || y >= (prev.value.bottom + curr.value.top) / 2f) {
             extractAbove(curr.key, curr.value, visibleCards)
         } else {
             extractBelow(prev.key, prev.value, visibleCards)
@@ -240,6 +250,12 @@ internal class ChecklistDragState(
 
     private fun updateTarget() {
         val held = item ?: return
+        val vp = viewport
+        if (vp != null && pointer.x !in vp.left..vp.right) {
+            extract = null
+            drop = null
+            return
+        }
         val visibleCards = cards.entries
             .filter { (id, _) -> id in allowed }
             .sortedBy { it.value.top }
@@ -314,7 +330,9 @@ internal fun rememberChecklistDragState(
     scroll: suspend (Float) -> Unit,
     todoTitles: Map<String, String> = emptyMap(),
     todoSections: Map<String, String?> = emptyMap(),
+    todoPlanDates: Map<String, LocalDate?> = emptyMap(),
     overrideSection: Boolean = false,
+    overridePlanDate: Boolean = false,
     allowBetweenCards: Boolean = false,
     onStart: () -> Unit = {},
     onMove: (String, String, String?) -> Unit,
@@ -331,7 +349,9 @@ internal fun rememberChecklistDragState(
     state.items = remember(items) { items.associateBy { it.id } }
     state.todoTitles = todoTitles
     state.todoSections = todoSections
+    state.todoPlanDates = todoPlanDates
     state.overrideSection = overrideSection
+    state.overridePlanDate = overridePlanDate
     state.allowBetweenCards = allowBetweenCards
     state.allowed = allowed
     state.scroll = scroll
@@ -357,6 +377,7 @@ internal fun Modifier.checklistDragHost(state: ChecklistDragState): Modifier =
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == held.id } ?: break
                     if (change.isConsumed) break
+                    event.changes.forEach { if (it.id != held.id) it.consume() }
                     if (!change.pressed) {
                         finished = change.previousPressed
                         change.consume()

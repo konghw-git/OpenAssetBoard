@@ -159,8 +159,35 @@ object Migrations {
         }
     }
 
+    /**
+     * Schema 18 (Backup Format 20):
+     * - explicit `energy_unrecorded` flag on `food_entries` (backfilling 1.6.7 name-only 0-cal rows);
+     * - lunar yearly mode and reminder fields on `countdowns`;
+     * - customizable `bill_categories` synced table.
+     */
+    val MIGRATION_17_18 = object : Migration(17, 18) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `food_entries` ADD COLUMN `energy_unrecorded` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "UPDATE `food_entries` SET `energy_unrecorded` = 1 " +
+                    "WHERE `energy_cal` = 0 AND `per` IS NULL AND `protein_mg` IS NULL " +
+                    "AND `fat_mg` IS NULL AND `carb_mg` IS NULL AND `sodium_mg` IS NULL",
+            )
+            db.execSQL("ALTER TABLE `countdowns` ADD COLUMN `lunar` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `countdowns` ADD COLUMN `remind_days_before` INTEGER")
+            db.execSQL("ALTER TABLE `countdowns` ADD COLUMN `reminded_target` TEXT")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `bill_categories` (" +
+                    "`key` TEXT NOT NULL, `label` TEXT NOT NULL, `income` INTEGER NOT NULL, " +
+                    "`hidden` INTEGER NOT NULL DEFAULT 0, `sort_order` INTEGER NOT NULL DEFAULT 0, " +
+                    "`changed_at` INTEGER NOT NULL DEFAULT 0, `change_id` TEXT NOT NULL DEFAULT '', " +
+                    "PRIMARY KEY(`key`))",
+            )
+        }
+    }
+
     /** Every step, in order, for [AppDatabase.build] and the tests that open an old file. */
-    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
 
     /** The backup's tables; the holiday cache and app_meta are device-local and never carry stamps. */
     private val SYNCED_TABLES = listOf(

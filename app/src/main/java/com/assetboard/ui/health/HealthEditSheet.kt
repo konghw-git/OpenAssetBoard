@@ -66,20 +66,27 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.BodyMeasurement
 import com.assetboard.data.HealthProfile
 import com.assetboard.data.MeasurementDraft
 import com.assetboard.domain.health.Health
+import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.MASKED
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.appear
 import com.assetboard.ui.components.glassFieldColors
@@ -105,9 +112,23 @@ fun HealthEditSheet(
     onSave: (MeasurementDraft, overwrite: Boolean) -> Unit,
     onDelete: (BodyMeasurement) -> Unit,
 ) {
+    val container = LocalContainer.current
+    val settings = container.settings
+    val preferJin by settings.weightInJin.collectAsStateWithLifecycle()
+    val hidden = LocalHideAmounts.current
     val today = AppClock.today()
-    var inJin by rememberSaveable { mutableStateOf(false) }
-    var weight by rememberSaveable { mutableStateOf(existing?.let { Health.kgInput(it.weightG) } ?: "") }
+    var inJin by rememberSaveable { mutableStateOf(settings.weightInJin.value) }
+    var weight by rememberSaveable {
+        mutableStateOf(existing?.let { Health.measuredWeightInput(it.weightG, settings.weightInJin.value) } ?: "")
+    }
+    LaunchedEffect(preferJin) {
+        if (preferJin != inJin) {
+            Health.parseMeasuredWeight(weight, inJin)?.let { parsedG ->
+                weight = Health.measuredWeightInput(parsedG, preferJin)
+            }
+            inJin = preferJin
+        }
+    }
     var fat by rememberSaveable { mutableStateOf(existing?.bodyFatBp?.let(Health::percentInput) ?: "") }
     var date by rememberSaveable { mutableStateOf(existing?.date ?: today.toString()) }
     val previous = records.lastOrNull { it.date < date && it.id != existing?.id }
@@ -204,8 +225,8 @@ fun HealthEditSheet(
                     )
                     Text(
                         when {
-                            occupant != null -> "这一天已有记录（${Health.kg(occupant.weightG)} kg），保存会覆盖它"
-                            previous != null -> "上次 ${dayLabel(previous.date)} · ${Health.kg(previous.weightG)} kg" + (previous.bodyFatBp?.let { " · ${Health.percent(it)}%" } ?: "")
+                            occupant != null -> "这一天已有记录（${amount(Health.kg(occupant.weightG))} kg），保存会覆盖它"
+                            previous != null -> "上次 ${dayLabel(previous.date)} · ${amount(Health.kg(previous.weightG))} kg" + (previous.bodyFatBp?.let { " · ${amount(Health.percent(it))}%" } ?: "")
                             else -> "体重必填，体脂率没称可以不填"
                         },
                         style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
@@ -244,7 +265,7 @@ fun HealthEditSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         NudgeChip(
-                            label = "上次 ${Health.measuredWeightInput(previous.weightG, inJin)}",
+                            label = "上次 ${if (hidden) MASKED else Health.measuredWeightInput(previous.weightG, inJin)}",
                             emphasized = validWeight == null,
                             accent = accent,
                         ) {
@@ -285,6 +306,7 @@ fun HealthEditSheet(
                         isError = weightError != null,
                         supportingText = weightError?.let { { Text(it) } },
                         textStyle = MaterialTheme.typography.titleLarge.merge(NumberStyle),
+                        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                         modifier = Modifier.weight(1f).focusRequester(focus),
                         shape = FieldShape,
@@ -298,6 +320,7 @@ fun HealthEditSheet(
                             if (newUnit != inJin) {
                                 weightG?.let { weight = Health.measuredWeightInput(it, newUnit) }
                                 inJin = newUnit
+                                settings.setBool(settings.weightInJin, newUnit)
                             }
                         },
                         Modifier.padding(top = 8.dp).width(108.dp),
@@ -315,6 +338,7 @@ fun HealthEditSheet(
                     isError = fatError != null,
                     supportingText = (fatError ?: "只有普通体重秤时留空").let { { Text(it) } },
                     textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                     shape = FieldShape,
@@ -416,7 +440,7 @@ fun HealthEditSheet(
     if (confirm && occupant != null) {
         ConfirmDialog(
             title = "覆盖${dayLabel(date)}的记录？",
-            text = "这一天已有 ${Health.kg(occupant.weightG)} kg" + (occupant.bodyFatBp?.let { " · 体脂 ${Health.percent(it)}%" } ?: "") +
+            text = "这一天已有 ${amount(Health.kg(occupant.weightG))} kg" + (occupant.bodyFatBp?.let { " · 体脂 ${amount(Health.percent(it))}%" } ?: "") +
                 " 的记录。一天只保留一条，保存后会被这次的数字替换。",
             confirmLabel = "覆盖",
             onConfirm = {
@@ -443,6 +467,7 @@ private fun HealthHeroCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
     val accent = cs.tertiary
     val shape = RoundedCornerShape(20.dp)
     val bmi = validWeight?.let { w -> profile?.let { Health.bmi(w, it.heightMm) } }
@@ -493,7 +518,7 @@ private fun HealthHeroCard(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (validWeight != null) {
-                val shownText = if (inJin) Health.measuredWeightInput(animatedWeight, true) else Health.kg(animatedWeight)
+                val shownText = if (hidden) MASKED else if (inJin) Health.measuredWeightInput(animatedWeight, true) else Health.kg(animatedWeight)
                 Text(
                     shownText,
                     style = MaterialTheme.typography.headlineMedium.merge(NumberStyle),
@@ -524,7 +549,7 @@ private fun HealthHeroCard(
             Spacer(Modifier.weight(1f))
             if (delta != null) {
                 Text(
-                    "较上次 ${Health.kgDelta(delta)} kg",
+                    "较上次 ${amount(Health.kgDelta(delta))} kg",
                     style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                     color = accent,
                     fontWeight = FontWeight.SemiBold,
@@ -540,12 +565,14 @@ private fun HealthHeroCard(
         if (bmi != null && bmiGrade != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "BMI ${Health.bmiText(bmi)}",
+                    "BMI ${amount(Health.bmiText(bmi))}",
                     style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     fontWeight = FontWeight.SemiBold,
                     color = cs.onSurface,
                 )
-                Pill(bmiGrade.label, gradeColor(bmiGrade))
+                if (!hidden) {
+                    Pill(bmiGrade.label, gradeColor(bmiGrade))
+                }
             }
         } else if (validWeight == null) {
             Text(
@@ -559,8 +586,8 @@ private fun HealthHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                MetricChip("脂肪量 ${Health.kg(fatMass)} kg")
-                MetricChip("去脂体重 ${Health.kg(leanMass)} kg")
+                MetricChip("脂肪量 ${amount(Health.kg(fatMass))} kg")
+                MetricChip("去脂体重 ${amount(Health.kg(leanMass))} kg")
             }
         }
     }

@@ -166,10 +166,29 @@ internal class NativeAssistantGateway(
                             when {
                                 line.isEmpty() -> consume()
                                 line.startsWith("data:") -> {
-                                    if (event.isNotEmpty()) event.append('\n')
-                                    event.append(line.substring(5).removePrefix(" "))
+                                    val payload = line.substring(5).removePrefix(" ")
+                                    if (payload.trim() == "[DONE]") {
+                                        if (event.isNotEmpty()) consume()
+                                        if (!output.done) {
+                                            event.append("[DONE]")
+                                            consume()
+                                        }
+                                    } else {
+                                        if (event.isNotEmpty() && AiService.isBalancedJson(event.toString())) {
+                                            consume()
+                                        }
+                                        if (!output.done) {
+                                            if (event.isNotEmpty()) event.append('\n')
+                                            event.append(payload)
+                                        }
+                                    }
                                 }
-                                line.trimStart().startsWith("{") && event.isEmpty() -> event.append(line)
+                                line.trimStart().startsWith("{") -> {
+                                    if (event.isNotEmpty() && AiService.isBalancedJson(event.toString())) {
+                                        consume()
+                                    }
+                                    if (!output.done && event.isEmpty()) event.append(line)
+                                }
                             }
                             if (event.length > MAX_RESPONSE) throw AiException("AI 返回内容过长，请缩短问题后重试")
                         }

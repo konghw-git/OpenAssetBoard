@@ -47,6 +47,7 @@ data class UndoCheckpoint(
     val goalBefore: Long? = null,
     val goalAfter: Long? = null,
     val itemCount: Int = 1,
+    val replacedAtEpoch: Long = 0L,
 )
 
 @Serializable
@@ -61,6 +62,7 @@ private data class UndoStoreFile(
  * never synced directly so multiple devices never collide on Undo stacks).
  */
 class AssistantUndoStore(context: Context, profileId: String) {
+    internal val appContext: Context = context.applicationContext
     private val file = undoFile(context, profileId)
     private val atomicFile = AtomicFile(file)
     private val mutex = locks.getOrPut(file.absolutePath) { Mutex() }

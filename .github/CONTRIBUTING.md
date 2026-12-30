@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你愿意花时间。这个项目的目标很小：**把一次盘点做到 60 秒以内，把待办和日记做得足够本地、足够可靠**。改动请围绕这个目标。
+感谢你愿意花时间。这个项目的目标很明确：**把一次盘点做到 60 秒以内，把资产、待办、AI 辅助、日记与笔记做到本地优先、数据零损、口径诚实、交互克制**。改动请围绕这个目标。
 
 ## 提 issue 之前
 
@@ -17,7 +17,7 @@ Windows 上可以在仓库根目录用 PowerShell 运行 `wsl -d Ubuntu-24.04 --
 | 步骤 | 命令 | 本机大约耗时 |
 |---|---|---|
 | 先编译 | `scripts/dev-test.sh --compile` | 几秒 |
-| 改动所在的测试类，可以点到方法 | `scripts/dev-test.sh WeekStatsTest 'TodoNestTest.slidRightItGoesIntoTheTodoAbove'` | 纯 JVM 类约 8 秒，Robolectric 类约 12 秒 |
+| 改动所在的测试类，可以点到方法 | `scripts/dev-test.sh LedgerTest 'TodoNestTest.draggedDirectlyOntoAnotherTodoItMergesIntoItsChecklist'` | 纯 JVM 类约 8 秒，Robolectric 类约 12 秒 |
 | 全量非截图 Android 测试（跳过 lint / Web / Go） | `scripts/dev-test.sh --fast` | 约 40 秒 |
 | 真机安装验收界面与交互 | `./gradlew installDebug`（或 Android Studio 连接真机 `Run`） | 真机实测 |
 | 按需渲染并比对核心页像素截图（可选） | `scripts/dev-test.sh --shots`（或点名 `'CoreScreensShotTest.overview'`） | 约 20–30 秒 |
@@ -43,7 +43,7 @@ Windows 上可以在仓库根目录用 PowerShell 运行 `wsl -d Ubuntu-24.04 --
 | 计算规则（余额、净投入、盈亏、趋势） | 写在 `domain/` 的纯函数里，并在同目录的测试中新增用例；不要在 UI 里算 |
 | 数据写入 | 必须经过 `data/` 的仓储方法与 `WriteGate.write`，不要直接调 DAO |
 | 层次依赖 | `domain/` 的纯函数可以使用 `data/` 的实体数据类，但不要 import DAO / Repository；页面状态从 ViewModel 暴露的字段取，不要绕过它直读仓储 |
-| 数据模型 / 备份格式 | 同时更新 `app/schemas/`、`Migrations.kt`、迁移测试；备份改动还要考虑旧版本兼容 |
+| 数据模型 / 备份格式 | 同时更新 `AppDatabase.SCHEMA_VERSION`（当前 v18）、`BackupManager.FORMAT_VERSION`（当前 v20）、`app/schemas/`、`Migrations.kt`、迁移与历史备份夹具测试 |
 | 界面 | 遵循 [视觉规范](../docs/DESIGN.md)，复用主题和 `ui/components` 中的颜色角色、间距、控件与动效 |
 | 新的依赖 | 先说明为什么现有代码不够；优先能减小 APK 或已有等价实现的方案 |
 

@@ -53,6 +53,18 @@ class BackupFixtureTest {
     private val legacyJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val strictJson = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 
+    @Test fun formatTwentyFixtureRestores() = f.run {
+        val uri = fixture("format-20.json")
+        assertEquals(20, f.backup.inspect(uri).formatVersion)
+        f.backup.restore(uri)
+        assertTrue(f.db.dao().accounts().isNotEmpty())
+        val todos = f.db.todoDao().allTodos().associateBy { it.title }
+        assertTrue(todos.getValue("写引言").updatedAt != null)
+        val checklist = f.db.todoDao().allChecklist().sortedBy { it.sortOrder }
+        assertTrue(checklist.all { it.createdAt != null && it.updatedAt != null })
+        assertTrue(checklist.first { it.text == "查文献" }.completedAt != null)
+    }
+
     @Test fun formatNineteenFixtureRestores() = f.run {
         val uri = fixture("format-19.json")
         assertEquals(19, f.backup.inspect(uri).formatVersion)

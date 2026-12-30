@@ -19,19 +19,12 @@ import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.style.LineBreak
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -41,7 +34,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -330,6 +323,31 @@ fun TodoHomeScreen(
     BackHandler(selection.isNotEmpty()) { selection = emptySet() }
 
     val d = data
+    val advancedToTodayId by vm.advancedToTodayId.collectAsStateWithLifecycle()
+    val screenAlive = remember { booleanArrayOf(true) }
+    DisposableEffect(vm) {
+        screenAlive[0] = true
+        onDispose {
+            screenAlive[0] = false
+            vm.flushAllInlineDrafts()
+        }
+    }
+    LaunchedEffect(d) {
+        val live = d ?: return@LaunchedEffect
+        fun isAlive(id: String) = live.todoById[id]?.deletedAt == null
+        if (editingId != null && !isAlive(editingId!!)) {
+            vm.discardInlineDraft(editingId!!)
+            editingId = null
+            editingItem = null
+        }
+        if (gatheredId != null && !isAlive(gatheredId!!)) {
+            gatheredId = null
+        }
+        if (selection.isNotEmpty()) {
+            val kept = selection.filterTo(LinkedHashSet(), ::isAlive)
+            if (kept.size != selection.size) selection = kept
+        }
+    }
     val view = ViewKey.view(selected)
     val listId = ViewKey.listId(selected)
     val list = listId?.let { d?.listById?.get(it) }?.takeIf { it.archivedAt == null }
@@ -412,6 +430,14 @@ fun TodoHomeScreen(
             }
         }
     }
+    val checklistTodoPlanDates = remember(order) {
+        buildMap {
+            for (line in order) {
+                val item = line as? Line.Item ?: continue
+                put(item.row.todo.id, item.planDate)
+            }
+        }
+    }
     val checklistDrag = rememberChecklistDragState(
         d?.checklist.orEmpty(),
         allowed = if (editingId != null || selection.isNotEmpty() || reorder.dragging != null) emptySet()
@@ -419,7 +445,9 @@ fun TodoHomeScreen(
         scroll = { listState.scrollBy(it) },
         todoTitles = checklistTodoTitles,
         todoSections = checklistTodoSections,
+        todoPlanDates = checklistTodoPlanDates,
         overrideSection = list != null,
+        overridePlanDate = view == TodoView.UPCOMING,
         allowBetweenCards = true,
         onStart = { swipe.closeAll() },
         onMove = vm::moveChecklist,
@@ -478,20 +506,15 @@ fun TodoHomeScreen(
     val calendar = LocalContainer.current.calendar
     var calendarChoices by remember { mutableStateOf(emptyList<CalendarChoice>()) }
     var pickingCalendar by remember { mutableStateOf(false) }
-    fun calendarDescription(t: Todo): String = buildString {
-        if (t.notes.isNotBlank()) append(t.notes.trim()).append("\n\n")
-        d?.listById?.get(t.listId)?.let { append("清单：").append(it.name).append('\n') }
-        val open = d?.checklistByTodo?.get(t.id).orEmpty().sortedBy { it.sortOrder }.filterNot { it.done }
-        if (open.isNotEmpty()) {
-            append("检查项：\n")
-            open.forEach { append("· ").append(it.text).append('\n') }
-        }
-        if (isEmpty()) append("来自日盈")
-    }
+    fun calendarDescription(t: Todo): String = CalendarExporter.buildDescription(
+        t = t,
+        listName = d?.listById?.get(t.listId)?.name,
+        checklist = d?.checklistByTodo?.get(t.id).orEmpty(),
+    )
     fun writeToday(choice: CalendarChoice) {
-        val rows = todayRows.filter { !it.done && !it.todo.someday && it.todo.planDate == today.toString() }
+        val rows = todayRows.filter { !it.done && !it.todo.someday }
         if (rows.isEmpty()) {
-            scope.launch { snackbar.showSnackbar("今天没有安排在计划日上的待办") }
+            scope.launch { snackbar.showSnackbar("今天没有待写入日历的待办") }
             return
         }
         scope.launch {
@@ -500,7 +523,12 @@ fun TodoHomeScreen(
                     val t = row.todo
                     calendar.write(
                         t.id, choice.id,
-                        CalendarEvent(t.title, calendarDescription(t), today, t.remindTime?.let(java.time.LocalTime::parse)),
+                        CalendarEvent(
+                            title = t.title,
+                            description = calendarDescription(t),
+                            date = today,
+                            time = t.remindTime?.let { runCatching { java.time.LocalTime.parse(it) }.getOrNull() },
+                        ),
                     ) != null
                 }
             }
@@ -539,11 +567,20 @@ fun TodoHomeScreen(
     }
     val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
     val habitDay by remember(today) { vm.habitsOn(today) }.collectAsStateWithLifecycle(null)
+    val habitStreaks by remember(today) { vm.habitStreaks(today) }.collectAsStateWithLifecycle(emptyMap())
     val habits by vm.activeHabits.collectAsStateWithLifecycle(emptyList())
     var customizing by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable(today) { mutableStateOf(false) }
     if (checking) habitDay?.let { day ->
-        HabitCheckInSheet(today, day, onToggle = { vm.toggleHabit(it, today) }, onDismiss = { checking = false })
+        HabitCheckInSheet(
+            date = today,
+            day = day,
+            onToggle = { vm.toggleHabit(it, today) },
+            onDismiss = { checking = false },
+            isToday = true,
+            streaks = habitStreaks,
+            onToggleSkip = { vm.toggleHabitSkip(it) },
+        )
     }
     if (customizing) HabitEditorSheet(habits, vm, onDismiss = { customizing = false })
     val dial: @Composable (Modifier, Boolean) -> Unit = { m, stacked ->
@@ -664,6 +701,8 @@ fun TodoHomeScreen(
         reorder = reorder,
         ambient = ambient,
         onExportToday = if (view == TodoView.TODAY) ::exportToCalendar else null,
+        keepInlineDraft = { id -> screenAlive[0] && editingId == id },
+        advancedToTodayId = advancedToTodayId,
         vm = vm,
     )
     val cs = MaterialTheme.colorScheme
@@ -944,7 +983,12 @@ private sealed interface Line {
     val key: String
     data class Header(override val key: String, val title: String, val sectionId: String? = null) : Line
     /** Rows with the same non-null [band] may trade places by hand. */
-    data class Item(val row: ViewRow, val sectionId: String? = null, val band: String? = null) : Line {
+    data class Item(
+        val row: ViewRow,
+        val sectionId: String? = null,
+        val band: String? = null,
+        val planDate: LocalDate? = null,
+    ) : Line {
         override val key get() = row.todo.id
     }
 }
@@ -991,6 +1035,8 @@ private class ViewContext(
     val ambient: Ambient,
     /** In 今天: write the day's planned todos into the phone calendar. */
     val onExportToday: (() -> Unit)?,
+    val keepInlineDraft: (String) -> Boolean,
+    val advancedToTodayId: String?,
     val vm: TodoViewModel,
 ) {
     val title get() = view?.label ?: list?.name.orEmpty()
@@ -1074,11 +1120,20 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                             TodoInlineEditor(
                                 t, items,
                                 onCommit = { title, lines -> c.vm.saveInline(t.id, title, lines) },
+                                onCommitWithNewTicks = { title, lines, doneNew -> c.vm.saveInline(t.id, title, lines, doneNew) },
                                 onDone = { if (c.editing == t.id) c.onEdit(null) },
                                 blankTitle = c.gathered == t.id,
-                                onUndo = if (c.gathered == t.id) ({ c.onUngather(t.id) }) else null,
+                                onUndo = if (c.gathered == t.id) ({
+                                    c.vm.discardInlineDraft(t.id)
+                                    c.onUngather(t.id)
+                                }) else null,
                                 focusItem = c.editingItem,
                                 shape = itemShape,
+                                initialDraft = remember(t.id) { c.vm.inlineDraft(t.id) },
+                                onDraftChange = { draftTitle, draftItems -> c.vm.updateInlineDraft(t.id, draftTitle, draftItems) },
+                                keepDraftOnDispose = { c.keepInlineDraft(t.id) },
+                                onToggleItem = c.vm::toggleChecklist,
+                                onOpenDetail = { c.onOpen(t.id) },
                             )
                             return@SwipeActionsBox
                         }
@@ -1091,55 +1146,95 @@ private fun LazyListScope.viewContent(c: ViewContext) {
                         ).let {
                             if (logbook) it.copy(listName = listOfNotNull(Dates.time(t.completedAt!!), t.listId?.let { id -> d.listById[id]?.name }).joinToString(" · ")) else it
                         }
-                        TodoRow(
-                            todo = t,
-                            done = line.row.done || logbook,
-                            today = c.today,
-                            extras = extras,
-                            onToggle = {
-                                when {
-                                    c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
-                                    selecting -> c.onSelection(c.selection.toggle(t.id))
-                                    else -> c.vm.toggle(t)
-                                }
-                            },
-                            // A tap edits in place; what cannot be edited (done, a record) opens its page.
-                            onClick = {
-                                when {
-                                    // The lift after a long press that picked the row up (and selected it, held still).
-                                    c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
-                                    selecting -> c.onSelection(c.selection.toggle(t.id))
-                                    logbook || line.row.done || t.kind == TodoKind.COMPLETION -> c.onOpen(t.id)
-                                    else -> c.onEdit(t.id)
-                                }
-                            },
-                            // Open ordinary rows handle long-press via todoMergeDrag (hold selects; drag merges directly).
-                            onLongClick = if (logbook || line.row.done || mergeSource) null else ({ c.onSelection(c.selection.toggle(t.id)) }),
-                            headerModifier = Modifier.todoMergeHandle(t.id, enabled = mergeSource),
-                            reorderHandle = if (movable) {
-                                {
-                                    TodoDragHandle(
-                                        label = t.title,
-                                        active = dragged,
-                                        modifier = Modifier.reorderableHandle(c.reorder, t.id, enabled = movable),
+                        Column(Modifier.fillMaxWidth()) {
+                            TodoRow(
+                                todo = t,
+                                done = line.row.done || logbook,
+                                today = c.today,
+                                extras = extras,
+                                onToggle = {
+                                    when {
+                                        c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
+                                        selecting -> c.onSelection(c.selection.toggle(t.id))
+                                        else -> c.vm.toggle(t)
+                                    }
+                                },
+                                // A tap edits in place; what cannot be edited (done, a record) opens its page.
+                                onClick = {
+                                    when {
+                                        // The lift after a long press that picked the row up (and selected it, held still).
+                                        c.reorder.ownsClick(t.id) || todoMergeDrag?.ownsClick(t.id) == true -> {}
+                                        selecting -> c.onSelection(c.selection.toggle(t.id))
+                                        logbook || line.row.done || t.kind == TodoKind.COMPLETION -> c.onOpen(t.id)
+                                        else -> c.onEdit(t.id)
+                                    }
+                                },
+                                // Open ordinary rows handle long-press via todoMergeDrag (hold selects; drag merges directly).
+                                onLongClick = if (logbook || line.row.done || mergeSource) null else ({ c.onSelection(c.selection.toggle(t.id)) }),
+                                headerModifier = Modifier.todoMergeHandle(t.id, enabled = mergeSource),
+                                reorderHandle = if (movable) {
+                                    {
+                                        TodoDragHandle(
+                                            label = t.title,
+                                            active = dragged,
+                                            modifier = Modifier.reorderableHandle(c.reorder, t.id, enabled = movable),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                lifted = dragged,
+                                selected = t.id in c.selection,
+                                inUpcoming = c.view == TodoView.UPCOMING,
+                                checklist = if (logbook) emptyList() else items.sortedBy { it.sortOrder },
+                                onToggleItem = if (selecting) null else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.vm.toggleChecklist(id) }),
+                                onDeleteItem = if (selecting || c.reorder.dragging != null || checklistMoving || mergeMoving) null else c.vm::deleteChecklistItem,
+                                // The item's text, like the title, edits in place; the node beside it still ticks.
+                                onEditItem = if (selecting || logbook || line.row.done || t.kind == TodoKind.COMPLETION) null
+                                    else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
+                                showTimestamp = !logbook,
+                                swipe = c.swipe,
+                                shape = itemShape,
+                            )
+                            if (!selecting && !logbook && !line.row.done && c.advancedToTodayId == t.id && t.kind == TodoKind.REPEAT_SOURCE) {
+                                val csRow = MaterialTheme.colorScheme
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 10.dp, top = 4.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "已补完逾期期次，本条为今日新期次",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = csRow.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        "跳过今日期次",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = csRow.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(csRow.primary.copy(alpha = 0.11f))
+                                            .clickable { c.vm.skip(t) }
+                                            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "忽略提示",
+                                        tint = csRow.outline,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .clickable { c.vm.dismissAdvancedTodayHint(t.id) }
+                                            .padding(2.dp),
                                     )
                                 }
-                            } else {
-                                null
-                            },
-                            lifted = dragged,
-                            selected = t.id in c.selection,
-                            inUpcoming = c.view == TodoView.UPCOMING,
-                            checklist = if (logbook) emptyList() else items.sortedBy { it.sortOrder },
-                            onToggleItem = if (selecting) null else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.vm.toggleChecklist(id) }),
-                            onDeleteItem = if (selecting || c.reorder.dragging != null || checklistMoving || mergeMoving) null else c.vm::deleteChecklistItem,
-                            // The item's text, like the title, edits in place; the node beside it still ticks.
-                            onEditItem = if (selecting || logbook || line.row.done || t.kind == TodoKind.COMPLETION) null
-                                else ({ id -> if (!c.reorder.ownsClick(t.id) && todoMergeDrag?.ownsClick(t.id) != true && checklistDrag?.ownsClick(id) != true) c.onEditItem(t.id, id) }),
-                            showTimestamp = !logbook,
-                            swipe = c.swipe,
-                            shape = itemShape,
-                        )
+                            }
+                        }
                     }
                     if (stack > 0) {
                         CarryBadge("${stack + 1} 条", Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
@@ -1341,18 +1436,34 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit, showGuideHint: Boole
     val pending = remember(data) {
         data?.todos?.any { ReminderState.pending(it) != null } == true
     }
+    val pendingStrong = remember(data) {
+        data?.todos?.any { it.strongRemind && ReminderState.pending(it) != null } == true
+    }
     var notificationsOn by remember { mutableStateOf(true) }
     var exactOn by remember { mutableStateOf(true) }
+    var fullScreenOn by remember { mutableStateOf(true) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             notificationsOn = container.reminders.notificationsEnabled()
             exactOn = container.reminders.exactAllowed()
+            fullScreenOn = container.reminders.fullScreenAllowed()
             container.reminders.refreshMissed()
         }
     }
     val askNotifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
         notificationsOn = container.reminders.notificationsEnabled()
+    }
+    fun openSettingSafely(intent: Intent) {
+        val ok = runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        if (!ok) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
     }
     val cs = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1365,12 +1476,17 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit, showGuideHint: Boole
                 if (Build.VERSION.SDK_INT >= 33 && !com.assetboard.reminder.ReminderScheduler.hasNotificationPermission(context)) {
                     askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 } else {
-                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    openSettingSafely(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }
             }
         } else if (pending && !exactOn && Build.VERSION.SDK_INT >= 31) {
             Banner("精确闹钟权限已关闭，提醒最多可能晚 10 分钟", "去开启") {
-                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + context.packageName)))
+                openSettingSafely(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri()))
+            }
+        }
+        if (notificationsOn && pendingStrong && Build.VERSION.SDK_INT >= 34 && !fullScreenOn) {
+            Banner("全屏强提醒权限未开启，锁屏无法全屏亮起", "去开启") {
+                openSettingSafely(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:${context.packageName}".toUri()))
             }
         }
         if (missed.isNotEmpty()) {
@@ -1393,7 +1509,7 @@ fun ReminderBanners(vm: TodoViewModel, onGuide: () -> Unit, showGuideHint: Boole
             }
         }
         val guideSeen by container.settings.reminderGuideSeen.collectAsStateWithLifecycle()
-        if (showGuideHint && !guideSeen && pending && notificationsOn && exactOn) {
+        if (showGuideHint && !guideSeen && pending && notificationsOn && exactOn && (!pendingStrong || fullScreenOn)) {
             Banner("检查提醒设置，测试这台手机能否准时提醒", "开始", warning = false) { onGuide() }
         }
     }
@@ -1446,7 +1562,8 @@ private fun Set<String>.toggle(id: String) = if (id in this) this - id else this
 private fun buildLines(d: TodoData, view: TodoView?, listId: String?, today: LocalDate): List<Line> = when {
     view == TodoView.TODAY -> TodoViews.today(d.todos, today).map { Line.Item(it, band = TodoViews.todayBand(it)) }
     view == TodoView.UPCOMING -> TodoViews.upcoming(d.todos, today).flatMap { (date, rows) ->
-        listOf(Line.Header("h-$date", dayTitle(date, today))) + rows.map { Line.Item(it, band = if (it.done) null else "$date") }
+        listOf(Line.Header("h-$date", dayTitle(date, today))) +
+            rows.map { Line.Item(it, band = if (it.done) null else "$date", planDate = date) }
     }
     view == TodoView.INBOX -> TodoViews.inbox(d.todos, today).map { Line.Item(it, band = if (it.done) null else "inbox") }
     view == TodoView.SOMEDAY -> TodoViews.someday(d.todos, today).map { Line.Item(it, band = if (it.done) null else "someday") }

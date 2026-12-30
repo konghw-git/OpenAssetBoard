@@ -239,12 +239,20 @@ class AccountManager(
             // The credentials are accepted. From here on, a screen that goes away must not
             // cancel the profile switch or the first sync.
             loginJob = null
+            val sourceProfile = currentProfile()
             val target = bind(result.user.id, result.user.username, server)
             profiles.save(target)
             val until = AppClock.millis() + result.expiresIn * 1000
             SessionStore(context, target.id).save(result.refreshToken, result.accessToken, until)
-            // Carry a pre-login local API key into the newly created profile so the first sync binds it.
-            if (target.id != profile.id && settings.aiApiKey.value.isNotBlank()) {
+            // Carry a pre-login local API key into a newly forked profile ONLY when forking from a
+            // genuinely unbound initial local profile; never leak Account A's API key into Account B.
+            val unboundInitialLocal = profile.id == Profile.LOCAL_ID &&
+                profile.accountId == null &&
+                profile.lastAccountId == null &&
+                sourceProfile.id == Profile.LOCAL_ID &&
+                sourceProfile.accountId == null &&
+                sourceProfile.lastAccountId == null
+            if (target.id != profile.id && unboundInitialLocal && settings.aiApiKey.value.isNotBlank()) {
                 val targetSettings = SettingsStore(context, target.id)
                 if (targetSettings.aiApiKey.value.isBlank() && targetSettings.aiUpdatedAt.value == 0L) {
                     targetSettings.setAiConfig(settings.aiApiKey.value, settings.aiBaseUrl.value, settings.aiModel.value)

@@ -2,6 +2,7 @@ package com.assetboard.ui.diary
 
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.Habit
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.assetboard.AppContainer
 import com.assetboard.data.ai.AiDayTools
@@ -25,7 +26,10 @@ import com.assetboard.domain.DocKind
 import com.assetboard.domain.Mood
 import com.assetboard.domain.NetWorthPoint
 import com.assetboard.domain.NetWorthTrend
+import com.assetboard.domain.notes.NoteMarkdownEdit
+import com.assetboard.domain.todo.Recurrence
 import com.assetboard.domain.todo.TodoViews
+import com.assetboard.data.net.WeatherService
 import com.assetboard.ui.ActionViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,12 +41,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import java.time.LocalDate
+import java.time.YearMonth
 
 object DiaryStreak {
     fun of(days: Set<String>, today: LocalDate): Int {
@@ -68,7 +74,10 @@ data class Extracted(val message: String, val noteId: String?)
 data class DayStocktake(val point: NetWorthPoint, val change: Long?)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class DiaryViewModel(private val container: AppContainer) : ActionViewModel(container) {
+class DiaryViewModel(
+    private val container: AppContainer,
+    private val handle: SavedStateHandle = SavedStateHandle(),
+) : ActionViewModel(container) {
     /** The running pass and its unsaved, cumulative preview. */
     val aiBusy = MutableStateFlow<AiAction?>(null)
     val aiPreview = MutableStateFlow("")
@@ -78,7 +87,9 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
 
     fun cancelAi() { aiJob?.cancel() }
     private val diary = container.diary
-    private val _date = MutableStateFlow(AppClock.today())
+    private val initialDate: LocalDate =
+        handle.get<String>(KEY_DATE)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: AppClock.today()
+    private val _date = MutableStateFlow(initialDate)
     val date: StateFlow<LocalDate> = _date.asStateFlow()
     private val _session = MutableStateFlow<DiarySession?>(null)
     val session: StateFlow<DiarySession?> = _session.asStateFlow()
@@ -101,8 +112,8 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     private var loading: Job? = null
     private var autoWeatherTried = mutableSetOf<String>()
 
-    /** Saves outlive the screen: the app scope plus the epoch bound for this screen. */
-    private val saveScope: CoroutineScope = container.appScope + epoch
+    /** Saves outlive the screen: the app scope plus the current epoch bound for this screen. */
+    private val saveScope: CoroutineScope get() = container.appScope + epoch
 
     val entry: StateFlow<DiaryEntry?> = _date.flatMapLatest { diary.observe(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -140,7 +151,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     val extracted = MutableSharedFlow<Extracted>(extraBufferCapacity = 2)
 
     init {
-        open(AppClock.today())
+        open(initialDate)
     }
 
     fun open(d: LocalDate) = leaveThenOpen(d, dropUnsaved = false)
@@ -176,10 +187,10 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     private fun show(d: LocalDate) {
         aiPreview.value = ""
         _date.value = d
+        handle[KEY_DATE] = d.toString()
         pastMidnight.value = false
         weather.value = WeatherUi.Idle
         openedAsToday = d.takeIf { it == AppClock.today() }
-        _session.value = null
         statusJob?.cancel()
         loading?.cancel()
         loading = launchBound {
@@ -214,7 +225,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     }
 
     fun onInput(text: String) {
-        _session.value?.onInput(text)
+        _session.value?.takeIf { it.date == _date.value }?.onInput(text)
     }
 
     /** Leaving the page or going to the background. */
@@ -247,8 +258,55 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     fun toggleTodayHabit(habit: Habit, displayedDate: LocalDate) =
         action { container.habits.toggle(habit, displayedDate) }
 
+    fun toggleHabitOnDate(habit: Habit, targetDate: LocalDate) = action {
+        if (targetDate == container.habits.today()) {
+            container.habits.toggle(habit, targetDate)
+        } else {
+            container.habits.toggleOnDate(habit, targetDate)
+        }
+    }
+
+    fun toggleHabitSkipOnDate(habit: Habit, targetDate: LocalDate) = action {
+        if (targetDate == container.habits.today()) {
+            container.habits.toggleSkip(habit)
+        } else {
+            container.habits.toggleSkipOnDate(habit, targetDate)
+        }
+    }
+
     fun toggleCountdownPin(id: String) = action {
         container.countdowns.togglePinned(id)
+    }
+
+    fun restoreCountdown(c: Countdown) = action {
+        container.countdowns.restore(c)
+    }
+
+    suspend fun exportMonthMarkdown(ym: YearMonth): String {
+        val entries = diary.observeBetween(ym.atDay(1), ym.atEndOfMonth()).first()
+            .filter { it.body.isNotBlank() || it.mood != null }
+        if (entries.isEmpty()) return ""
+        return buildString {
+            append("# ${ym.year}年${ym.monthValue}月 日记归档\n\n")
+            entries.forEachIndexed { idx, e ->
+                if (idx > 0) append("\n---\n\n")
+                val d = runCatching { LocalDate.parse(e.date) }.getOrNull()
+                val week = d?.let { Recurrence.weekName(it.dayOfWeek) }
+                val mood = Mood.of(e.mood)?.let { "${it.emoji} ${it.label}" }
+                val weatherText = listOfNotNull(
+                    e.weatherCode?.let(WeatherService::describe),
+                    if (e.tempMin != null && e.tempMax != null) "${e.tempMin.toInt()}~${e.tempMax.toInt()}°C" else null,
+                    e.city,
+                ).joinToString(" ").takeIf { it.isNotEmpty() }
+                val headerMeta = listOfNotNull(week, mood, weatherText).joinToString(" · ")
+                append("## ${e.date}")
+                if (headerMeta.isNotEmpty()) append(" · $headerMeta")
+                append("\n\n")
+                if (e.body.isNotBlank()) {
+                    append(e.body.trimEnd()).append('\n')
+                }
+            }
+        }
     }
 
     fun delete(onDone: () -> Unit = {}) = action {
@@ -261,10 +319,15 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
         messages.emit("日记已移到回收站")
     }
 
-    fun appendDraft(draft: DiaryDraft) = action {
+    fun appendDraft(draft: DiaryDraft, applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) = action {
         val s = _session.value ?: return@action
         val current = s.text.value
-        s.onInput(if (current.isEmpty()) draft.text else current.trimEnd() + "\n\n" + draft.text)
+        val next = if (current.isEmpty()) draft.text else current.trimEnd() + "\n\n" + draft.text
+        if (applyEdit != null) {
+            applyEdit(NoteMarkdownEdit.Result(next, next.length, next.length))
+        } else {
+            s.onInput(next)
+        }
         if (s.saveNow()) diary.discardDraft(draft.id)
     }
 
@@ -284,23 +347,32 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     private var lastTidied: Tidied? = null
 
     /** AI 排版: only layout and punctuation, on the selection or the whole body. */
-    fun aiFormat(selStart: Int = -1, selEnd: Int = -1) = aiEdit(AiAction.FORMAT, selStart, selEnd)
+    fun aiFormat(selStart: Int = -1, selEnd: Int = -1, applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) =
+        aiEdit(AiAction.FORMAT, selStart, selEnd, applyEdit)
 
     /** AI 润色: only the wording, on the selection or the whole body. */
-    fun aiPolish(selStart: Int = -1, selEnd: Int = -1) = aiEdit(AiAction.POLISH, selStart, selEnd)
+    fun aiPolish(selStart: Int = -1, selEnd: Int = -1, applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) =
+        aiEdit(AiAction.POLISH, selStart, selEnd, applyEdit)
 
     /** AI 提炼: concise bullet summary + action items above the text/selection. */
-    fun aiSummarize(selStart: Int = -1, selEnd: Int = -1) = aiEdit(AiAction.SUMMARIZE, selStart, selEnd)
+    fun aiSummarize(selStart: Int = -1, selEnd: Int = -1, applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) =
+        aiEdit(AiAction.SUMMARIZE, selStart, selEnd, applyEdit)
 
     /** Generate or update the day from its records and the latest editor text. */
-    fun aiGenerate() = aiEdit(AiAction.GENERATE, -1, -1)
+    fun aiGenerate(applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) =
+        aiEdit(AiAction.GENERATE, -1, -1, applyEdit)
 
     /**
      * One AI pass over the open day's text, saved at once like any typing. Tapped again with
      * nothing left to change, it offers the last 撤销 afresh while that can still undo, rather
      * than covering it with 已经很整齐了.
      */
-    private fun aiEdit(kind: AiAction, selStart: Int, selEnd: Int) {
+    private fun aiEdit(
+        kind: AiAction,
+        selStart: Int,
+        selEnd: Int,
+        applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null,
+    ) {
         val s = _session.value ?: return
         if (s.status.value != DiarySession.Status.READY) return
         if (aiBusy.value != null) return
@@ -346,13 +418,18 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
                     return@launchBound
                 }
                 check(out.isNotBlank()) { "AI 没有返回正文，原文已保留" }
-                val after = AiEdit.replace(before, range.first, range.last + 1, out).text
+                val replacement = AiEdit.replace(before, range.first, range.last + 1, out)
+                val after = replacement.text
                 if (after == before) {
                     val last = lastTidied?.takeIf { it.session === s && it.after == before }
                     if (last != null) tidied.tryEmit(last) else messages.tryEmit(if (kind == AiAction.GENERATE && before.isNotBlank()) "没有新的内容需要补充" else unchangedText(kind))
                     return@launchBound
                 }
-                s.onInput(after)
+                if (applyEdit != null) {
+                    applyEdit(replacement)
+                } else {
+                    s.onInput(after)
+                }
                 saveScope.launch { s.saveNow() }
                 val t = Tidied(s, before, after, if (kind == AiAction.GENERATE && before.isNotBlank()) "已更新这篇日记" else noticeText(kind))
                 lastTidied = t
@@ -402,10 +479,14 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
     }
 
     /** Puts the text back as it was before [t], unless it was typed on since. */
-    fun undoTidy(t: Tidied) {
+    fun undoTidy(t: Tidied, applyEdit: ((NoteMarkdownEdit.Result) -> Unit)? = null) {
         val s = _session.value?.takeIf { it === t.session && it.text.value == t.after } ?: return
         if (lastTidied === t) lastTidied = null
-        s.onInput(t.before)
+        if (applyEdit != null) {
+            applyEdit(NoteMarkdownEdit.Result(t.before, t.before.length, t.before.length))
+        } else {
+            s.onInput(t.before)
+        }
         saveScope.launch { s.saveNow() }
     }
 
@@ -507,6 +588,7 @@ class DiaryViewModel(private val container: AppContainer) : ActionViewModel(cont
 
     private companion object {
         const val KEY_LOCATION_ASKED = "location_asked_at"
+        const val KEY_DATE = "diary_date"
     }
 
     override fun onCleared() {

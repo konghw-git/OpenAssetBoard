@@ -22,11 +22,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,13 +48,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,8 +96,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.AppContainer
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.FlowKind
 import com.assetboard.data.MoneyFlow
+import com.assetboard.domain.BillCategory
 import com.assetboard.domain.Bills
 import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerData
@@ -98,13 +110,16 @@ import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSheet
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalHideAmounts
+import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SegmentedControl
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.MASKED
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
@@ -123,8 +138,22 @@ class BillViewModel(private val container: AppContainer) : ActionViewModel(conta
     private val settings = container.settings
     private val _events = MutableSharedFlow<UndoEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<UndoEvent> = _events
+    val billCategories = repo.billCategories
 
     fun lastAccount(income: Boolean): String? = settings.string(lastKey(income))
+
+    fun saveCategory(key: String?, label: String, income: Boolean, onSaved: (String) -> Unit = {}) = action {
+        val savedKey = repo.saveBillCategory(key, label, income)
+        onSaved(savedKey)
+    }
+
+    fun setCategoryHidden(key: String, hidden: Boolean) = action {
+        repo.setBillCategoryHidden(key, hidden)
+    }
+
+    fun deleteCustomCategory(key: String) = action {
+        repo.deleteCustomBillCategory(key)
+    }
 
     private fun draftKey(existingId: String?) = "bill_draft_${container.profile.id}_${existingId ?: "new"}"
 
@@ -136,7 +165,21 @@ class BillViewModel(private val container: AppContainer) : ActionViewModel(conta
 
     internal suspend fun openEditor(ledger: LedgerData, existing: MoneyFlow?, day: LocalDate, preset: String?): BillEditor {
         val key = draftKey(existing?.id)
-        val initial = BillForm.initial(ledger, existing, day, preset, lastAccount(false))
+        val rawInitial = BillForm.initial(ledger, existing, day, preset, lastAccount(false))
+        val custom = repo.billCategories.value
+        val initial = when {
+            existing != null && existing.kind == FlowKind.INCOME && Bills.offsetTargetKey(existing) != null ->
+                rawInitial.copy(incomeCategory = existing.category!!)
+            existing == null && custom.isNotEmpty() -> {
+                val visExp = Bills.categories(false, custom)
+                val visInc = Bills.categories(true, custom)
+                rawInitial.copy(
+                    expenseCategory = rawInitial.expenseCategory.takeIf { k -> visExp.any { it.key == k } } ?: visExp.first().key,
+                    incomeCategory = rawInitial.incomeCategory.takeIf { k -> visInc.any { it.key == k } } ?: visInc.first().key,
+                )
+            }
+            else -> rawInitial
+        }
         val stored = settings.string(key)
         val draft = stored?.let { runCatching { Json.decodeFromString<SavedBillDraft>(it) }.getOrNull() }
             ?.takeIf { container.gate.acceptsDraft(it.epoch, epoch.value) }
@@ -179,8 +222,10 @@ class BillViewModel(private val container: AppContainer) : ActionViewModel(conta
     }
 
     private fun describe(bill: MoneyFlow, hide: Boolean): String {
-        val c = Bills.category(bill).label
-        return if (hide) c else "$c ${if (bill.kind == FlowKind.INCOME) "+" else "−"}${Money.format(bill.amount)}"
+        val custom = repo.billCategories.value
+        val c = Bills.category(bill, custom).label
+        val offset = Bills.offsetTargetCategory(bill, custom)?.let { "（冲销${it.label}）" }.orEmpty()
+        return if (hide) "$c$offset" else "$c$offset ${if (bill.kind == FlowKind.INCOME) "+" else "−"}${Money.format(bill.amount)}"
     }
 
     private fun lastKey(income: Boolean) = if (income) "bill_account_income" else "bill_account_expense"
@@ -204,6 +249,7 @@ fun BillSheet(
 ) {
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val customCategories by vm.billCategories.collectAsStateWithLifecycle()
     val l = ledger ?: return
     val error by vm.error.collectAsStateWithLifecycle()
     val hide = LocalHideAmounts.current
@@ -228,6 +274,10 @@ fun BillSheet(
     var picking by rememberSaveable { mutableStateOf(false) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var managingCategories by rememberSaveable { mutableStateOf(false) }
+    var overwriteOnFirstDigit by remember(openingBill?.id, editor.resumed) {
+        mutableStateOf(openingBill != null && !editor.resumed)
+    }
     // A second tap while the first is still writing would record the same bill twice.
     var committing by remember { mutableStateOf(false) }
     val shake = remember { Animatable(0f) }
@@ -236,6 +286,8 @@ fun BillSheet(
     val accounts = remember(l, existing) { Bills.usableAccounts(l, existing?.let(Bills::accountOf)) }
     val account = accounts.firstOrNull { it.id == form.accountId }
     val category = if (income) form.incomeCategory else form.expenseCategory
+    val baseCategory = Bills.baseCategoryKey(category) ?: category
+    val offsetTarget = if (income) Bills.offsetTargetKey(form.incomeCategory) else null
     val value = Bills.amountOf(input)
     val day = LocalDate.parse(form.date)
     val now = AppClock.millis()
@@ -333,14 +385,21 @@ fun BillSheet(
             Column(Modifier.fillMaxWidth().padding(top = AppTheme.spacing.lg).graphicsLayer { translationX = shake.value }) {
                 val tint by animateColorAsState(if (income) extra.signed(1) else cs.onSurface, tween(220), label = "amountTint")
                 Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
+                    if (!hide) {
+                        Text(
+                            (if (income) "+" else "−") + currency.symbol,
+                            style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
+                            color = tint.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(bottom = 4.dp, end = 2.dp),
+                        )
+                    }
+                    val shownAmount = when {
+                        input.isEmpty() -> "0"
+                        hide -> MASKED
+                        else -> input
+                    }
                     Text(
-                        (if (income) "+" else "−") + currency.symbol,
-                        style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
-                        color = tint.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(bottom = 4.dp, end = 2.dp),
-                    )
-                    Text(
-                        input.ifEmpty { "0" },
+                        shownAmount,
                         style = MaterialTheme.typography.displaySmall.merge(NumberStyle),
                         fontWeight = FontWeight.SemiBold,
                         color = if (input.isEmpty()) cs.outline else tint,
@@ -350,7 +409,8 @@ fun BillSheet(
                     )
                 }
                 AnimatedVisibility(Money.isExpression(input.trimEnd('+', '−')), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                    Text("= " + (value?.let(Money::format) ?: "…"), style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.primary)
+                    val exprResult = value?.let { if (hide) MASKED else Money.format(it) } ?: "…"
+                    Text("= $exprResult", style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.primary)
                 }
                 BasicTextField(
                     note, { update(editor.form.copy(note = it.replace("\n", "").take(60))) }, singleLine = true,
@@ -368,11 +428,85 @@ fun BillSheet(
                 )
             }
 
-            CategoryGrid(income, category, onPick = { key ->
-                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                val current = editor.form
-                update(if (current.income) current.copy(incomeCategory = key) else current.copy(expenseCategory = key))
-            })
+            CategoryGrid(
+                income = income,
+                picked = baseCategory,
+                custom = customCategories,
+                onPick = { key ->
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    val current = editor.form
+                    if (current.income) {
+                        val nextCat = if (key == "refund" || key == "reimburse") {
+                            Bills.encodeOffsetCategory(key, Bills.offsetTargetKey(current.incomeCategory))
+                        } else {
+                            key
+                        }
+                        update(current.copy(incomeCategory = nextCat))
+                    } else {
+                        update(current.copy(expenseCategory = key))
+                    }
+                },
+                onManage = { managingCategories = true },
+            )
+
+            AnimatedVisibility(
+                visible = income && (baseCategory == "refund" || baseCategory == "reimburse"),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                val visibleExpenses = remember(customCategories, offsetTarget) {
+                    val base = Bills.categories(false, customCategories)
+                    if (offsetTarget != null && base.none { it.key == offsetTarget }) {
+                        base + Bills.category(offsetTarget, income = false, custom = customCategories)
+                    } else {
+                        base
+                    }
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.onSurface.copy(alpha = 0.04f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "冲销支出分类（可选 · 抵扣当月对应支出）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OffsetTargetPill(
+                            label = "不冲销",
+                            selected = offsetTarget == null,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                val current = editor.form
+                                update(current.copy(incomeCategory = Bills.encodeOffsetCategory(baseCategory, null)))
+                            },
+                        )
+                        visibleExpenses.forEach { expCat ->
+                            OffsetTargetPill(
+                                label = expCat.label,
+                                selected = offsetTarget == expCat.key,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    val current = editor.form
+                                    val nextTarget = if (offsetTarget == expCat.key) null else expCat.key
+                                    update(current.copy(incomeCategory = Bills.encodeOffsetCategory(baseCategory, nextTarget)))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
 
             // The account and the day, each a tap away.
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -411,18 +545,43 @@ fun BillSheet(
                 onKey = { k ->
                     haptic.performHapticFeedback(HapticFeedbackType.KeyboardTap)
                     val current = editor.form
-                    val next = Bills.press(current.input, k)
+                    val isDigitOrDot = k == "." || (k.length == 1 && k[0].isDigit())
+                    val baseInput = if (overwriteOnFirstDigit) {
+                        overwriteOnFirstDigit = false
+                        if (isDigitOrDot) "" else current.input
+                    } else {
+                        current.input
+                    }
+                    val next = Bills.press(baseInput, k)
                     if (next != current.input) {
                         update(current.copy(input = next))
                         scope.launch { pop.snapTo(1.05f); pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium)) }
                     }
                 },
-                onClear = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); update(editor.form.copy(input = "")) },
+                onClear = {
+                    overwriteOnFirstDigit = false
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    update(editor.form.copy(input = ""))
+                },
                 onAgain = { commit(again = true) },
                 onSave = { commit(again = false) },
                 modifier = Modifier.padding(top = 12.dp),
             )
         }
+    }
+
+    if (managingCategories) {
+        BillCategoryManageDialog(
+            vm = vm,
+            initialIncome = income,
+            onPickedNew = { newKey, forIncome ->
+                val current = editor.form
+                if (forIncome == current.income) {
+                    update(if (forIncome) current.copy(incomeCategory = newKey) else current.copy(expenseCategory = newKey))
+                }
+            },
+            onDismiss = { managingCategories = false },
+        )
     }
 
     if (picking) {
@@ -444,7 +603,12 @@ fun BillSheet(
     }
     if (confirmDiscard) ConfirmDialog(
         title = "舍弃这份草稿？", text = if (existing == null) "下次记账将从空白开始。" else "这笔账会恢复为已保存的内容。",
-        confirmLabel = "舍弃", destructive = true, onConfirm = { confirmDiscard = false; editor.discard() },
+        confirmLabel = "舍弃", destructive = true,
+        onConfirm = {
+            confirmDiscard = false
+            editor.discard()
+            overwriteOnFirstDigit = openingBill != null
+        },
         onDismiss = { confirmDiscard = false },
     )
     if (confirmDelete && existing != null) {
@@ -482,40 +646,100 @@ private fun Chip(onClick: () -> Unit, modifier: Modifier = Modifier, content: @C
 }
 
 @Composable
-private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Unit) {
+private fun OffsetTargetPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+    val shape = RoundedCornerShape(50)
+    val bg = if (selected) cs.primary.copy(alpha = if (dark) 0.22f else 0.13f) else cs.surface.copy(alpha = if (dark) 0.45f else 0.80f)
+    val rim = if (selected) cs.primary.copy(alpha = 0.48f) else cs.outlineVariant.copy(alpha = 0.48f)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        color = if (selected) cs.primary else cs.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.65.dp, rim, shape)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun CategoryGrid(
+    income: Boolean,
+    picked: String,
+    custom: List<BillCategoryRow>,
+    onPick: (String) -> Unit,
+    onManage: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     AnimatedContent(income, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "categories") { inc ->
+        val items = remember(inc, custom, picked) {
+            val base = Bills.categories(inc, custom)
+            if (picked.isNotBlank() && base.none { it.key == picked }) {
+                base + Bills.category(picked, inc, custom)
+            } else {
+                base
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = (maxWidth / maxOf(48.dp, 42.dp * LocalDensity.current.fontScale)).toInt().coerceIn(1, 5)
+            val slots: List<BillCategory?> = items + listOf(null)
             Column(verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
-                Bills.categories(inc).chunked(columns).forEach { row ->
+                slots.chunked(columns).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.xs)) {
                         row.forEach { c ->
-                            val on = c.key == picked
-                            val tone = c.color()
                             val shape = MaterialTheme.shapes.small
-                            Column(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(shape)
-                                    .background(if (on) tone.copy(alpha = if (dark) 0.22f else 0.13f) else Color.Transparent)
-                                    .then(if (on) Modifier.border(0.75.dp, tone.copy(alpha = 0.42f), shape) else Modifier)
-                                    .selectable(on, role = Role.RadioButton, onClick = { onPick(c.key) })
-                                    .heightIn(min = 48.dp)
-                                    .padding(vertical = AppTheme.spacing.sm),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(c.icon(), null, tint = if (on) tone else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.height(AppTheme.spacing.xs))
-                                Text(
-                                    c.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (on) tone else cs.onSurfaceVariant,
-                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            if (c != null) {
+                                val on = c.key == picked
+                                val tone = c.color()
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(shape)
+                                        .background(if (on) tone.copy(alpha = if (dark) 0.22f else 0.13f) else Color.Transparent)
+                                        .then(if (on) Modifier.border(0.75.dp, tone.copy(alpha = 0.42f), shape) else Modifier)
+                                        .selectable(on, role = Role.RadioButton, onClick = { onPick(c.key) })
+                                        .heightIn(min = 48.dp)
+                                        .padding(vertical = AppTheme.spacing.sm),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(c.icon(), null, tint = if (on) tone else cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                                    Spacer(Modifier.height(AppTheme.spacing.xs))
+                                    Text(
+                                        c.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (on) tone else cs.onSurfaceVariant,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(shape)
+                                        .clickable(role = Role.Button, onClick = onManage)
+                                        .heightIn(min = 48.dp)
+                                        .padding(vertical = AppTheme.spacing.sm),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(Icons.Outlined.Tune, "管理分类", tint = cs.onSurfaceVariant.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.height(AppTheme.spacing.xs))
+                                    Text(
+                                        "管理",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -524,6 +748,160 @@ private fun CategoryGrid(income: Boolean, picked: String, onPick: (String) -> Un
             }
         }
     }
+}
+
+@Composable
+internal fun BillCategoryManageDialog(
+    vm: BillViewModel,
+    initialIncome: Boolean = false,
+    onPickedNew: (String, Boolean) -> Unit = { _, _ -> },
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val custom by vm.billCategories.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
+    ErrorDialog(error) { vm.error.value = null }
+
+    var income by rememberSaveable { mutableStateOf(initialIncome) }
+    var newLabel by rememberSaveable { mutableStateOf("") }
+
+    val builtIn = if (income) Bills.income else Bills.expense
+    val builtInKeys = remember(builtIn) { builtIn.mapTo(HashSet()) { it.key } }
+    val allRows = remember(income, custom) {
+        val side = custom.filter { it.income == income }
+        if (side.isEmpty()) {
+            builtIn.mapIndexed { idx, c -> BillCategoryRow(c.key, c.label, income, hidden = false, sortOrder = idx) }
+        } else {
+            val byKey = side.associateBy { it.key }
+            buildList {
+                builtIn.forEachIndexed { idx, c ->
+                    add(byKey[c.key] ?: BillCategoryRow(c.key, c.label, income, hidden = false, sortOrder = idx))
+                }
+                side.filter { it.key !in builtInKeys }.sortedBy { it.sortOrder }.forEach(::add)
+            }.sortedBy { it.sortOrder }
+        }
+    }
+    val visibleCount = allRows.count { !it.hidden }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("管理分类", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                SegmentedControl(
+                    listOf(false, true),
+                    income,
+                    { if (it) "收入" else "支出" },
+                    { income = it },
+                    modifier = Modifier.width(128.dp),
+                    height = 32.dp,
+                    textStyle = MaterialTheme.typography.labelMedium,
+                )
+            }
+        },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newLabel,
+                        onValueChange = { newLabel = it.take(8) },
+                        label = { Text(if (income) "新增收入分类（≤8字）" else "新增支出分类（≤8字）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = FieldShape,
+                        colors = glassFieldColors(),
+                    )
+                    Button(
+                        enabled = newLabel.trim().isNotEmpty(),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        onClick = {
+                            val labelToSave = newLabel.trim()
+                            val side = income
+                            vm.saveCategory(null, labelToSave, side) { savedKey ->
+                                newLabel = ""
+                                onPickedNew(savedKey, side)
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("新增")
+                    }
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    allRows.forEachIndexed { idx, row ->
+                        if (idx > 0) RowDivider(startIndent = 40.dp)
+                        val cat = BillCategory(row.key, row.label, row.income)
+                        val isCustom = row.key !in builtInKeys
+                        val canHide = row.hidden || visibleCount > 1
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CategoryDot(cat, 28.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    row.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (row.hidden) cs.onSurfaceVariant.copy(alpha = 0.6f) else cs.onSurface,
+                                    fontWeight = if (isCustom) FontWeight.Medium else FontWeight.Normal,
+                                )
+                                if (row.hidden || isCustom) {
+                                    Text(
+                                        listOfNotNull("自定义".takeIf { isCustom }, "已隐藏".takeIf { row.hidden }).joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                enabled = canHide,
+                                onClick = { vm.setCategoryHidden(row.key, !row.hidden) },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    if (row.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                    contentDescription = if (row.hidden) "恢复「${row.label}」" else "隐藏「${row.label}」",
+                                    tint = if (!canHide) cs.outline.copy(alpha = 0.35f) else if (row.hidden) cs.primary else cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            if (isCustom) {
+                                IconButton(
+                                    enabled = row.hidden || visibleCount > 1,
+                                    onClick = { vm.deleteCustomCategory(row.key) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Delete,
+                                        contentDescription = "删除「${row.label}」",
+                                        tint = if (row.hidden || visibleCount > 1) cs.error else cs.outline.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }
 
 /**

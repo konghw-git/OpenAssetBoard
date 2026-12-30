@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,10 +34,16 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +51,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -70,10 +79,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +109,7 @@ import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
+import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GroupAvatar
 import com.assetboard.ui.components.LocalCurrency
@@ -107,6 +119,7 @@ import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.auroraSurface
 import com.assetboard.ui.components.glassBarColors
+import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.theme.AppTheme
@@ -137,7 +150,9 @@ data class StocktakeUi(
     val loaded: Boolean = false,
     val editing: Boolean = false,
     val at: Long = AppClock.millis(),
+    val note: String = "",
     val rows: List<StockRow> = emptyList(),
+    val backfillable: List<Account> = emptyList(),
     val hasDraft: Boolean = false,
     val resumed: Boolean = false,
     val saving: Boolean = false,
@@ -152,14 +167,18 @@ data class StocktakeUi(
 data class DeleteImpact(val name: String, val before: Long, val after: Long)
 
 @Serializable
-private data class StocktakeDraft(val epoch: Long, val at: Long, val edits: Map<String, String>)
+private data class StocktakeDraft(val epoch: Long, val at: Long, val edits: Map<String, String>, val note: String = "")
+
+private val DraftJson = Json { ignoreUnknownKeys = true }
 
 class StocktakeViewModel(private val container: AppContainer, private val snapshotId: String?) : ActionViewModel(container) {
     private val repo = container.repository
     private var formLedger: LedgerData? = null
     private val dateDrafts = mutableMapOf<String, String>()
+    private val backfilledIds = mutableSetOf<String>()
     private val draftKey = "stocktake_draft_${container.profile.id}_${snapshotId ?: "new"}"
     private var originalAt = 0L
+    private var originalNote = ""
     private val _ui = MutableStateFlow(StocktakeUi(editing = snapshotId != null))
     val ui = _ui.asStateFlow()
 
@@ -168,14 +187,17 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
             val l = repo.loadOnce()
             formLedger = l
             val draft = container.settings.string(draftKey)?.let {
-                runCatching { Json.decodeFromString<StocktakeDraft>(it) }.getOrNull()
+                runCatching { DraftJson.decodeFromString<StocktakeDraft>(it) }.getOrNull()
             }?.takeIf { container.gate.acceptsDraft(it.epoch, epoch.value) }
             val initial = if (snapshotId != null) loadExisting(l, snapshotId) else loadNew(l, draft?.at ?: AppClock.millis(), emptyMap())
             originalAt = initial.at
+            originalNote = initial.note
             if (draft != null && (snapshotId == null || initial.rows.isNotEmpty())) {
                 dateDrafts.putAll(draft.edits.filterKeys { it in l.accountById })
                 persist(initial.copy(
-                    at = draft.at, resumed = true,
+                    at = draft.at,
+                    note = draft.note.ifEmpty { initial.note },
+                    resumed = true,
                     rows = initial.rows.map { row -> dateDrafts[row.account.id]?.let { row.copy(input = it) } ?: row },
                 ))
             } else {
@@ -197,13 +219,31 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
 
     private fun loadExisting(l: LedgerData, id: String): StocktakeUi {
         val snap = l.snapshots.firstOrNull { it.id == id } ?: return StocktakeUi(loaded = true, editing = true)
-        val rows = l.itemsOf(id).mapNotNull { item ->
+        val items = l.itemsOf(id)
+        val includedIds = items.mapTo(HashSet()) { it.accountId }
+        val rows = items.mapNotNull { item ->
             val a = l.accountById[item.accountId] ?: return@mapNotNull null
             val v = l.valuationById[item.valuationId] ?: return@mapNotNull null
             val display = l.toDisplay(a.id, v.value)
             StockRow(a, l.groupById[a.groupId], display, Money.toInput(display), item.included)
         }.sortedBy { sortKey(l, it.account) }
-        return StocktakeUi(loaded = true, editing = true, at = snap.at, rows = rows)
+        val candidates = l.stocktakeAccounts(snap.at)
+            .filter { it.id !in includedIds }
+            .sortedBy { sortKey(l, it) }
+        return StocktakeUi(loaded = true, editing = true, at = snap.at, note = snap.note.orEmpty(), rows = rows, backfillable = candidates)
+    }
+
+    fun backfillMissingAccounts() {
+        val l = formLedger ?: return
+        val s = _ui.value
+        if (!s.editing || s.saving || s.backfillable.isEmpty()) return
+        val added = s.backfillable.map { a ->
+            backfilledIds += a.id
+            val display = l.toDisplay(a.id, l.balanceAt(a.id, s.at) ?: 0L)
+            StockRow(a, l.groupById[a.groupId], display, Money.toInput(display), a.includeInTotal && !a.isDisabled)
+        }
+        val merged = (s.rows + added).sortedBy { sortKey(l, it.account) }
+        persist(s.copy(rows = merged, backfillable = emptyList()))
     }
 
     fun onInput(accountId: String, text: String) {
@@ -212,21 +252,29 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
         persist(s.copy(rows = s.rows.map { if (it.account.id == accountId) it.copy(input = text) else it }))
     }
 
+    fun onNote(text: String) {
+        val s = _ui.value
+        if (s.saving) return
+        persist(s.copy(note = text.take(120)))
+    }
+
     private fun persist(s: StocktakeUi) {
         for (row in s.rows) {
-            if (row.parsed == row.original) dateDrafts.remove(row.account.id)
+            if (row.parsed == row.original && row.account.id !in backfilledIds) dateDrafts.remove(row.account.id)
             else dateDrafts[row.account.id] = row.input
         }
-        val dirty = dateDrafts.isNotEmpty() || (s.editing && s.at != originalAt)
+        val noteChanged = s.note.trim() != originalNote.trim()
+        val dirty = dateDrafts.isNotEmpty() || noteChanged || backfilledIds.isNotEmpty() || (s.editing && s.at != originalAt)
         _ui.value = s.copy(hasDraft = dirty, resumed = s.resumed && dirty)
         if (canWriteDraft()) {
-            val draft = if (dirty) Json.encodeToString(StocktakeDraft(epoch.value, s.at, dateDrafts)) else null
+            val draft = if (dirty) Json.encodeToString(StocktakeDraft(epoch.value, s.at, dateDrafts, s.note)) else null
             container.settings.putString(draftKey, draft)
         }
     }
 
     private fun clearDraft() {
         dateDrafts.clear()
+        backfilledIds.clear()
         if (canWriteDraft()) container.settings.putString(draftKey, null)
     }
 
@@ -238,6 +286,7 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
         clearDraft()
         _ui.value = if (snapshotId == null) loadNew(l, AppClock.millis(), emptyMap()) else loadExisting(l, snapshotId)
         originalAt = _ui.value.at
+        originalNote = _ui.value.note
     }
 
     /** A new stocktake re-reads balances at the chosen moment; rows the user already edited keep their input. */
@@ -249,17 +298,18 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
             return
         }
         val l = formLedger ?: return
-        persist(loadNew(l, at, dateDrafts).copy(resumed = s.resumed))
+        persist(loadNew(l, at, dateDrafts).copy(note = s.note, resumed = s.resumed))
     }
 
     fun save(onDone: (String) -> Unit) {
         val s = _ui.value
         if (!s.valid || s.saving) return
         val entries = s.rows.map { StocktakeEntry(it.account.id, requireNotNull(it.parsed)) }
+        val cleanNote = s.note.trim().ifEmpty { null }
         _ui.value = s.copy(saving = true)
         action(onFailure = { _ui.update { it.copy(saving = false) } }) {
-            val savedId = if (snapshotId == null) repo.createSnapshot(s.at, entries) else {
-                repo.updateSnapshot(snapshotId, s.at, entries)
+            val savedId = if (snapshotId == null) repo.createSnapshot(s.at, entries, cleanNote) else {
+                repo.updateSnapshot(snapshotId, s.at, entries, cleanNote)
                 snapshotId
             }
             clearDraft()
@@ -282,7 +332,10 @@ class StocktakeViewModel(private val container: AppContainer, private val snapsh
 
     fun delete(onDone: () -> Unit) {
         val id = snapshotId ?: return
-        action(onSuccess = { clearDraft(); onDone() }) { repo.deleteSnapshot(id) }
+        action(onSuccess = { clearDraft(); onDone() }) {
+            val deleted = repo.deleteSnapshot(id)
+            if (deleted != null) repo.offerSnapshotUndo(deleted)
+        }
     }
 }
 
@@ -301,6 +354,10 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    var editingNote by rememberSaveable { mutableStateOf(false) }
+    var onlyChanged by rememberSaveable { mutableStateOf(false) }
+    var foldUnchangedGroups by rememberSaveable { mutableStateOf(false) }
+    var manuallyOpenedGroups by rememberSaveable { mutableStateOf(listOf<String>()) }
     ErrorDialog(error) { vm.error.value = null }
 
     GlassScaffold(
@@ -412,7 +469,10 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             }
             return@GlassScaffold
         }
-        val grouped = remember(ui.rows) { ui.rows.groupBy { it.group?.id }.values.toList() }
+        val grouped = remember(ui.rows, onlyChanged) {
+            val base = if (onlyChanged) ui.rows.filter { it.changed || it.parsed == null } else ui.rows
+            base.groupBy { it.group?.id }.values.toList()
+        }
         Column(
             Modifier
                 .fillMaxSize()
@@ -423,27 +483,116 @@ fun StocktakeScreen(snapshotId: String?, onBack: () -> Unit, onSaved: (String) -
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             StocktakeHeroStrip(ui, onPickDate = { pickDate = true })
+            StocktakeControlChips(
+                note = ui.note,
+                onlyChanged = onlyChanged,
+                foldUnchanged = foldUnchangedGroups,
+                changedCount = ui.changedCount,
+                showGroupFold = ui.rows.map { it.group?.id }.distinct().size > 1,
+                onEditNote = { editingNote = true },
+                onToggleOnlyChanged = { onlyChanged = !onlyChanged },
+                onToggleFoldUnchanged = {
+                    foldUnchangedGroups = !foldUnchangedGroups
+                    if (!foldUnchangedGroups) manuallyOpenedGroups = emptyList()
+                },
+            )
+            if (ui.editing && ui.backfillable.isNotEmpty()) {
+                val cs = MaterialTheme.colorScheme
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.secondary.copy(alpha = if (cs.background.luminance() < 0.5f) 0.14f else 0.08f))
+                        .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "有 ${ui.backfillable.size} 个账户期初已早于本次盘点",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = vm::backfillMissingAccounts,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
+                    ) {
+                        Text("补入本次盘点", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
             if (ui.hasDraft) {
                 DraftStrip(resumed = ui.resumed, saving = ui.saving, onDiscard = { confirmDiscard = true })
             }
-            // Distinct card per account group, with spaced inset account rows inside each group.
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                grouped.forEach { rows ->
-                    SectionCard(contentPadding = PaddingValues(0.dp)) {
-                        GroupSection(
-                            rows = rows,
-                            groupIcons = groupIcons,
-                            onInput = vm::onInput,
-                            fieldModifier = { row ->
-                                if (row.account.id == invalid?.account?.id) {
-                                    Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
-                                } else Modifier
-                            },
-                        )
+            if (grouped.isEmpty() && onlyChanged) {
+                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp)) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("还没有修改任何账户金额", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { onlyChanged = false }) { Text("显示全部账户") }
+                    }
+                }
+            } else {
+                // Distinct card per account group, with spaced inset account rows inside each group.
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    grouped.forEach { rows ->
+                        val gid = rows.first().group?.id ?: "__default__"
+                        val hasGroupChanges = rows.any { it.changed || it.parsed == null }
+                        val folded = foldUnchangedGroups && !onlyChanged && !hasGroupChanges && gid !in manuallyOpenedGroups
+                        SectionCard(contentPadding = PaddingValues(0.dp)) {
+                            GroupSection(
+                                rows = rows,
+                                groupIcons = groupIcons,
+                                folded = folded,
+                                canToggleFold = foldUnchangedGroups && !onlyChanged && !hasGroupChanges,
+                                onToggleFold = {
+                                    manuallyOpenedGroups = if (gid in manuallyOpenedGroups) manuallyOpenedGroups - gid else manuallyOpenedGroups + gid
+                                },
+                                onInput = vm::onInput,
+                                fieldModifier = { row ->
+                                    if (row.account.id == invalid?.account?.id) {
+                                        Modifier.focusRequester(invalidField).bringIntoViewRequester(invalidBounds)
+                                    } else Modifier
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (editingNote) {
+        var noteDraft by rememberSaveable(ui.note) { mutableStateOf(ui.note) }
+        AlertDialog(
+            onDismissRequest = { editingNote = false },
+            title = { Text("盘点备注") },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it.take(120) },
+                    label = { Text("备注（可选）") },
+                    placeholder = { Text("如 月末发薪盘点、年终奖落袋") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = FieldShape,
+                    colors = glassFieldColors(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.onNote(noteDraft); editingNote = false }) { Text("确定") }
+            },
+            dismissButton = {
+                Row {
+                    if (noteDraft.isNotBlank()) {
+                        TextButton(onClick = { vm.onNote(""); editingNote = false }) {
+                            Text("清空", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { editingNote = false }) { Text("取消") }
+                }
+            },
+        )
     }
 
     if (pickDate) {
@@ -628,6 +777,83 @@ private fun StocktakeHeroStrip(ui: StocktakeUi, onPickDate: () -> Unit) {
 }
 
 @Composable
+private fun StocktakeControlChips(
+    note: String,
+    onlyChanged: Boolean,
+    foldUnchanged: Boolean,
+    changedCount: Int,
+    showGroupFold: Boolean,
+    onEditNote: () -> Unit,
+    onToggleOnlyChanged: () -> Unit,
+    onToggleFoldUnchanged: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+
+    @Composable
+    fun ChipPill(
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        label: String,
+        active: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val shape = RoundedCornerShape(50)
+        val bg = if (active) cs.primary.copy(alpha = if (dark) 0.20f else 0.11f) else cs.onSurface.copy(alpha = if (dark) 0.08f else 0.045f)
+        val rim = if (active) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.48f)
+        val fg = if (active) cs.primary else cs.onSurfaceVariant
+        Row(
+            Modifier
+                .clip(shape)
+                .background(bg)
+                .border(0.65.dp, rim, shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 156.dp),
+            )
+        }
+    }
+
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val hasNote = note.isNotBlank()
+        ChipPill(
+            icon = Icons.Outlined.EditNote,
+            label = if (hasNote) "备注：${note.trim()}" else "盘点备注",
+            active = hasNote,
+            onClick = onEditNote,
+        )
+        ChipPill(
+            icon = Icons.Outlined.FilterList,
+            label = if (changedCount > 0) "仅看已改动 ($changedCount)" else "仅看已改动",
+            active = onlyChanged,
+            onClick = onToggleOnlyChanged,
+        )
+        if (showGroupFold) {
+            ChipPill(
+                icon = Icons.Outlined.UnfoldLess,
+                label = "折叠未改分组",
+                active = foldUnchanged,
+                onClick = onToggleFoldUnchanged,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DraftStrip(resumed: Boolean, saving: Boolean, onDiscard: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
@@ -661,6 +887,9 @@ private fun DraftStrip(resumed: Boolean, saving: Boolean, onDiscard: () -> Unit)
 private fun GroupSection(
     rows: List<StockRow>,
     groupIcons: Map<String, String>,
+    folded: Boolean = false,
+    canToggleFold: Boolean = false,
+    onToggleFold: () -> Unit = {},
     onInput: (String, String) -> Unit,
     fieldModifier: (StockRow) -> Modifier,
 ) {
@@ -679,6 +908,7 @@ private fun GroupSection(
             Modifier
                 .fillMaxWidth()
                 .background(color.copy(alpha = if (dark) 0.14f else 0.08f))
+                .then(if (canToggleFold) Modifier.clickable(onClick = onToggleFold) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -748,16 +978,26 @@ private fun GroupSection(
                     maxLines = 1,
                 )
             }
+            if (canToggleFold) {
+                Icon(
+                    if (folded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                    if (folded) "展开分组" else "收起分组",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
-        HorizontalDivider(thickness = 0.75.dp, color = color.copy(alpha = if (dark) 0.22f else 0.14f))
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            rows.forEach { r ->
-                StockRowItem(r, onInput, fieldModifier(r))
+        if (!folded) {
+            HorizontalDivider(thickness = 0.75.dp, color = color.copy(alpha = if (dark) 0.22f else 0.14f))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rows.forEach { r ->
+                    StockRowItem(r, onInput, fieldModifier(r))
+                }
             }
         }
     }
@@ -913,9 +1153,18 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
         val fieldShape = RoundedCornerShape(10.dp)
 
         val editor: @Composable (Modifier) -> Unit = { modifier ->
+            var tfv by remember(r.account.id) {
+                mutableStateOf(TextFieldValue(text = r.input, selection = TextRange(r.input.length)))
+            }
+            if (tfv.text != r.input) {
+                tfv = TextFieldValue(text = r.input, selection = TextRange(r.input.length))
+            }
             BasicTextField(
-                value = r.input,
-                onValueChange = { onInput(r.account.id, it) },
+                value = tfv,
+                onValueChange = { next ->
+                    tfv = next
+                    if (next.text != r.input) onInput(r.account.id, next.text)
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.merge(NumberStyle).copy(
                     fontWeight = FontWeight.SemiBold,
@@ -931,7 +1180,13 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                     .then(fieldModifier)
                     .heightIn(min = 36.dp)
                     .semantics { contentDescription = "${r.account.name}金额" }
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { state ->
+                        val gained = !focused && state.isFocused
+                        focused = state.isFocused
+                        if (gained && tfv.text.isNotEmpty()) {
+                            tfv = tfv.copy(selection = TextRange(0, tfv.text.length))
+                        }
+                    }
                     .clip(fieldShape)
                     .background(fieldFill)
                     .border(borderWidth, fieldBorder, fieldShape)
@@ -951,6 +1206,31 @@ private fun StockRowItem(r: StockRow, onInput: (String, String) -> Unit, fieldMo
                             )
                         }
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { inner() }
+                        if (focused && r.input.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .padding(start = 4.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.onSurface.copy(alpha = 0.12f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        tfv = TextFieldValue("")
+                                        onInput(r.account.id, "")
+                                        runCatching { rowFocus.requestFocus() }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "清空${r.account.name}金额",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
                     }
                 },
             )

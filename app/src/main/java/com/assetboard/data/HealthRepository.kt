@@ -139,8 +139,23 @@ class HealthRepository(
 
     suspend fun delete(id: String) = gate.write {
         val now = clock()
-        db.dao().putTombstone(deletedTombstone("bodyMeasurements", RowKey.of("bodyMeasurements", id), now))
-        dao.delete(id)
+        db.withTransaction {
+            db.dao().putTombstone(deletedTombstone("bodyMeasurements", RowKey.of("bodyMeasurements", id), now))
+            dao.delete(id)
+        }
+    }
+
+    /** Restores a deleted [BodyMeasurement] with its original [BodyMeasurement.id] and [BodyMeasurement.measuredAt], clearing its tombstone (§5.4). */
+    suspend fun restore(m: BodyMeasurement) = gate.write {
+        checkMeasurement(m.weightG, m.bodyFatBp)
+        ensure(runCatching { LocalDate.parse(m.date) }.isSuccess) { "日期无效" }
+        val stamp = ChangeStamps.stamp(clock())
+        db.withTransaction {
+            db.dao().deleteTombstone("bodyMeasurements", RowKey.of("bodyMeasurements", m.id))
+            if (dao.measurement(m.id) == null && dao.onDate(m.date) == null) {
+                dao.insert(m.copy(changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
     }
 
     companion object {

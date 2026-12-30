@@ -738,6 +738,8 @@ func TestIdempotentRefreshRecoversDroppedResponse(t *testing.T) {
 	if r1.status != http.StatusOK {
 		t.Fatalf("first refresh = %d body %s", r1.status, r1.body)
 	}
+	var tr1 tokenResponse
+	decodeBody(t, r1, &tr1)
 	// Simulate network drop: client never saw r1, retries with the exact same Idempotency-Key.
 	e.clock.Advance(3 * time.Minute)
 	r2 := e.do(http.MethodPost, "/v1/auth/refresh", body, headers)
@@ -746,9 +748,23 @@ func TestIdempotentRefreshRecoversDroppedResponse(t *testing.T) {
 	}
 	var tr tokenResponse
 	decodeBody(t, r2, &tr)
+	if tr.RefreshToken != tr1.RefreshToken {
+		t.Fatalf("retry rotated token again: got %q, want original replacement %q", tr.RefreshToken, tr1.RefreshToken)
+	}
 	// Subsequent normal refresh using the newly received token succeeds.
-	if r3 := e.refreshWith(tr.RefreshToken); r3.status != http.StatusOK {
+	r3 := e.refreshWith(tr.RefreshToken)
+	if r3.status != http.StatusOK {
 		t.Fatalf("follow-up refresh = %d body %s", r3.status, r3.body)
+	}
+	var tr3 tokenResponse
+	decodeBody(t, r3, &tr3)
+	// Once tr.RefreshToken has been consumed, replaying refresh1 even with the old Idempotency-Key
+	// must fail and revoke the family.
+	if replay := e.do(http.MethodPost, "/v1/auth/refresh", body, headers); replay.status != http.StatusUnauthorized {
+		t.Fatalf("replay after replacement consumed = %d, want 401", replay.status)
+	}
+	if afterTheft := e.refreshWith(tr3.RefreshToken); afterTheft.status != http.StatusUnauthorized {
+		t.Fatalf("family token after replay theft = %d, want 401", afterTheft.status)
 	}
 }
 
@@ -801,5 +817,341 @@ func TestAccountBoundAIConfigLWWAndIsolation(t *testing.T) {
 	decodeBody(t, bobResp, &cfg)
 	if cfg.APIKey != "" {
 		t.Fatalf("bob saw alice's key: %+v", cfg)
+	}
+}
+
+func TestClientIPTrustsGainHeaderAndRightmostXFF(t *testing.T) {
+	e := newTestEnv(t, func(c *Config) {
+		c.TrustProxy = true
+		c.LoginIPLimit = 2
+		c.LoginUserLimit = 100
+	})
+	e.createUser("alice", "password123")
+
+	// Direct unit checks on clientIP parsing and validation.
+	mkReq := func(remote string, headers map[string][]string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/v1/auth/login", nil)
+		req.RemoteAddr = remote
+		for k, vals := range headers {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		return req
+	}
+
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Gain-Client-IP": {"198.51.100.7"},
+		"X-Forwarded-For":  {"10.0.0.1, 203.0.113.9"},
+	})); got != "198.51.100.7" {
+		t.Fatalf("X-Gain-Client-IP priority: got %q, want 198.51.100.7", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Gain-Client-IP": {"2001:db8::1"},
+	})); got != "2001:db8::1" {
+		t.Fatalf("X-Gain-Client-IP IPv6: got %q, want 2001:db8::1", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Gain-Client-IP": {strings.Repeat(" ", 60) + "198.51.100.7"},
+	})); got != "127.0.0.1" {
+		t.Fatalf("oversized X-Gain-Client-IP (>64 bytes): got %q, want fallback 127.0.0.1", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Gain-Client-IP": {"not-an-ip"},
+	})); got != "127.0.0.1" {
+		t.Fatalf("invalid X-Gain-Client-IP: got %q, want fallback 127.0.0.1", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Forwarded-For": {"10.0.0.1, 10.0.0.2, 203.0.113.9"},
+	})); got != "203.0.113.9" {
+		t.Fatalf("rightmost X-Forwarded-For: got %q, want 203.0.113.9", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Forwarded-For": {"10.0.0.1", "203.0.113.10"},
+	})); got != "203.0.113.10" {
+		t.Fatalf("multi-header X-Forwarded-For: got %q, want 203.0.113.10", got)
+	}
+	if got := e.server.clientIP(mkReq("127.0.0.1:54321", map[string][]string{
+		"X-Forwarded-For": {"203.0.113.9, invalid-rightmost"},
+	})); got != "127.0.0.1" {
+		t.Fatalf("invalid rightmost X-Forwarded-For must fall back to RemoteAddr: got %q", got)
+	}
+
+	untrusted := newTestEnv(t, func(c *Config) { c.TrustProxy = false })
+	if got := untrusted.server.clientIP(mkReq("198.51.100.44:1234", map[string][]string{
+		"X-Gain-Client-IP": {"203.0.113.1"},
+		"X-Forwarded-For":  {"203.0.113.2"},
+	})); got != "198.51.100.44" {
+		t.Fatalf("TrustProxy=false must ignore proxy headers: got %q", got)
+	}
+
+	// End-to-end HTTP test: rotating spoofed leftmost X-Forwarded-For cannot bypass IP rate limit.
+	badBody := []byte(`{"username":"alice","password":"wrong-password"}`)
+	for i := 1; i <= 2; i++ {
+		xff := fmt.Sprintf("198.51.100.%d, 203.0.113.50", i)
+		if r := e.do(http.MethodPost, "/v1/auth/login", badBody, map[string]string{"X-Forwarded-For": xff}); r.status != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i, r.status)
+		}
+	}
+	r3 := e.do(http.MethodPost, "/v1/auth/login", badBody, map[string]string{"X-Forwarded-For": "198.51.100.99, 203.0.113.50"})
+	if r3.status != http.StatusTooManyRequests {
+		t.Fatalf("spoofed leftmost XFF bypassed IP rate limit: status = %d, want 429", r3.status)
+	}
+	// Another real client IP supplied via X-Gain-Client-IP is unaffected even if XFF mentions the limited IP.
+	goodBody := []byte(`{"username":"alice","password":"password123"}`)
+	rOK := e.do(http.MethodPost, "/v1/auth/login", goodBody, map[string]string{
+		"X-Gain-Client-IP": "192.0.2.88",
+		"X-Forwarded-For":  "203.0.113.50",
+	})
+	if rOK.status != http.StatusOK {
+		t.Fatalf("X-Gain-Client-IP login status = %d body %s", rOK.status, rOK.body)
+	}
+}
+
+func TestAuthEndpointsEnforce8KiBBodyAndValidateBeforeUserRateLimit(t *testing.T) {
+	e := newTestEnv(t, func(c *Config) {
+		c.LoginIPLimit = 100
+		c.LoginUserLimit = 5
+	})
+	e.createUser("alice", "password123")
+	access, _ := e.login("alice", "password123")
+
+	// Clear the userLimiter entry from setup login so we start at 0 entries.
+	e.server.userLimiter.mu.Lock()
+	clear(e.server.userLimiter.entries)
+	e.server.userLimiter.mu.Unlock()
+
+	bigVal := strings.Repeat("x", 9<<10)
+	pad := strings.Repeat(" ", 9<<10) // > 8 KiB, < 1 MiB
+	for _, tc := range []struct {
+		name    string
+		path    string
+		body    string
+		headers map[string]string
+	}{
+		{"login large field", "/v1/auth/login", fmt.Sprintf(`{"username":"alice","password":%q}`, bigVal), nil},
+		{"login trailing pad", "/v1/auth/login", `{"username":"alice","password":"password123"}` + pad, nil},
+		{"refresh large field", "/v1/auth/refresh", fmt.Sprintf(`{"refreshToken":%q}`, bigVal), nil},
+		{"logout large field", "/v1/auth/logout", fmt.Sprintf(`{"refreshToken":%q}`, bigVal), nil},
+		{"password large field", "/v1/auth/password", fmt.Sprintf(`{"oldPassword":"password123","newPassword":%q}`, bigVal), map[string]string{"Authorization": "Bearer " + access}},
+	} {
+		r := e.do(http.MethodPost, tc.path, []byte(tc.body), tc.headers)
+		if r.status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s (%s) with >8KiB body: status = %d body %s, want 413", tc.name, tc.path, r.status, r.body)
+		}
+	}
+
+	// Malformed usernames or invalid-length passwords must never allocate entries in userLimiter.
+	for _, bad := range []loginRequest{
+		{Username: "ab", Password: "password123"},
+		{Username: "invalid user!", Password: "password123"},
+		{Username: strings.Repeat("u", 200), Password: "password123"},
+		{Username: "alice", Password: "short"},
+		{Username: "alice", Password: strings.Repeat("p", 300)},
+	} {
+		b, _ := json.Marshal(bad)
+		r := e.do(http.MethodPost, "/v1/auth/login", b, map[string]string{"Content-Type": "application/json"})
+		if r.status != http.StatusUnauthorized {
+			t.Fatalf("bad login %q status = %d, want 401", bad.Username, r.status)
+		}
+	}
+	e.server.userLimiter.mu.Lock()
+	gotEntries := len(e.server.userLimiter.entries)
+	e.server.userLimiter.mu.Unlock()
+	if gotEntries != 0 {
+		t.Fatalf("userLimiter stored %d invalid-credential entries, want 0", gotEntries)
+	}
+}
+
+func TestRateLimiterBoundsMemoryAndEvictsExpiredThenOldest(t *testing.T) {
+	window := 5 * time.Minute
+	l := newRateLimiter(2, window)
+	t0 := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+
+	// 1. Insert one earliest entry at t0, then fill up to 10,000 active entries at t0+1m.
+	if ok, _ := l.allow("ip:oldest", t0); !ok {
+		t.Fatal("allow ip:oldest failed")
+	}
+	for i := 1; i < 10_000; i++ {
+		if ok, _ := l.allow(fmt.Sprintf("ip:%d", i), t0.Add(time.Minute)); !ok {
+			t.Fatalf("allow ip:%d failed", i)
+		}
+	}
+	// Adding one more active entry when full must evict the earliest entry ("ip:oldest") and cap len at 10,000.
+	if ok, _ := l.allow("ip:overflow", t0.Add(2*time.Minute)); !ok {
+		t.Fatal("allow ip:overflow failed")
+	}
+	l.mu.Lock()
+	n := len(l.entries)
+	_, oldestStillThere := l.entries["ip:oldest"]
+	_, newerStillThere := l.entries["ip:1"]
+	l.mu.Unlock()
+	if n > 10_000 {
+		t.Fatalf("rateLimiter entries grew to %d, want <= 10000", n)
+	}
+	if oldestStillThere {
+		t.Fatal("expected earliest entry ip:oldest to be evicted when full")
+	}
+	if !newerStillThere {
+		t.Fatal("expected newer entry ip:1 to remain")
+	}
+
+	// 2. When full and expired entries exist (even if now - lastSweep < window), expired entries are swept first
+	// without evicting unexpired active entries.
+	l2 := newRateLimiter(2, window)
+	l2.allow("ip:init", t0) // sets lastSweep = t0
+	l2.allow("ip:expiring", t0.Add(2*time.Minute))
+	l2.allow("ip:keeper", t0.Add(5*time.Minute)) // triggers periodic sweep at t0+5m (ip:init removed; ip:expiring age=3m kept)
+	for i := 0; i < 9_998; i++ {
+		l2.allow(fmt.Sprintf("ip:fill:%d", i), t0.Add(6*time.Minute))
+	}
+	// At t0+7m30s: now - lastSweep = 2m30s < 5m, ip:expiring is expired (5m30s >= 5m), ip:keeper is active (2m30s < 5m).
+	l2.allow("ip:new", t0.Add(7*time.Minute+30*time.Second))
+	l2.mu.Lock()
+	_, expiringExists := l2.entries["ip:expiring"]
+	_, keeperExists := l2.entries["ip:keeper"]
+	n2 := len(l2.entries)
+	l2.mu.Unlock()
+	if expiringExists {
+		t.Fatal("expected expired entry ip:expiring to be swept at capacity")
+	}
+	if !keeperExists {
+		t.Fatal("expected active entry ip:keeper not to be evicted when expired entries could be swept")
+	}
+	if n2 > 10_000 {
+		t.Fatalf("l2 entries = %d, want <= 10000", n2)
+	}
+
+	// 3. Injected small capacity (maxEntries=3) via newRateLimiterWithMax and Config.RateLimitMaxEntries,
+	// including verification that a rate-limited key at capacity cannot evict itself.
+	small := newRateLimiterWithMax(1, window, 3)
+	small.allow("ip:a", t0)
+	small.allow("ip:b", t0.Add(time.Second))
+	small.allow("ip:c", t0.Add(2*time.Second))
+	if ok, _ := small.allow("ip:a", t0.Add(3*time.Second)); ok {
+		t.Fatal("rate-limited key ip:a evicted itself at full capacity")
+	}
+	small.allow("ip:d", t0.Add(4*time.Second)) // evicts ip:a (earliest start = t0)
+	small.mu.Lock()
+	_, aExists := small.entries["ip:a"]
+	_, bExists := small.entries["ip:b"]
+	smallLen := len(small.entries)
+	small.mu.Unlock()
+	if smallLen != 3 || aExists || !bExists {
+		t.Fatalf("small cap state: len=%d aExists=%v bExists=%v", smallLen, aExists, bExists)
+	}
+
+	eSmall := newTestEnv(t, func(c *Config) {
+		c.TrustProxy = true
+		c.RateLimitMaxEntries = 4
+	})
+	for i := 0; i < 10; i++ {
+		eSmall.do(http.MethodPost, "/v1/auth/login", []byte(`{"username":"alice","password":"wrong-password"}`), map[string]string{
+			"X-Gain-Client-IP": fmt.Sprintf("198.51.100.%d", i+1),
+		})
+	}
+	eSmall.server.ipLimiter.mu.Lock()
+	ipLen := len(eSmall.server.ipLimiter.entries)
+	eSmall.server.ipLimiter.mu.Unlock()
+	if ipLen > 4 {
+		t.Fatalf("Config.RateLimitMaxEntries=4 exceeded: got %d", ipLen)
+	}
+}
+
+func TestDefaultMaxBlobBytesIs64MiB(t *testing.T) {
+	e := newTestEnv(t, nil)
+	srv, err := New(Config{Store: e.store, Hasher: e.hasher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.maxBlob != 64<<20 {
+		t.Fatalf("default maxBlob = %d, want %d (64 MiB)", srv.maxBlob, 64<<20)
+	}
+}
+
+func TestIdempotentRefreshOutOfOrderAndConcurrentRetries(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.createUser("alice", "password123")
+
+	// Part 1: Out-of-order responses for the same Idempotency-Key.
+	// Client sends attempt 1, times out locally, sends retry 2 with the same Idempotency-Key,
+	// but ends up receiving/persisting response 1's token. Using response 1's token later must
+	// NOT trigger family revocation.
+	_, refresh1 := e.login("alice", "password123")
+	body1, _ := json.Marshal(refreshRequest{RefreshToken: refresh1})
+	headers1 := map[string]string{"Content-Type": "application/json", "Idempotency-Key": "attempt-ooo"}
+
+	r1 := e.do(http.MethodPost, "/v1/auth/refresh", body1, headers1)
+	if r1.status != http.StatusOK {
+		t.Fatalf("first refresh = %d body %s", r1.status, r1.body)
+	}
+	var tr1 tokenResponse
+	decodeBody(t, r1, &tr1)
+
+	e.clock.Advance(10 * time.Second)
+	r2 := e.do(http.MethodPost, "/v1/auth/refresh", body1, headers1)
+	if r2.status != http.StatusOK {
+		t.Fatalf("retry refresh = %d body %s", r2.status, r2.body)
+	}
+	var tr2 tokenResponse
+	decodeBody(t, r2, &tr2)
+
+	// Both access tokens issued across the retry must be valid.
+	if me1 := e.get(tr1.AccessToken, "/v1/me", nil); me1.status != http.StatusOK {
+		t.Fatalf("tr1 access token status = %d", me1.status)
+	}
+	if me2 := e.get(tr2.AccessToken, "/v1/me", nil); me2.status != http.StatusOK {
+		t.Fatalf("tr2 access token status = %d", me2.status)
+	}
+
+	// Client persisted tr1.RefreshToken (out-of-order response 1) and rotates it in the next cycle.
+	e.clock.Advance(20 * time.Minute)
+	nextBody, _ := json.Marshal(refreshRequest{RefreshToken: tr1.RefreshToken})
+	r3 := e.do(http.MethodPost, "/v1/auth/refresh", nextBody, map[string]string{
+		"Content-Type":    "application/json",
+		"Idempotency-Key": "attempt-next",
+	})
+	if r3.status != http.StatusOK {
+		t.Fatalf("follow-up refresh with first response token failed (falsely revoked family): status = %d body %s", r3.status, r3.body)
+	}
+
+	// Part 2: Concurrent duplicate refresh requests sharing the same Idempotency-Key.
+	_, refreshConc := e.login("alice", "password123")
+	concBody, _ := json.Marshal(refreshRequest{RefreshToken: refreshConc})
+	const workers = 6
+	start := make(chan struct{})
+	resps := make([]response, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			resps[idx] = e.do(http.MethodPost, "/v1/auth/refresh", concBody, map[string]string{
+				"Content-Type":    "application/json",
+				"Idempotency-Key": "attempt-concurrent",
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var tokens []tokenResponse
+	for i, resp := range resps {
+		if resp.status != http.StatusOK {
+			t.Fatalf("concurrent refresh[%d] = %d body %s", i, resp.status, resp.body)
+		}
+		var tr tokenResponse
+		decodeBody(t, resp, &tr)
+		tokens = append(tokens, tr)
+	}
+	for i := 1; i < len(tokens); i++ {
+		if tokens[i].RefreshToken != tokens[0].RefreshToken {
+			t.Fatalf("concurrent idempotent refresh minted divergent tokens: [0]=%q [%d]=%q", tokens[0].RefreshToken, i, tokens[i].RefreshToken)
+		}
+	}
+	// Rotating the converged token afterwards succeeds cleanly.
+	if follow := e.refreshWith(tokens[0].RefreshToken); follow.status != http.StatusOK {
+		t.Fatalf("follow-up after concurrent refresh = %d body %s", follow.status, follow.body)
 	}
 }

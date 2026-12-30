@@ -45,13 +45,18 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import com.assetboard.AssetBoardApp
 import com.assetboard.MainActivity
 import com.assetboard.R
+import com.assetboard.domain.AppClock
+import com.assetboard.domain.CurrencyUnit
 import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerData
 import com.assetboard.domain.Money
+import com.assetboard.domain.NetWorthTrend
 import com.assetboard.ui.components.MASKED
 import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -67,19 +72,33 @@ class NetWorthWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val container = context.container
-        val initial = runCatching { container.repository.loadOnce() }.getOrNull()
-        val initialGoal = runCatching { container.goal.observe().first() }.getOrNull()
+        val app = context.applicationContext as AssetBoardApp
+        val initialSession = app.sessionGeneration.value
+        val initial = runCatching { app.container.repository.loadOnce() }.getOrNull()
+        val initialGoal = runCatching { app.container.goal.observe().first() }.getOrNull()
         provideContent {
+            val currentContext = LocalContext.current
+            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
+            val container = remember(session) { currentContext.container }
             val live by container.repository.ledger.collectAsState()
             val hide by container.settings.hideAmounts.collectAsState()
             val upIsRed by container.settings.upIsRed.collectAsState()
-            val goal by remember { container.goal.observe() }.collectAsState(initialGoal)
-            val ledger = live ?: initial
+            val currency by container.settings.currency.collectAsState()
+            val goal by remember(container) { container.goal.observe() }.collectAsState(
+                if (session == initialSession) initialGoal else null,
+            )
+            val today = AppClock.today()
+            val ledger = live ?: initial.takeIf { session == initialSession }
             if (ledger == null) {
                 WidgetFrame(background = R.drawable.widget_aurora) { EmptyState("资产看板", "正在读取…") }
             } else {
-                AssetContent(remember(ledger, goal) { Board.of(ledger, goal) }, hide, upIsRed)
+                AssetContent(
+                    b = remember(ledger, goal, today) { Board.of(ledger, goal, today) },
+                    hide = hide,
+                    upIsRed = upIsRed,
+                    currencySymbol = currency.symbol,
+                    today = today,
+                )
             }
         }
     }
@@ -97,39 +116,74 @@ internal data class Board(
     val assets: Long,
     /** Positive. */
     val debts: Long,
-    /** Since the last stocktake; null without one. */
+    /** Since the prior-day closing stocktake (or live intra-day delta before any prior day exists); null without one. */
     val change: Long?,
     val lastStocktakeAt: Long?,
-    /** Net worth at each stocktake, oldest first, ending with today's. */
+    /** Net worth at each stocktake, oldest first, ending with current net worth without duplicating today's point. */
     val line: List<Long>,
     /** The groups' current totals (debts positive) with their index for colour, largest first. */
     val groups: List<Triple<String, Long, Int>>,
     val goal: Long?,
+    /** Groups ordered by their original [com.assetboard.data.AccountGroup.sortOrder], used when amounts are masked. */
+    val naturalGroups: List<Triple<String, Long, Int>> = groups.sortedBy { it.third },
+    val changeLabel: String = "较上次盘点",
+    val zeroChangeText: String = "与上次盘点持平",
 ) {
     companion object {
-        fun of(l: LedgerData, goal: Long?): Board {
+        fun of(l: LedgerData, goal: Long?, today: LocalDate = AppClock.today()): Board {
             val t = l.currentTotals()
             val series = l.netWorthSeries()
             val byGroup = mutableMapOf<String, Long>()
             for (a in l.countedAccounts()) byGroup[a.groupId] = (byGroup[a.groupId] ?: 0L) + l.toDisplay(a.id, l.currentBalance(a.id))
-            val groups = l.groups.mapIndexedNotNull { i, g -> byGroup[g.id]?.takeIf { it != 0L }?.let { Triple(g.name, it, i) } }
-                .sortedByDescending { abs(it.second) }
+            val natural = l.groups
+                .sortedBy { it.sortOrder }
+                .mapIndexedNotNull { idx, g ->
+                    val paletteIndex = l.groups.indexOf(g).takeIf { it >= 0 } ?: idx
+                    byGroup[g.id]?.takeIf { it != 0L }?.let { Triple(g.name, it, paletteIndex) }
+                }
+            val groups = natural.sortedByDescending { abs(it.second) }
+
+            val priorComparison = NetWorthTrend.liveComparisons(l).firstOrNull()
+            val liveIntraDay = if (priorComparison == null) NetWorthTrend.liveChange(l)?.takeIf { it.effect != 0L } else null
+            val change = priorComparison?.effect ?: liveIntraDay?.effect
+            val exactYesterday = priorComparison?.exactAnchor == true
+            val changeLabel = if (exactYesterday) "较昨日" else "较上次盘点"
+            val zeroChangeText = if (exactYesterday) "与昨日盘点持平" else "与上次盘点持平"
+
+            val lastPoint = series.lastOrNull()
+            val sameAsTodayPoint = lastPoint != null &&
+                Dates.localDate(lastPoint.snapshot.at) == today &&
+                lastPoint.netWorth == t.netWorth
+            val line = if (sameAsTodayPoint) {
+                series.takeLast(24).map { it.netWorth }
+            } else {
+                series.takeLast(23).map { it.netWorth } + t.netWorth
+            }
             return Board(
                 netWorth = t.netWorth,
                 assets = t.assets,
                 debts = -t.liabilities,
-                change = series.lastOrNull()?.let { t.netWorth - it.netWorth },
-                lastStocktakeAt = series.lastOrNull()?.snapshot?.at,
-                line = series.takeLast(23).map { it.netWorth } + t.netWorth,
+                change = change,
+                lastStocktakeAt = lastPoint?.snapshot?.at,
+                line = line,
                 groups = groups,
                 goal = goal,
+                naturalGroups = natural,
+                changeLabel = changeLabel,
+                zeroChangeText = zeroChangeText,
             )
         }
     }
 }
 
 @Composable
-internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
+internal fun AssetContent(
+    b: Board,
+    hide: Boolean,
+    upIsRed: Boolean,
+    currencySymbol: String = CurrencyUnit.CNY.symbol,
+    @Suppress("UNUSED_PARAMETER") today: LocalDate = AppClock.today(),
+) {
     val context = LocalContext.current
     val size = LocalSize.current
     val fs = context.fontScale
@@ -156,9 +210,9 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
     val footerH = if (wide) maxOf(14.dp + lineDp(12f, fs), lineDp(11f, fs) + lineDp(10f, fs) + 4.dp)
         else maxOf(34.dp, lineDp(10f, fs) + lineDp(11f, fs))
     val rowH = lineDp(11f, fs) + 8.dp
-    val yen = (15f * fs * 0.62f).dp + 2.dp
+    val symbolWidth = (15f * fs * ems(currencySymbol).coerceAtLeast(0.62f)).dp + 2.dp
 
-    val tallFig = figure(b.netWorth, hide, innerW - yen, 200.dp, if (wide) 32f else 26f, fs)
+    val tallFig = figure(b.netWorth, hide, innerW - symbolWidth, 200.dp, if (wide) 32f else 26f, fs)
     val tallFixed = labelH + lineDp(tallFig.second, fs, latin = true) + (if (b.change != null) changeH else 0.dp) + 10.dp +
         (if (hasGoal) goalH else 0.dp) + footerH + 8.dp
     val space = avail - tallFixed
@@ -173,7 +227,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 val figFor = { sparkW: Dp ->
                     figure(
                         b.netWorth, hide,
-                        innerW - yen - pillW - (if (sparkW > 0.dp) sparkW + 16.dp else 8.dp),
+                        innerW - symbolWidth - pillW - (if (sparkW > 0.dp) sparkW + 16.dp else 8.dp),
                         avail - labelH - (if (withLast) lastLine else 0.dp),
                         if (wide) 28f else 24f, fs,
                     )
@@ -186,7 +240,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 }
                 Row(GlanceModifier.fillMaxWidth().defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                     Column(GlanceModifier.defaultWeight()) {
-                        Header(b, hide, upIsRed, fig, showChange = false, wide = wide)
+                        Header(b, hide, upIsRed, currencySymbol, fig, showChange = false, wide = wide)
                         if (withLast) WText(b.lastStocktakeAt?.let { "上次盘点 " + Dates.relative(it) } ?: "还没有盘点", 10.sp, WColors.auroraMuted)
                     }
                     if (sparkW > 0.dp) {
@@ -198,7 +252,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
             }
             tall -> {
                 val rows = (((space - (if (chartable) 72.dp else 0.dp) - 12.dp) / rowH).toInt()).coerceIn(0, minOf(5, b.groups.size))
-                Column { Header(b, hide, upIsRed, tallFig, showChange = b.change != null, wide = wide) }
+                Column { Header(b, hide, upIsRed, currencySymbol, tallFig, showChange = b.change != null, wide = wide) }
                 Spacer(GlanceModifier.height(8.dp))
                 if (chartable) {
                     Box(
@@ -214,7 +268,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 }
                 if (rows > 0) {
                     Spacer(GlanceModifier.height(8.dp))
-                    Groups(b, rows, wide, fs, amount)
+                    Groups(b, rows, wide, fs, hide, amount)
                 }
                 Spacer(GlanceModifier.height(6.dp))
                 if (!chartable) Spacer(GlanceModifier.defaultWeight())
@@ -228,11 +282,11 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 val showGoal = wide && hasGoal && rest - goalH >= lineDp(20f, fs, latin = true)
                 if (showGoal) rest -= goalH
                 val sparkW = if (wide && chartable) minOf(innerW * 0.34f, 156.dp) else 0.dp
-                val fig = figure(b.netWorth, hide, innerW - yen - (if (sparkW > 0.dp) sparkW + 8.dp else 0.dp), rest, if (wide) 29f else 24f, fs)
+                val fig = figure(b.netWorth, hide, innerW - symbolWidth - (if (sparkW > 0.dp) sparkW + 8.dp else 0.dp), rest, if (wide) 29f else 24f, fs)
                 val left = rest - lineDp(fig.second, fs, latin = true)
                 val rows = ((left - 12.dp) / rowH).toInt().coerceIn(0, minOf(4, b.groups.size))
                 Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Column(GlanceModifier.defaultWeight()) { Header(b, hide, upIsRed, fig, showChange, wide) }
+                    Column(GlanceModifier.defaultWeight()) { Header(b, hide, upIsRed, currencySymbol, fig, showChange, wide) }
                     if (sparkW > 0.dp) {
                         val sparkH = minOf(46.dp, labelH + lineDp(fig.second, fs, latin = true) - 2.dp)
                         chart(sparkW, sparkH, GlanceModifier.width(sparkW).height(sparkH))
@@ -240,7 +294,7 @@ internal fun AssetContent(b: Board, hide: Boolean, upIsRed: Boolean) {
                 }
                 Spacer(GlanceModifier.defaultWeight())
                 if (rows > 0) {
-                    Groups(b, rows, wide, fs, amount)
+                    Groups(b, rows, wide, fs, hide, amount)
                     Spacer(GlanceModifier.defaultWeight())
                 }
                 if (showGoal) Goal(b, hide, amount)
@@ -261,7 +315,15 @@ private fun figure(cents: Long, hide: Boolean, width: Dp, height: Dp, max: Float
 
 /** 净资产 label + privacy eye + big figure + crisp change pill. */
 @Composable
-private fun Header(b: Board, hide: Boolean, upIsRed: Boolean, fig: Pair<String, Float>, showChange: Boolean, wide: Boolean) {
+private fun Header(
+    b: Board,
+    hide: Boolean,
+    upIsRed: Boolean,
+    currencySymbol: String,
+    fig: Pair<String, Float>,
+    showChange: Boolean,
+    wide: Boolean,
+) {
     val gain = if (upIsRed) WColors.gainRed else WColors.gainGreen
     val loss = if (upIsRed) WColors.gainGreen else WColors.gainRed
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -274,7 +336,7 @@ private fun Header(b: Board, hide: Boolean, upIsRed: Boolean, fig: Pair<String, 
         }
     }
     Row(verticalAlignment = Alignment.Bottom) {
-        WText("¥", 15.sp, WColors.auroraAccent, bold = true, modifier = GlanceModifier.padding(bottom = (fig.second * 0.12f).dp, end = 2.dp))
+        WText(currencySymbol, 15.sp, WColors.auroraAccent, bold = true, modifier = GlanceModifier.padding(bottom = (fig.second * 0.12f).dp, end = 2.dp))
         WText(fig.first, fig.second.sp, WColors.auroraFigure, bold = true)
     }
     val c = b.change
@@ -295,11 +357,15 @@ private fun Header(b: Board, hide: Boolean, upIsRed: Boolean, fig: Pair<String, 
                     WIcon(if (c > 0) R.drawable.ic_w_trend_up else R.drawable.ic_w_trend_down, color, 11.dp, GlanceModifier.padding(end = 3.dp))
                 }
                 WText(
-                    if (c == 0L) "与上次盘点持平" else if (hide) MASKED else Money.format(c, signed = true),
+                    when {
+                        hide -> MASKED
+                        c == 0L -> b.zeroChangeText
+                        else -> Money.format(c, signed = true)
+                    },
                     11.sp, color, bold = c != 0L && !hide,
                 )
             }
-            if (wide && c != 0L && !hide) WText(" 较上次盘点", 10.sp, WColors.auroraMuted)
+            if (wide && c != 0L && !hide) WText(" ${b.changeLabel}", 10.sp, WColors.auroraMuted)
         }
     }
 }
@@ -368,10 +434,11 @@ private fun StocktakeButton(wide: Boolean) {
     }
 }
 
-/** The first [rows] groups inside a clean Bento container. */
+/** The first [rows] groups inside a clean Bento container; masked mode keeps natural sortOrder and 0f bars. */
 @Composable
-private fun Groups(b: Board, rows: Int, wide: Boolean, fs: Float, amount: (String) -> String) {
-    val total = b.groups.sumOf { abs(it.second) }.coerceAtLeast(1)
+private fun Groups(b: Board, rows: Int, wide: Boolean, fs: Float, hide: Boolean, amount: (String) -> String) {
+    val shownGroups = if (hide) b.naturalGroups else b.groups
+    val total = shownGroups.sumOf { abs(it.second) }.coerceAtLeast(1)
     val nameW = (11f * fs * 4 + 6).dp.coerceIn(56.dp, 84.dp)
     val valueW = (11f * fs * 5 + 10).dp.coerceIn(60.dp, 90.dp)
     Column(
@@ -381,14 +448,14 @@ private fun Groups(b: Board, rows: Int, wide: Boolean, fs: Float, amount: (Strin
             .background(ImageProvider(R.drawable.widget_tile_tinted))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        for ((name, value, index) in b.groups.take(rows)) {
+        for ((name, value, index) in shownGroups.take(rows)) {
             Row(GlanceModifier.fillMaxWidth().padding(vertical = 2.5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(GlanceModifier.size(6.dp).cornerRadius(3.dp).background(WColors.group(index))) {}
                 Spacer(GlanceModifier.width(6.dp))
                 if (wide) {
                     WText(name, 11.sp, WColors.auroraInk, medium = true, modifier = GlanceModifier.width(nameW))
                     LinearProgressIndicator(
-                        (abs(value).toDouble() / total).toFloat(),
+                        if (hide) 0f else (abs(value).toDouble() / total).toFloat(),
                         GlanceModifier.defaultWeight().height(5.dp).cornerRadius(3.dp),
                         color = WColors.group(index),
                         backgroundColor = WColors.auroraTrack,
@@ -483,15 +550,20 @@ internal fun sparkline(context: Context, values: List<Long>, width: Dp, height: 
     return bmp
 }
 
-/** The eye on the widget: the same switch as the overview's, so the app hides amounts too. */
+/** The eye on the widget: the same switch as the overview's, updating every placed widget instance. */
 class ToggleHideAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val settings = context.container.settings
         settings.setBool(settings.hideAmounts, !settings.hideAmounts.value)
-        runCatching { NetWorthWidget().update(context, glanceId) }
+        runCatching { NetWorthWidget().updateAll(context) }
     }
 }
 
 class NetWorthWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NetWorthWidget()
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WidgetDay.schedule(context)
+    }
 }

@@ -4,10 +4,10 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -91,10 +91,12 @@ private fun Context.openFirst(vararg intents: Intent) {
         val ok = runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         if (ok) return
     }
-    startActivity(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-    )
+    runCatching {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
 }
 
 /**
@@ -168,7 +170,7 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     canConfigure = Build.VERSION.SDK_INT >= 31,
                 ) {
                     if (Build.VERSION.SDK_INT >= 31) {
-                        context.openFirst(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$pkg")))
+                        context.openFirst(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:$pkg".toUri()))
                     }
                 }
                 RowDivider(startIndent = SettingsRowIndent)
@@ -180,7 +182,7 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     canConfigure = Build.VERSION.SDK_INT >= 34,
                 ) {
                     if (Build.VERSION.SDK_INT >= 34) {
-                        context.openFirst(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$pkg")))
+                        context.openFirst(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:$pkg".toUri()))
                     }
                 }
             }
@@ -195,9 +197,23 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     check = Check.UNKNOWN,
                 ) {
                     context.openFirst(
+                        // vivo / OriginOS / iQOO
                         Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
                         Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")),
                         Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+                        // Xiaomi MIUI / HyperOS
+                        Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+                        Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                        // OPPO / OnePlus / Realme ColorOS
+                        Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity")),
+                        Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+                        Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")),
+                        Intent().setComponent(ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity")),
+                        // Huawei EMUI / HarmonyOS & Honor MagicOS
+                        Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
+                        Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity")),
+                        Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
+                        Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity")),
                     )
                 }
                 RowDivider(startIndent = SettingsRowIndent)
@@ -208,7 +224,20 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     check = battery,
                 ) {
                     context.openFirst(
+                        // vivo / iQOO
                         Intent().setComponent(ComponentName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity")),
+                        // Xiaomi MIUI / HyperOS
+                        Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
+                            .putExtra("package_name", pkg)
+                            .putExtra("package_label", "日盈"),
+                        Intent("miui.intent.action.POWER_HIDE_MODE_ACTIVITY_LIST").addCategory(Intent.CATEGORY_DEFAULT),
+                        // OPPO / OnePlus ColorOS
+                        Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity")),
+                        Intent().setComponent(ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerConsumptionActivity")),
+                        // Huawei & Honor
+                        Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity")),
+                        Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity")),
+                        // Standard Android
                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
                     )
                 }
@@ -220,8 +249,19 @@ fun ReminderGuideScreen(onBack: () -> Unit) {
                     check = Check.UNKNOWN,
                 ) {
                     context.openFirst(
+                        // vivo / iQOO
                         Intent("permission.intent.action.softPermissionDetail").putExtra("packagename", pkg),
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
+                        // Xiaomi MIUI / HyperOS
+                        Intent("miui.intent.action.APP_PERM_EDITOR")
+                            .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                            .putExtra("extra_pkgname", pkg),
+                        // OPPO / OnePlus ColorOS
+                        Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.PermissionManagerActivity")),
+                        Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.PermissionManagerActivity")),
+                        // Huawei & Honor
+                        Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.permissionmanager.ui.MainActivity")),
+                        Intent().setComponent(ComponentName("com.hihonor.systemmanager", "com.hihonor.permissionmanager.ui.MainActivity")),
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$pkg".toUri()),
                     )
                 }
             }

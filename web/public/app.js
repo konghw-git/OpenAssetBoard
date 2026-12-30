@@ -1,4 +1,5 @@
 import {
+  CURRENCIES,
   buildAccountDetail,
   buildDashboard,
   filterHistoryByRange,
@@ -6,6 +7,7 @@ import {
   formatMoney,
   formatPercent,
   groupColor,
+  resolveCurrency,
 } from './ledger.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -38,12 +40,15 @@ const state = {
   theme: localStorage.getItem('gain-dash-theme') || 'system',
   hidden: localStorage.getItem('gain-dash-hidden') === '1',
   upIsRed: localStorage.getItem('gain-dash-up-red') !== '0',
+  currencyOverride: localStorage.getItem('gain-dash-currency') || '',
   // View state
+  comparePeriod: '',
   range: 'all',
   metric: 'netWorth',
   query: '',
   allExpanded: true,
   expandedGroups: new Set(),
+  disabledExpanded: false,
   pollTimer: null,
 };
 
@@ -81,14 +86,27 @@ function showToast(msg) {
   toastTimer = setTimeout(() => toastEl.classList.remove('visible'), 3000);
 }
 
-function money(cents, opts) {
-  if (state.hidden) return '••••';
-  return formatMoney(cents, opts);
+function activeCurrency(d = state.dashboard) {
+  if (state.currencyOverride) return resolveCurrency(state.currencyOverride);
+  return d?.currency || resolveCurrency('CNY');
 }
 
-function compact(cents) {
+function money(cents, { signed = false, withSymbol = true } = {}) {
   if (state.hidden) return '••••';
-  return formatCompactMoney(cents);
+  if (cents == null || !Number.isFinite(cents)) return '—';
+  const sym = withSymbol ? activeCurrency().symbol : '';
+  if (cents < 0) return `-${sym}${formatMoney(Math.abs(cents))}`;
+  if (signed && cents > 0) return `+${sym}${formatMoney(cents)}`;
+  return `${sym}${formatMoney(cents)}`;
+}
+
+function compact(cents, { signed = false, withSymbol = true } = {}) {
+  if (state.hidden) return '••••';
+  if (cents == null || !Number.isFinite(cents)) return '—';
+  const sym = withSymbol ? activeCurrency().symbol : '';
+  if (cents < 0) return `-${sym}${formatCompactMoney(Math.abs(cents))}`;
+  if (signed && cents > 0) return `+${sym}${formatCompactMoney(cents)}`;
+  return `${sym}${formatCompactMoney(cents)}`;
 }
 
 function signClass(cents) {
@@ -177,6 +195,7 @@ async function fetchAssets({ force = false, silent = false } = {}) {
     state.error = '';
     if (firstLoad) {
       state.expandedGroups = new Set(state.dashboard.groups.map((g) => g.group.id));
+      state.disabledExpanded = false;
     }
     renderDashboard();
   } catch (e) {
@@ -314,82 +333,136 @@ function renderProgressBarSvg(segments) {
   return `<svg class="bar-svg" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
 }
 
+function resolveActiveComparison(d) {
+  if (!d?.comparisons?.length) return null;
+  return d.comparisons.find((c) => c.key === state.comparePeriod) || d.comparisons[0];
+}
+
 function renderHero(d) {
-  const { totals, liquidity, investmentSummary, lastSnapshot, changeSinceLast, goal } = d;
+  const { totals, liquidity, investmentSummary, lastSnapshot, changeSinceLast, comparisons, goal } = d;
+  const cur = activeCurrency(d);
   const lastText = lastSnapshot
     ? `上次盘点 · ${formatRelativeDay(lastSnapshot.snapshot.at)}（${formatDateYMD(lastSnapshot.snapshot.at)}）`
     : '还没有盘点记录';
 
-  const changePill = changeSinceLast != null ? `
-    <button type="button" class="aurora-change-pill" data-action="movements">
-      <span class="pill-muted">较上次盘点</span>
-      <span class="num ${signClass(changeSinceLast)}">${changeSinceLast === 0 ? '0.00' : money(changeSinceLast, { signed: true })}</span>
-      ${ICONS.chevRight}
-    </button>
-  ` : '';
+  const activeComp = resolveActiveComparison(d);
+  let changeBlock = '';
+  if (activeComp) {
+    changeBlock = `
+      <div class="aurora-compare-group">
+        <button type="button" class="aurora-change-pill" data-action="movements" data-period="${esc(activeComp.key)}" aria-label="查看${esc(activeComp.label)}账户变化明细">
+          <span class="pill-muted">${esc(activeComp.label)}</span>
+          <span class="num ${signClass(activeComp.delta)}">${money(activeComp.delta, { signed: true })}</span>
+          ${!state.hidden && activeComp.pctFormatted ? `<span class="pill-pct num ${signClass(activeComp.delta)}">${esc(activeComp.pctFormatted)}</span>` : ''}
+          ${ICONS.chevRight}
+        </button>
+        ${comparisons.length > 1 ? `
+          <div class="aurora-period-pills" role="tablist" aria-label="对比周期">
+            ${comparisons.map((comp) => {
+              const isSel = comp.key === activeComp.key;
+              return `<button type="button" role="tab" aria-selected="${isSel}" class="aurora-period-chip ${isSel ? 'active' : ''}" data-action="select-period" data-period="${esc(comp.key)}">${esc(comp.shortLabel)}</button>`;
+            }).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  } else if (changeSinceLast != null) {
+    changeBlock = `
+      <div class="aurora-compare-group">
+        <button type="button" class="aurora-change-pill" data-action="movements" data-period="last">
+          <span class="pill-muted">较上次盘点</span>
+          <span class="num ${signClass(changeSinceLast)}">${money(changeSinceLast, { signed: true })}</span>
+          ${ICONS.chevRight}
+        </button>
+      </div>
+    `;
+  }
 
   const liqTotal = liquidity.total;
   const cashPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.cash / liqTotal) * 100);
   const lockPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.locked / liqTotal) * 100);
   const invPct = state.hidden || liqTotal <= 0 ? 0 : Math.max(0, (liquidity.invested / liqTotal) * 100);
 
-  const rightTile = goal ? `
-    <div class="aurora-tile">
-      <div class="aurora-tile-head">
-        <span>攒钱目标 · ¥${esc(compact(goal.target))}</span>
-        <span class="num">${state.hidden ? '••••' : (goal.reached ? '已达成' : `${(goal.fraction * 100).toFixed(1)}%`)}</span>
+  let rightTile = '';
+  if (goal) {
+    const goalTitle = state.hidden ? '攒钱目标 · ••••' : `攒钱目标 · ${compact(goal.target)}`;
+    const goalHeadRight = state.hidden ? '••••' : (goal.reached ? '已达成' : `${(goal.fraction * 100).toFixed(1)}%`);
+    const goalMainVal = state.hidden
+      ? '••••'
+      : (goal.reached ? '目标已达成' : `还差 ${money(goal.remaining)}`);
+    const goalFootText = state.hidden
+      ? '金额已隐藏'
+      : (goal.reached
+        ? '继续保持稳健积累'
+        : (goal.monthsToGo ? `按近期节奏约 ${formatMonths(goal.monthsToGo)}` : '持续盘点后估算达成时间'));
+
+    rightTile = `
+      <div class="aurora-tile">
+        <div class="aurora-tile-head">
+          <span>${esc(goalTitle)}</span>
+          <span class="num">${esc(goalHeadRight)}</span>
+        </div>
+        <div class="aurora-tile-val num">${esc(goalMainVal)}</div>
+        <div class="aurora-bar">
+          ${renderProgressBarSvg(state.hidden ? [] : [{ pct: goal.fraction * 100, cls: 'seg-goal' }])}
+        </div>
+        <div class="aurora-tile-foot">
+          <span>${esc(goalFootText)}</span>
+        </div>
       </div>
-      <div class="aurora-tile-val num">${goal.reached ? '目标已达成' : `还差 ¥${money(goal.remaining)}`}</div>
-      <div class="aurora-bar">
-        ${renderProgressBarSvg([{ pct: state.hidden ? 0 : goal.fraction * 100, cls: 'seg-goal' }])}
+    `;
+  } else {
+    rightTile = `
+      <div class="aurora-tile">
+        <div class="aurora-tile-head">
+          <span>资产构成</span>
+          <span class="num">${d.activeAccountsCount} 个活跃账户</span>
+        </div>
+        <div class="aurora-tile-val num">投资 ${esc(money(liquidity.invested))}</div>
+        <div class="aurora-bar">
+          ${renderProgressBarSvg(state.hidden ? [] : [{ pct: invPct, cls: 'seg-goal' }])}
+        </div>
+        <div class="aurora-tile-foot">
+          <span>投资占总资产 ${state.hidden ? '••••' : formatPercent(liquidity.invested, liqTotal)}</span>
+          <span>锁定 ${esc(money(liquidity.locked))}</span>
+        </div>
       </div>
-      <div class="aurora-tile-foot">
-        <span>${goal.reached ? '继续保持稳健积累' : (goal.monthsToGo ? `按近期节奏约 ${formatMonths(goal.monthsToGo)}` : '持续盘点后估算达成时间')}</span>
-      </div>
-    </div>
-  ` : `
-    <div class="aurora-tile">
-      <div class="aurora-tile-head">
-        <span>资产构成</span>
-        <span class="num">${d.activeAccountsCount} 个活跃账户</span>
-      </div>
-      <div class="aurora-tile-val num">投资 ¥${money(liquidity.invested)}</div>
-      <div class="aurora-bar">
-        ${renderProgressBarSvg([{ pct: invPct, cls: 'seg-goal' }])}
-      </div>
-      <div class="aurora-tile-foot">
-        <span>投资占总资产 ${state.hidden ? '••••' : formatPercent(liquidity.invested, liqTotal)}</span>
-        <span>锁定 ¥${money(liquidity.locked)}</span>
-      </div>
-    </div>
-  `;
+    `;
+  }
+
+  const netNeg = !state.hidden && totals.netWorth < 0;
+  const heroFigureHtml = state.hidden
+    ? '<span class="aurora-amount num">••••</span>'
+    : `<span class="aurora-currency">${netNeg ? '-' : ''}${esc(cur.symbol)}</span><span class="aurora-amount num">${esc(formatMoney(Math.abs(totals.netWorth)))}</span>`;
 
   return `
     <section class="aurora-hero" aria-label="净资产总览">
       <div class="aurora-top">
         <div>
-          <div class="aurora-label">净资产</div>
+          <div class="aurora-label">
+            <span>净资产</span>
+            ${state.hidden ? '' : `<button type="button" class="aurora-currency-badge" data-action="currency" title="切换显示货币单位">${esc(cur.code)}</button>`}
+          </div>
           <div class="aurora-sub">${esc(lastText)}</div>
         </div>
-        ${changePill}
+        ${changeBlock}
       </div>
       <div class="aurora-figure">
-        <span class="aurora-currency">¥</span>
-        <span class="aurora-amount num">${money(totals.netWorth)}</span>
+        ${heroFigureHtml}
       </div>
       <div class="aurora-metrics">
         <div>
           <div class="aurora-stat-label">总资产</div>
-          <div class="aurora-stat-value num">¥${money(totals.assets)}</div>
+          <div class="aurora-stat-value num">${esc(money(totals.assets))}</div>
         </div>
         <div>
           <div class="aurora-stat-label">总负债${totals.assets > 0 ? ` · ${state.hidden ? '••••' : formatPercent(totals.debtDisplay, totals.assets)}` : ''}</div>
-          <div class="aurora-stat-value num">¥${money(totals.debtDisplay)}</div>
+          <div class="aurora-stat-value num">${esc(money(totals.debtDisplay))}</div>
         </div>
         <div>
           <div class="aurora-stat-label">${investmentSummary.hasInvestmentAccounts ? '投资累计盈亏' : '盘点次数'}</div>
           <div class="aurora-stat-value num ${investmentSummary.hasInvestmentAccounts ? signClass(investmentSummary.totalPnl) : ''}">
-            ${investmentSummary.hasInvestmentAccounts ? money(investmentSummary.totalPnl, { signed: true }) : `${d.history.length} 次`}
+            ${investmentSummary.hasInvestmentAccounts ? esc(money(investmentSummary.totalPnl, { signed: true })) : `${d.history.length} 次`}
           </div>
         </div>
       </div>
@@ -399,9 +472,9 @@ function renderHero(d) {
             <span>可用现金</span>
             <span class="num">占 ${state.hidden ? '••••' : formatPercent(liquidity.cash, liqTotal)}</span>
           </div>
-          <div class="aurora-tile-val num">¥${money(liquidity.cash)}</div>
+          <div class="aurora-tile-val num">${esc(money(liquidity.cash))}</div>
           <div class="aurora-bar">
-            ${renderProgressBarSvg([
+            ${renderProgressBarSvg(state.hidden ? [] : [
               { pct: cashPct, cls: 'seg-cash' },
               { pct: lockPct, cls: 'seg-locked' },
               { pct: invPct, cls: 'seg-invest' },
@@ -409,7 +482,7 @@ function renderHero(d) {
           </div>
           <div class="aurora-tile-foot">
             <span>随时可动用</span>
-            <span>锁定 ¥${money(liquidity.locked)}</span>
+            <span>锁定 ${esc(money(liquidity.locked))}</span>
           </div>
         </div>
         ${rightTile}
@@ -446,10 +519,41 @@ function renderTrendCard(d) {
   const points = filterHistoryByRange(d.history, state.range);
   const ranges = [['3m', '3 个月'], ['6m', '半年'], ['1y', '1 年'], ['all', '全部']];
   const metrics = [['netWorth', '净资产'], ['assets', '总资产'], ['liabilities', '总负债']];
+  const metricLabel = metrics.find(([k]) => k === state.metric)[1];
+
+  const controlsHtml = `
+    <div class="chart-controls">
+      <div class="segmented" role="tablist" aria-label="走势维度">
+        ${metrics.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.metric === k}" class="${state.metric === k ? 'active' : ''}" data-action="metric" data-metric="${k}">${label}</button>`).join('')}
+      </div>
+      <div class="segmented" role="tablist" aria-label="时间范围">
+        ${ranges.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.range === k}" class="${state.range === k ? 'active' : ''}" data-action="range" data-range="${k}">${label}</button>`).join('')}
+      </div>
+    </div>
+  `;
 
   let body = '';
-  if (!points.length) {
+  if (!d.history.length) {
     body = `<div class="empty-state"><h3>还没有盘点曲线</h3>在手机端完成资产盘点后，这里会呈现你的净资产变化走势。</div>`;
+  } else if (!points.length) {
+    body = `
+      ${controlsHtml}
+      <div class="empty-state"><h3>该区间内暂无新的盘点记录</h3>可切换至更长时间范围查看历史盘点走势。</div>
+    `;
+  } else if (state.hidden) {
+    body = `
+      ${controlsHtml}
+      <div class="chart-readout">
+        <span class="chart-readout-val num">••••</span>
+        <span class="chart-readout-meta">
+          <span>${esc(metricLabel)} · 共 ${points.length} 次盘点</span>
+        </span>
+      </div>
+      <div class="chart-hidden-placeholder" role="img" aria-label="金额已隐藏，走势曲线已遮罩">
+        <div class="hidden-badge">${ICONS.eyeOff}<span>金额已隐藏</span></div>
+        <p>为保护资产隐私，净值起伏曲线已遮罩</p>
+      </div>
+    `;
   } else {
     const vals = points.map((p) => metricValue(p, state.metric));
     const min = Math.min(...vals);
@@ -481,22 +585,14 @@ function renderTrendCard(d) {
     const latest = coords.at(-1);
     const first = coords[0];
     const rangeDiff = latest.val - first.val;
-    const metricLabel = metrics.find(([k]) => k === state.metric)[1];
 
     body = `
-      <div class="chart-controls">
-        <div class="segmented" role="tablist" aria-label="走势维度">
-          ${metrics.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.metric === k}" class="${state.metric === k ? 'active' : ''}" data-action="metric" data-metric="${k}">${label}</button>`).join('')}
-        </div>
-        <div class="segmented" role="tablist" aria-label="时间范围">
-          ${ranges.map(([k, label]) => `<button type="button" role="tab" aria-selected="${state.range === k}" class="${state.range === k ? 'active' : ''}" data-action="range" data-range="${k}">${label}</button>`).join('')}
-        </div>
-      </div>
+      ${controlsHtml}
       <div class="chart-readout" id="trend-readout">
-        <span class="chart-readout-val num">¥${money(latest.val)}</span>
+        <span class="chart-readout-val num">${esc(money(latest.val))}</span>
         <span class="chart-readout-meta">
           <span>${esc(metricLabel)} · ${formatDateYMD(latest.point.snapshot.at)}</span>
-          ${points.length > 1 ? `<span class="num ${signClass(rangeDiff)}">区间 ${money(rangeDiff, { signed: true })}</span>` : ''}
+          ${points.length > 1 ? `<span class="num ${signClass(rangeDiff)}">区间 ${esc(money(rangeDiff, { signed: true }))}</span>` : ''}
         </span>
       </div>
       <div class="chart-stage" id="trend-stage">
@@ -509,7 +605,7 @@ function renderTrendCard(d) {
           </defs>
           ${gridTicks.map((g) => `
             <line class="trend-grid" x1="${left}" y1="${g.y.toFixed(1)}" x2="${right}" y2="${g.y.toFixed(1)}"/>
-            <text class="trend-axis-label" x="${W - 4}" y="${(g.y + 4).toFixed(1)}" text-anchor="end">${esc(compact(g.val))}</text>
+            <text class="trend-axis-label" x="${W - 4}" y="${(g.y + 4).toFixed(1)}" text-anchor="end">${esc(compact(g.val, { withSymbol: false }))}</text>
           `).join('')}
           ${points.length > 1 ? `<path d="${areaPath}" fill="url(#trend-fill)"/>` : ''}
           <path class="trend-line" d="${linePath}"/>
@@ -530,7 +626,7 @@ function renderTrendCard(d) {
       <div class="card-head">
         <div class="card-title-group">
           <h2>资产走势</h2>
-          <span class="card-count">${points.length ? `最近盘点 ${formatDateShort(points.at(-1).snapshot.at)}` : ''}</span>
+          <span class="card-count">${d.history.length ? `最近盘点 ${formatDateShort(d.history.at(-1).snapshot.at)}` : ''}</span>
         </div>
       </div>
       ${body}
@@ -551,22 +647,43 @@ function renderAllocationCard(d) {
   }
 
   const r = 74;
-  const circ = 2 * Math.PI * r;
-  let offset = 0;
-  const gap = allocation.length > 1 ? 3 : 0;
+  // When hidden, preserve group sortOrder rather than value-sorted order so ranks are never leaked
+  const displayItems = state.hidden
+    ? [...allocation].sort((a, b) => (a.group.sortOrder ?? 0) - (b.group.sortOrder ?? 0))
+    : allocation;
 
-  const segments = allocation.map((item, idx) => {
-    const len = Math.max(0, item.share * circ - gap);
-    const seg = {
-      idx,
-      item,
-      color: groupColor(item.group.colorIndex, dark),
-      dash: `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
-      offset: (-offset).toFixed(2),
-    };
-    offset += item.share * circ;
-    return seg;
-  });
+  let donutRingsHtml = '';
+  let segments = [];
+  if (state.hidden) {
+    donutRingsHtml = `<circle class="donut-placeholder" cx="92" cy="92" r="${r}"/>`;
+    segments = displayItems.map((item, idx) => ({ idx, item }));
+  } else {
+    const circ = 2 * Math.PI * r;
+    let offset = 0;
+    const gap = displayItems.length > 1 ? 3 : 0;
+    segments = displayItems.map((item, idx) => {
+      const len = Math.max(0, item.share * circ - gap);
+      const seg = {
+        idx,
+        item,
+        color: groupColor(item.group.colorIndex, dark),
+        dash: `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
+        offset: (-offset).toFixed(2),
+      };
+      offset += item.share * circ;
+      return seg;
+    });
+    donutRingsHtml = segments.map((s) => `
+      <circle
+        class="donut-seg"
+        data-alloc-idx="${s.idx}"
+        cx="92" cy="92" r="${r}"
+        stroke="${s.color}"
+        stroke-dasharray="${s.dash}"
+        stroke-dashoffset="${s.offset}"
+      />
+    `).join('');
+  }
 
   return `
     <section class="card" aria-label="资产配置" id="alloc-card">
@@ -578,22 +695,13 @@ function renderAllocationCard(d) {
       </div>
       <div class="alloc-wrap">
         <div class="donut-box">
-          <svg class="donut-svg" viewBox="0 0 184 184" role="img" aria-label="资产配置环形图">
-            ${segments.map((s) => `
-              <circle
-                class="donut-seg"
-                data-alloc-idx="${s.idx}"
-                cx="92" cy="92" r="${r}"
-                stroke="${s.color}"
-                stroke-dasharray="${s.dash}"
-                stroke-dashoffset="${s.offset}"
-              />
-            `).join('')}
+          <svg class="donut-svg" viewBox="0 0 184 184" role="img" aria-label="${state.hidden ? '资产配置环形图（金额已隐藏）' : '资产配置环形图'}">
+            ${donutRingsHtml}
           </svg>
           <div class="donut-center" id="donut-center">
             <span class="donut-center-label">总资产</span>
-            <span class="donut-center-value num">¥${compact(totals.assets)}</span>
-            <span class="donut-center-share">100%</span>
+            <span class="donut-center-value num">${esc(compact(totals.assets))}</span>
+            <span class="donut-center-share">${state.hidden ? '已隐藏' : '100%'}</span>
           </div>
         </div>
         <div class="alloc-list">
@@ -607,12 +715,12 @@ function renderAllocationCard(d) {
                   <span>${esc(s.item.group.name)}</span>
                 </span>
                 <span class="alloc-val num">
-                  <span>¥${money(s.item.value)}</span>
+                  <span>${esc(money(s.item.value))}</span>
                   <span class="alloc-pct">${state.hidden ? '••••' : `${(s.item.share * 100).toFixed(1)}%`}</span>
                 </span>
               </div>
               <div class="alloc-track">
-                ${renderProgressBarSvg([{ pct: s.item.share * 100, cls: 'alloc-fill-rect' }])}
+                ${renderProgressBarSvg(state.hidden ? [] : [{ pct: s.item.share * 100, cls: 'alloc-fill-rect' }])}
               </div>
             </div>
           `;
@@ -623,7 +731,7 @@ function renderAllocationCard(d) {
   `;
 }
 
-function renderAccountsCard(d) {
+function renderAccountsListBody(d) {
   const q = state.query.trim().toLowerCase();
   const matches = (row) => {
     if (!q) return true;
@@ -662,7 +770,7 @@ function renderAccountsCard(d) {
             </div>
           </div>
           <div class="group-right num">
-            <span>¥${money(g.subtotal)}</span>
+            <span>${esc(money(g.subtotal))}</span>
             ${ICONS.chevDown}
           </div>
         </summary>
@@ -685,8 +793,8 @@ function renderAccountsCard(d) {
                   <div class="account-meta">${esc(metaParts.join(' · '))}</div>
                 </div>
                 <div class="account-figures">
-                  <div class="account-balance num">¥${money(r.display)}</div>
-                  ${r.pnl != null ? `<div class="account-pnl num ${signClass(r.pnl)}">盈亏 ${money(r.pnl, { signed: true })}</div>` : ''}
+                  <div class="account-balance num">${esc(money(r.display))}</div>
+                  ${r.pnl != null ? `<div class="account-pnl num ${signClass(r.pnl)}">盈亏 ${esc(money(r.pnl, { signed: true }))}</div>` : ''}
                 </div>
                 ${ICONS.chevRight}
               </button>
@@ -697,8 +805,9 @@ function renderAccountsCard(d) {
     `;
   }).join('');
 
+  const disabledOpen = q ? true : state.disabledExpanded;
   const disabledHtml = visibleDisabled.length ? `
-    <details class="group-block" ${q ? 'open' : ''}>
+    <details class="group-block" data-disabled-group="1" ${disabledOpen ? 'open' : ''}>
       <summary class="group-summary">
         <div class="group-left">
           <span class="group-badge group-badge-muted">停</span>
@@ -717,7 +826,7 @@ function renderAccountsCard(d) {
               <div class="account-meta">${esc(r.group?.name || '已停用')}</div>
             </div>
             <div class="account-figures">
-              <div class="account-balance num">¥${money(r.display)}</div>
+              <div class="account-balance num">${esc(money(r.display))}</div>
             </div>
             ${ICONS.chevRight}
           </button>
@@ -726,20 +835,22 @@ function renderAccountsCard(d) {
     </details>
   ` : '';
 
-  const content = groupsHtml || disabledHtml
-    ? groupsHtml + disabledHtml
-    : `<div class="empty-state">${q ? '没有找到匹配的账户' : '当前账号下还没有资产账户，请在手机端日盈中建立账户并同步。'}</div>`;
+  if (groupsHtml || disabledHtml) return groupsHtml + disabledHtml;
+  return `<div class="empty-state">${q ? '没有找到匹配的账户' : '当前账号下还没有资产账户，请在手机端日盈中建立账户并同步。'}</div>`;
+}
 
+function renderAccountsCard(d) {
+  const hasAnyAccounts = d.activeAccountsCount > 0 || d.disabledRows.length > 0;
   return `
-    <section class="card" aria-label="我的账户">
+    <section class="card" aria-label="我的账户" id="accounts-card">
       <div class="card-head">
         <div class="card-title-group">
           <h2>我的账户</h2>
           <span class="card-count">${d.activeAccountsCount} 个活跃账户</span>
         </div>
-        ${d.activeAccountsCount > 0 ? `<button type="button" class="text-link" data-action="toggle-all">${state.allExpanded ? '全部收起' : '全部展开'}</button>` : ''}
+        ${hasAnyAccounts ? `<button type="button" class="text-link" id="toggle-all-btn" data-action="toggle-all">${state.allExpanded ? '全部收起' : '全部展开'}</button>` : ''}
       </div>
-      ${d.activeAccountsCount > 0 ? `
+      ${hasAnyAccounts ? `
         <div class="accounts-toolbar">
           <div class="search-box">
             ${ICONS.search}
@@ -747,7 +858,9 @@ function renderAccountsCard(d) {
           </div>
         </div>
       ` : ''}
-      ${content}
+      <div id="accounts-list-body">
+        ${renderAccountsListBody(d)}
+      </div>
     </section>
   `;
 }
@@ -772,8 +885,8 @@ function renderSnapshotsCard(d) {
               </div>
               <div class="snap-right">
                 <div class="snap-figures">
-                  <div class="snap-total num">¥${money(item.netWorth)}</div>
-                  ${item.delta != null ? `<div class="snap-delta num ${signClass(item.delta)}">${money(item.delta, { signed: true })}</div>` : ''}
+                  <div class="snap-total num">${esc(money(item.netWorth))}</div>
+                  ${item.delta != null ? `<div class="snap-delta num ${signClass(item.delta)}">${esc(money(item.delta, { signed: true }))}</div>` : ''}
                 </div>
                 ${ICONS.chevRight}
               </div>
@@ -788,6 +901,7 @@ function renderSnapshotsCard(d) {
 function renderDashboard() {
   const d = state.dashboard;
   if (!d) return;
+  const cur = activeCurrency(d);
 
   appEl.innerHTML = `
     <header class="nav-bar" id="nav-bar">
@@ -803,6 +917,9 @@ function renderDashboard() {
           <button type="button" class="glass-chip ${state.hidden ? 'is-active' : ''}" data-action="privacy" aria-pressed="${state.hidden}" title="显示或隐藏金额">
             ${state.hidden ? ICONS.eyeOff : ICONS.eye}
             <span class="chip-label-hide-sm">${state.hidden ? '已隐藏' : '隐藏金额'}</span>
+          </button>
+          <button type="button" class="glass-chip" data-action="currency" title="切换显示货币单位">
+            <span>${state.hidden ? esc(cur.code) : `${esc(cur.symbol)} ${esc(cur.code)}`}</span>
           </button>
           <button type="button" class="glass-chip" data-action="up-color" title="切换涨跌配色">
             <span>${state.upIsRed ? '红涨绿跌' : '绿涨红跌'}</span>
@@ -847,9 +964,9 @@ function renderDashboard() {
 /* --- Interactive Charts & Details --- */
 
 function bindInteractiveCharts(d) {
-  // 1. Trend chart 1:1 pointer scrubbing
+  // 1. Trend chart 1:1 pointer scrubbing (disabled when hidden)
   const stage = $('#trend-stage');
-  if (stage) {
+  if (stage && !state.hidden) {
     const points = filterHistoryByRange(d.history, state.range);
     const svg = stage.querySelector('svg');
     const cursor = $('#trend-cursor');
@@ -875,10 +992,10 @@ function bindInteractiveCharts(d) {
         const prev = idx > 0 ? metricValue(points[idx - 1], state.metric) : null;
         const delta = prev != null ? val - prev : null;
         readout.innerHTML = `
-          <span class="chart-readout-val num">¥${money(val)}</span>
+          <span class="chart-readout-val num">${esc(money(val))}</span>
           <span class="chart-readout-meta">
             <span>${esc(metricNames[state.metric])} · ${formatDateYMD(p.snapshot.at)}</span>
-            ${delta != null ? `<span class="num ${signClass(delta)}">较上次 ${money(delta, { signed: true })}</span>` : ''}
+            ${delta != null ? `<span class="num ${signClass(delta)}">较上次 ${esc(money(delta, { signed: true }))}</span>` : ''}
           </span>
         `;
       }
@@ -907,9 +1024,9 @@ function bindInteractiveCharts(d) {
     });
   }
 
-  // 2. Donut chart & legend bidirectional hover
+  // 2. Donut chart & legend bidirectional hover (disabled when hidden so shares never leak)
   const allocCard = $('#alloc-card');
-  if (allocCard && d.allocation.length) {
+  if (allocCard && d.allocation.length && !state.hidden) {
     const center = $('#donut-center');
     const segs = [...allocCard.querySelectorAll('.donut-seg')];
     const items = [...allocCard.querySelectorAll('.alloc-item')];
@@ -924,15 +1041,15 @@ function bindInteractiveCharts(d) {
       if (idx == null) {
         center.innerHTML = `
           <span class="donut-center-label">总资产</span>
-          <span class="donut-center-value num">¥${compact(d.totals.assets)}</span>
+          <span class="donut-center-value num">${esc(compact(d.totals.assets))}</span>
           <span class="donut-center-share">100%</span>
         `;
       } else {
         const it = d.allocation[idx];
         center.innerHTML = `
           <span class="donut-center-label">${esc(it.group.name)}</span>
-          <span class="donut-center-value num">¥${compact(it.value)}</span>
-          <span class="donut-center-share num">${state.hidden ? '••••' : `${(it.share * 100).toFixed(1)}%`}</span>
+          <span class="donut-center-value num">${esc(compact(it.value))}</span>
+          <span class="donut-center-share num">${(it.share * 100).toFixed(1)}%</span>
         `;
       }
     };
@@ -949,28 +1066,75 @@ function bindInteractiveCharts(d) {
   }
 }
 
+function syncToggleAllButton() {
+  const container = $('#accounts-list-body');
+  const btn = $('#toggle-all-btn');
+  if (!container || !btn) return;
+  const blocks = [...container.querySelectorAll('details.group-block')];
+  if (!blocks.length) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const everyOpen = blocks.every((det) => det.open);
+  state.allExpanded = everyOpen;
+  btn.textContent = everyOpen ? '全部收起' : '全部展开';
+}
+
+function bindDetailsToggle() {
+  const container = $('#accounts-list-body');
+  if (!container) return;
+  container.querySelectorAll('details.group-block').forEach((det) => {
+    det.addEventListener('toggle', () => {
+      if (!state.query.trim()) {
+        const gid = det.dataset.groupId;
+        if (gid) {
+          if (det.open) state.expandedGroups.add(gid);
+          else state.expandedGroups.delete(gid);
+        } else if (det.dataset.disabledGroup === '1') {
+          state.disabledExpanded = det.open;
+        }
+      }
+      syncToggleAllButton();
+    });
+  });
+  syncToggleAllButton();
+}
+
+function updateAccountsListOnly() {
+  if (!state.dashboard) return;
+  const container = $('#accounts-list-body');
+  if (!container) return;
+  container.innerHTML = renderAccountsListBody(state.dashboard);
+  bindDetailsToggle();
+}
+
 function bindSearchAndDetails() {
   const input = $('#account-search');
   if (input) {
+    let composing = false;
+    const applyQuery = (val) => {
+      if (state.query === val) return;
+      state.query = val;
+      updateAccountsListOnly();
+    };
+    input.addEventListener('compositionstart', () => {
+      composing = true;
+    });
+    input.addEventListener('compositionend', (e) => {
+      composing = false;
+      applyQuery(e.target.value);
+    });
     input.addEventListener('input', (e) => {
-      state.query = e.target.value;
-      const pos = e.target.selectionStart;
-      renderDashboard();
-      const next = $('#account-search');
-      if (next) {
-        next.focus();
-        if (pos != null) next.setSelectionRange(pos, pos);
-      }
+      if (composing || e.isComposing) return;
+      applyQuery(e.target.value);
+    });
+    input.addEventListener('search', (e) => {
+      if (composing) return;
+      applyQuery(e.target.value);
     });
   }
-  document.querySelectorAll('details[data-group-id]').forEach((det) => {
-    det.addEventListener('toggle', () => {
-      if (state.query.trim()) return;
-      const id = det.dataset.groupId;
-      if (det.open) state.expandedGroups.add(id);
-      else state.expandedGroups.delete(id);
-    });
-  });
+  bindDetailsToggle();
 }
 
 /* --- Read-only Detail Dialogs --- */
@@ -1001,42 +1165,53 @@ function openAccountSheet(accountId) {
 
   let chartHtml = '';
   if (detail.series.length >= 2) {
-    const vals = detail.series.map((p) => p.value);
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const span = max - min || 1;
-    const coords = detail.series.map((p, i) => ({
-      x: 8 + (i / (detail.series.length - 1)) * 464,
-      y: 96 - ((p.value - min) / span) * 80,
-    }));
-    const line = buildSmoothPath(coords);
-    const area = `${line} L ${coords.at(-1).x.toFixed(1)} 104 L ${coords[0].x.toFixed(1)} 104 Z`;
-    chartHtml = `
-      <div class="mini-chart-card">
-        <div class="dialog-section-title">余额变化曲线（${formatDateShort(detail.series[0].at)} — ${formatDateShort(detail.series.at(-1).at)}）</div>
-        <svg class="mini-chart-svg" viewBox="0 0 480 110" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="mini-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
-              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
-            </linearGradient>
-          </defs>
-          <path d="${area}" fill="url(#mini-fill)"/>
-          <path class="trend-line" d="${line}"/>
-        </svg>
-      </div>
-    `;
+    if (state.hidden) {
+      chartHtml = `
+        <div class="mini-chart-card">
+          <div class="dialog-section-title">余额变化曲线</div>
+          <div class="chart-hidden-placeholder compact" role="img" aria-label="金额已隐藏，账户走势曲线已遮罩">
+            <div class="hidden-badge">${ICONS.eyeOff}<span>金额已隐藏</span></div>
+          </div>
+        </div>
+      `;
+    } else {
+      const vals = detail.series.map((p) => p.value);
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = max - min || 1;
+      const coords = detail.series.map((p, i) => ({
+        x: 8 + (i / (detail.series.length - 1)) * 464,
+        y: 96 - ((p.value - min) / span) * 80,
+      }));
+      const line = buildSmoothPath(coords);
+      const area = `${line} L ${coords.at(-1).x.toFixed(1)} 104 L ${coords[0].x.toFixed(1)} 104 Z`;
+      chartHtml = `
+        <div class="mini-chart-card">
+          <div class="dialog-section-title">余额变化曲线（${formatDateShort(detail.series[0].at)} — ${formatDateShort(detail.series.at(-1).at)}）</div>
+          <svg class="mini-chart-svg" viewBox="0 0 480 110" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mini-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <path d="${area}" fill="url(#mini-fill)"/>
+            <path class="trend-line" d="${line}"/>
+          </svg>
+        </div>
+      `;
+    }
   }
 
   const statsHtml = detail.isInvestment ? `
     <div class="dialog-stats">
       <div class="dialog-stat">
         <div class="dialog-stat-label">净投入</div>
-        <div class="dialog-stat-val num">¥${money(detail.netInvested)}</div>
+        <div class="dialog-stat-val num">${esc(money(detail.netInvested))}</div>
       </div>
       <div class="dialog-stat">
         <div class="dialog-stat-label">累计盈亏</div>
-        <div class="dialog-stat-val num ${signClass(detail.pnl)}">${money(detail.pnl, { signed: true })}</div>
+        <div class="dialog-stat-val num ${signClass(detail.pnl)}">${esc(money(detail.pnl, { signed: true }))}</div>
       </div>
     </div>
   ` : '';
@@ -1051,7 +1226,7 @@ function openAccountSheet(accountId) {
               <div class="num">${formatDateYMD(v.at)}</div>
               <div class="detail-row-sub">${esc(v.note || (v.isBaseline ? '期初余额' : (v.snapshotId ? '资产盘点' : '更新余额')))}</div>
             </div>
-            <div class="num"><strong>¥${money(v.display)}</strong></div>
+            <div class="num"><strong>${esc(money(v.display))}</strong></div>
           </div>
         `).join('')}
       </div>
@@ -1062,15 +1237,23 @@ function openAccountSheet(accountId) {
     <div>
       <h4 class="dialog-section-title">最近流水</h4>
       <div class="detail-list">
-        ${detail.recentFlows.slice(0, 10).map((f) => `
-          <div class="detail-row">
-            <div>
-              <div>${esc(f.note || f.kindLabel)}</div>
-              <div class="detail-row-sub">${formatDateYMD(f.at)} · ${esc(f.fromName)} → ${esc(f.toName)}</div>
+        ${detail.recentFlows.slice(0, 10).map((f) => {
+          const isBill = f.kind === 'EXPENSE' || f.kind === 'INCOME';
+          const titleText = f.note || f.kindLabel;
+          const subSegments = [formatDateYMD(f.at)];
+          if (f.note) subSegments.push(f.kindLabel);
+          if (!isBill) subSegments.push(`${f.fromName} → ${f.toName}`);
+          const displayDelta = detail.liability ? -f.delta : f.delta;
+          return `
+            <div class="detail-row">
+              <div>
+                <div>${esc(titleText)}</div>
+                <div class="detail-row-sub">${esc(subSegments.join(' · '))}</div>
+              </div>
+              <div class="num ${signClass(displayDelta)}"><strong>${esc(money(displayDelta, { signed: true }))}</strong></div>
             </div>
-            <div class="num ${signClass(detail.liability ? -f.delta : f.delta)}"><strong>${money(detail.liability ? -f.delta : f.delta, { signed: true })}</strong></div>
-          </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     </div>
   ` : '';
@@ -1081,7 +1264,7 @@ function openAccountSheet(accountId) {
     `
       <div>
         <div class="dialog-stat-label">${detail.liability ? '当前欠款' : (detail.isInvestment ? '当前市值' : '当前余额')}</div>
-        <div class="dialog-hero-val num">¥${money(detail.display)}</div>
+        <div class="dialog-hero-val num">${esc(money(detail.display))}</div>
       </div>
       ${statsHtml}
       ${chartHtml}
@@ -1094,6 +1277,9 @@ function openAccountSheet(accountId) {
 function openSnapshotSheet(snapshotId) {
   const item = state.dashboard.history.find((h) => h.snapshot.id === snapshotId);
   if (!item) return;
+  const rows = state.hidden
+    ? [...item.details].sort((a, b) => (a.account.sortOrder ?? 0) - (b.account.sortOrder ?? 0))
+    : item.details;
   openSheet(
     `盘点快照 · ${formatDateYMD(item.snapshot.at)}`,
     item.snapshot.note || `${formatRelativeDay(item.snapshot.at)} · 共 ${item.details.length} 个账户`,
@@ -1101,23 +1287,23 @@ function openSnapshotSheet(snapshotId) {
       <div class="dialog-stats">
         <div class="dialog-stat">
           <div class="dialog-stat-label">当日净资产</div>
-          <div class="dialog-stat-val num">¥${money(item.netWorth)}</div>
+          <div class="dialog-stat-val num">${esc(money(item.netWorth))}</div>
         </div>
         <div class="dialog-stat">
           <div class="dialog-stat-label">总资产 / 总负债</div>
-          <div class="dialog-stat-val num">¥${compact(item.assets)} / ¥${compact(item.liabilities)}</div>
+          <div class="dialog-stat-val num">${esc(compact(item.assets))} / ${esc(compact(item.liabilities))}</div>
         </div>
       </div>
       <div>
         <h4 class="dialog-section-title">账户估值明细</h4>
         <div class="detail-list">
-          ${item.details.map((row) => `
+          ${rows.map((row) => `
             <div class="detail-row">
               <div>
                 <div>${esc(row.account.name)}</div>
                 <div class="detail-row-sub">${esc(row.group?.name || '')}${row.included ? '' : ' · 未计入净资产'}</div>
               </div>
-              <div class="num"><strong>¥${money(row.display)}</strong></div>
+              <div class="num"><strong>${esc(money(row.display))}</strong></div>
             </div>
           `).join('')}
         </div>
@@ -1126,26 +1312,95 @@ function openSnapshotSheet(snapshotId) {
   );
 }
 
-function openMovementsSheet() {
+function buildMovementTabs(d) {
+  const tabs = [...(d.comparisons || [])];
+  if (d.lastComparison && !tabs.some((t) => t.anchorSnapshot.id === d.lastComparison.anchorSnapshot.id)) {
+    tabs.push({
+      key: 'last',
+      periodLabel: '较上次盘点',
+      shortLabel: '上次盘点',
+      label: '较上次盘点',
+      exact: true,
+      anchorDate: formatDateYMD(d.lastComparison.anchorSnapshot.at),
+      ...d.lastComparison,
+    });
+  }
+  return tabs;
+}
+
+function openMovementsSheet(periodKey = '') {
   const d = state.dashboard;
-  if (!d?.lastSnapshot) return;
-  const rows = d.movementsSinceLast;
-  openSheet(
-    '盘点后账户变化',
-    `自 ${formatDateYMD(d.lastSnapshot.snapshot.at)} 盘点以来 · 净变化 ${money(d.changeSinceLast, { signed: true })}`,
-    rows.length ? `
-      <div class="detail-list">
-        ${rows.map((m) => `
-          <div class="detail-row">
-            <div>
-              <div>${esc(m.account.name)}</div>
-              <div class="detail-row-sub num">¥${money(m.startDisplay)} → ¥${money(m.endDisplay)}</div>
-            </div>
-            <div class="num ${signClass(m.change)}"><strong>${money(m.change, { signed: true })}</strong></div>
-          </div>
-        `).join('')}
+  if (!d) return;
+  const tabs = buildMovementTabs(d);
+  if (!tabs.length) return;
+  const activeTab = tabs.find((t) => t.key === periodKey)
+    || tabs.find((t) => t.key === state.comparePeriod)
+    || tabs[0];
+
+  const rows = state.hidden
+    ? [...activeTab.movements].sort((a, b) => a.account.name.localeCompare(b.account.name, 'zh-CN'))
+    : activeTab.movements;
+
+  const tabsHtml = tabs.length > 1 ? `
+    <div class="sheet-period-tabs" role="tablist" aria-label="对比周期">
+      ${tabs.map((tab) => {
+        const isSel = tab.key === activeTab.key;
+        return `
+          <button type="button" role="tab" aria-selected="${isSel}" class="sheet-period-tab ${isSel ? 'active' : ''}" data-action="sheet-period" data-period="${esc(tab.key)}">
+            <span class="sheet-tab-label">${esc(tab.shortLabel)}</span>
+            <span class="sheet-tab-val num ${signClass(tab.delta)}">${esc(compact(tab.delta, { signed: true }))}</span>
+          </button>
+        `;
+      }).join('')}
+    </div>
+  ` : '';
+
+  const summaryHtml = `
+    <div class="dialog-summary-card">
+      <div class="detail-row-sub num">${formatDateYMD(activeTab.anchorSnapshot.at)} 盘点 → 当前账面余额</div>
+      <div class="dialog-delta-line">
+        <span class="dialog-hero-val num ${signClass(activeTab.delta)}">${esc(money(activeTab.delta, { signed: true }))}</span>
+        ${!state.hidden && activeTab.pctFormatted ? `<span class="mini-tag pct ${signClass(activeTab.delta)}">${esc(activeTab.pctFormatted)}</span>` : ''}
       </div>
-    ` : `<div class="empty-state">自上次盘点以来，计入净资产的账户余额尚未发生变化。</div>`,
+      <div class="detail-row-sub num">净资产 ${esc(money(activeTab.anchorNetWorth))} → ${esc(money(activeTab.currentNetWorth))}</div>
+    </div>
+  `;
+
+  const listHtml = rows.length ? `
+    <div>
+      <h4 class="dialog-section-title">变动账户 · ${rows.length}</h4>
+      <div class="detail-list">
+        ${rows.map((m) => {
+          let detailText = '';
+          if (m.status === 'added') {
+            detailText = `新增计入 · 未计入 → ${money(m.endDisplay)}`;
+          } else if (m.status === 'removed') {
+            detailText = `移出统计 · ${money(m.startDisplay)} → 未计入`;
+          } else {
+            const prefix = m.liability ? '欠款' : '余额';
+            detailText = `${prefix} · ${money(m.startDisplay)} → ${money(m.endDisplay)}`;
+          }
+          return `
+            <button type="button" class="detail-row detail-row-btn" data-action="account" data-id="${esc(m.account.id)}">
+              <div>
+                <div class="detail-row-title">${esc(m.account.name)}</div>
+                <div class="detail-row-sub num">${esc(detailText)}</div>
+              </div>
+              <div class="detail-row-right">
+                <span class="num ${signClass(m.change)}"><strong>${esc(money(m.change, { signed: true }))}</strong></span>
+                ${ICONS.chevRight}
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  ` : `<div class="empty-state">与该基准盘点相比，计入净资产的各账户余额均无变化。</div>`;
+
+  openSheet(
+    '资产变化对比',
+    `${activeTab.label} · 基准日 ${formatDateYMD(activeTab.anchorSnapshot.at)}`,
+    `${tabsHtml}${summaryHtml}${listHtml}`,
   );
 }
 
@@ -1174,8 +1429,19 @@ document.addEventListener('click', async (e) => {
     case 'privacy':
       state.hidden = !state.hidden;
       localStorage.setItem('gain-dash-hidden', state.hidden ? '1' : '0');
+      sheetEl.open && sheetEl.close();
       renderDashboard();
       break;
+    case 'currency': {
+      const cur = activeCurrency();
+      const idx = CURRENCIES.findIndex((c) => c.code === cur.code);
+      const next = CURRENCIES[(idx + 1) % CURRENCIES.length];
+      state.currencyOverride = next.code;
+      localStorage.setItem('gain-dash-currency', next.code);
+      renderDashboard();
+      showToast(`显示货币已切换为 ${next.label} (${next.symbol})`);
+      break;
+    }
     case 'up-color':
       state.upIsRed = !state.upIsRed;
       localStorage.setItem('gain-dash-up-red', state.upIsRed ? '1' : '0');
@@ -1205,6 +1471,17 @@ document.addEventListener('click', async (e) => {
       renderLogin();
       showToast('已退出登录');
       break;
+    case 'select-period':
+      state.comparePeriod = btn.dataset.period || '';
+      renderDashboard();
+      break;
+    case 'sheet-period':
+      if (btn.dataset.period && btn.dataset.period !== 'last') {
+        state.comparePeriod = btn.dataset.period;
+        renderDashboard();
+      }
+      openMovementsSheet(btn.dataset.period || '');
+      break;
     case 'range':
       state.range = btn.dataset.range;
       renderDashboard();
@@ -1213,15 +1490,25 @@ document.addEventListener('click', async (e) => {
       state.metric = btn.dataset.metric;
       renderDashboard();
       break;
-    case 'toggle-all':
-      state.allExpanded = !state.allExpanded;
-      if (state.allExpanded) {
-        state.expandedGroups = new Set(state.dashboard.groups.map((g) => g.group.id));
-      } else {
-        state.expandedGroups.clear();
+    case 'toggle-all': {
+      const container = $('#accounts-list-body');
+      const blocks = container ? [...container.querySelectorAll('details.group-block')] : [];
+      if (!blocks.length) break;
+      const targetOpen = !blocks.every((det) => det.open);
+      state.allExpanded = targetOpen;
+      if (!state.query.trim()) {
+        if (targetOpen) {
+          state.expandedGroups = new Set(state.dashboard.groups.map((g) => g.group.id));
+          state.disabledExpanded = true;
+        } else {
+          state.expandedGroups.clear();
+          state.disabledExpanded = false;
+        }
       }
-      renderDashboard();
+      blocks.forEach((det) => { det.open = targetOpen; });
+      syncToggleAllButton();
       break;
+    }
     case 'account':
       openAccountSheet(btn.dataset.id);
       break;
@@ -1229,7 +1516,7 @@ document.addEventListener('click', async (e) => {
       openSnapshotSheet(btn.dataset.id);
       break;
     case 'movements':
-      openMovementsSheet();
+      openMovementsSheet(btn.dataset.period || '');
       break;
   }
 });

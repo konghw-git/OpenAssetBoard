@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.FlowKind
 import com.assetboard.data.MoneyFlow
 import com.assetboard.domain.Bills
@@ -139,6 +141,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     val container = LocalContainer.current
     val vm = billViewModel("page")
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val customCategories by container.repository.billCategories.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val hide = LocalHideAmounts.current
     UndoMessages(vm.events, snackbar, vm::undo)
@@ -146,6 +149,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     var monthText by rememberSaveable { mutableStateOf(now.toString()) }
     val month = YearMonth.parse(monthText)
     var pickingMonth by rememberSaveable { mutableStateOf(false) }
+    var managingCategories by rememberSaveable { mutableStateOf(false) }
     var incomeShares by rememberSaveable { mutableStateOf(false) }
     var only by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -157,6 +161,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
     androidx.activity.compose.BackHandler(searching && editing == null && !creating) { closeSearch() }
     val swipe = rememberSwipeGroup()
     val listState = rememberLazyListState()
+    LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) swipe.closeAll() }
     val pull = rememberPullToCreate(enabled = !creating && editing == null) { swipe.closeAll(); creating = true }
     val pullTop = with(LocalDensity.current) { pull.pulled.toDp() }
     val cs = MaterialTheme.colorScheme
@@ -170,6 +175,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                 navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
                 actions = {
                     HeaderAction(Icons.Outlined.Search, "搜索全部账单", { searching = true })
+                    HeaderAction(Icons.Outlined.Tune, "管理分类", { managingCategories = true })
                     HeaderAction(Icons.Default.Add, "记一笔", { creating = true })
                 },
                 colors = glassBarColors(),
@@ -182,6 +188,13 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@GlassScaffold
         }
+        if (managingCategories) {
+            BillCategoryManageDialog(
+                vm = vm,
+                initialIncome = incomeShares,
+                onDismiss = { managingCategories = false },
+            )
+        }
         if (pickingMonth) {
             val months = remember(l.flows, now, month) { (Bills.months(l.flows, now) + month).distinct().sortedDescending() }
             com.assetboard.ui.components.ListPickerDialog(
@@ -192,20 +205,21 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                 onDismiss = { pickingMonth = false },
             )
         }
-        val m = remember(l.flows, month) { Bills.month(l.flows, month) }
+        val m = remember(l.flows, month, customCategories) { Bills.month(l.flows, month, custom = customCategories) }
         val shownCategory = only?.let { key -> (m.expenseShares + m.incomeShares).firstOrNull { it.category.key == key && it.category.income == incomeShares }?.category }
         if (searching) {
             val term = query.trim()
-            val matches by key(l, term) {
+            val matches by key(l, term, customCategories) {
                 produceState<List<MoneyFlow>?>(null) {
                     if (term.isNotEmpty()) {
                         kotlinx.coroutines.delay(200)
-                        value = withContext(Dispatchers.Default) { Bills.search(l, term) }
+                        value = withContext(Dispatchers.Default) { Bills.search(l, term, custom = customCategories) }
                     }
                 }
             }
             LaunchedEffect(Unit) { searchFocus.requestFocus() }
             val searchListState = rememberLazyListState()
+            LaunchedEffect(searchListState.isScrollInProgress) { if (searchListState.isScrollInProgress) swipe.closeAll() }
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 val found = matches
                 when {
@@ -241,7 +255,20 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                                     found.forEachIndexed { idx, bill ->
                                         key(bill.id) {
                                             if (idx > 0) RowDivider(startIndent = 64.dp)
-                                            BillRow(bill, l, onClick = { editing = bill.id }, showDate = true, framed = false)
+                                            SwipeActionsBox(
+                                                key = "bill-search:${bill.id}",
+                                                group = swipe,
+                                                shape = BillRowShape,
+                                                onDelete = { vm.delete(bill, hide = hide) },
+                                            ) {
+                                                BillRow(
+                                                    bill, l,
+                                                    onClick = { swipe.closeAll(); editing = bill.id },
+                                                    showDate = true,
+                                                    framed = false,
+                                                    customCategories = customCategories,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -282,7 +309,10 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                     }
                 }
                 val days = if (shownCategory == null) m.days else m.days.mapNotNull { d ->
-                    val bills = d.bills.filter { Bills.category(it) == shownCategory }
+                    val bills = d.bills.filter {
+                        Bills.category(it, customCategories).key == shownCategory.key &&
+                            (it.kind == FlowKind.INCOME) == shownCategory.income
+                    }
                     if (bills.isEmpty()) null else d.copy(bills = bills)
                 }
                 if (days.isEmpty()) {
@@ -302,7 +332,7 @@ fun BillScreen(onBack: () -> Unit, onAddAccount: () -> Unit) {
                                             shape = BillRowShape,
                                             onDelete = { vm.delete(f, hide = hide) },
                                         ) {
-                                            BillRow(f, l, onClick = { swipe.closeAll(); editing = f.id }, framed = false)
+                                            BillRow(f, l, onClick = { swipe.closeAll(); editing = f.id }, framed = false, customCategories = customCategories)
                                         }
                                     }
                                 }
@@ -547,7 +577,7 @@ private fun DayHeader(d: Bills.Day) {
     }
 }
 
-/** One bill: its category, note (or the category again), account and time, and the amount. */
+/** One bill: its category, note (or the category again), offset badge if any, account and time, and the amount. */
 @Composable
 internal fun BillRow(
     f: MoneyFlow,
@@ -556,11 +586,13 @@ internal fun BillRow(
     modifier: Modifier = Modifier,
     showDate: Boolean = false,
     framed: Boolean = true,
+    customCategories: List<BillCategoryRow> = emptyList(),
 ) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
-    val c = Bills.category(f)
+    val c = Bills.category(f, customCategories)
+    val offsetTarget = Bills.offsetTargetCategory(f, customCategories)
     val source = remember { MutableInteractionSource() }
     val account = Bills.accountOf(f)?.let { l.accountById[it]?.name }
     val frameMod = if (framed) {
@@ -583,10 +615,29 @@ internal fun BillRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(f.note?.takeIf { it.isNotBlank() } ?: c.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val time = if (showDate) Dates.date(f.at) + " " + Dates.time(f.at) else Dates.time(f.at)
-            Text(
-                listOfNotNull(if (f.note.isNullOrBlank()) null else c.label, account, time).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (offsetTarget != null) {
+                    val badgeColor = offsetTarget.color()
+                    Text(
+                        "冲销 · ${offsetTarget.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(badgeColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                    )
+                }
+                Text(
+                    listOfNotNull(if (f.note.isNullOrBlank()) null else c.label, account, time).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(Modifier.width(8.dp))
         Text(
@@ -624,8 +675,9 @@ private fun EmptyMonth(current: Boolean, onRecord: () -> Unit) {
 fun BillCard(l: LedgerData, onOpen: () -> Unit, onRecord: () -> Unit, onEdit: (MoneyFlow) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val currency = LocalCurrency.current
+    val customCategories by LocalContainer.current.repository.billCategories.collectAsStateWithLifecycle()
     val today = AppClock.today()
-    val m = remember(l, today) { Bills.month(l.flows, YearMonth.from(today)) }
+    val m = remember(l, today, customCategories) { Bills.month(l.flows, YearMonth.from(today), custom = customCategories) }
     val week = remember(l, today) { Bills.dailySpending(l.flows, today) }
     val accent = cs.tertiary
     val hasActivity = !m.isEmpty

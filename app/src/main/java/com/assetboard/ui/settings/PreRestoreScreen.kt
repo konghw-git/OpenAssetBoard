@@ -7,13 +7,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.AppContainer
 import com.assetboard.data.backup.BackupPreview
@@ -63,20 +65,36 @@ import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Inspect, confirm, restore: shared by "restore from backup" and the pre-restore copies. */
 open class RestoreViewModel(protected val container: AppContainer) : ActionViewModel(container) {
     val pending = MutableStateFlow<Pair<Uri, BackupPreview>?>(null)
+    var onConfirmedHook: (() -> Unit)? = null
 
-    fun inspect(uri: Uri) = action { pending.value = uri to container.backup.inspect(uri) }
+    fun inspect(uri: Uri, onConfirmed: (() -> Unit)? = null) {
+        onConfirmedHook = onConfirmed
+        action(onFailure = { onConfirmedHook = null }) {
+            pending.value = uri to container.backup.inspect(uri)
+        }
+    }
+
+    fun dismissPending() {
+        pending.value = null
+        onConfirmedHook = null
+    }
 
     fun confirm() {
         val (uri, _) = pending.value ?: return
+        val hook = onConfirmedHook
         pending.value = null
+        onConfirmedHook = null
         action {
+            hook?.invoke()
             val saved = container.backup.restore(uri)
             container.announce("已恢复。恢复前的数据另存为 ${saved.substringAfterLast('/')}")
         }
@@ -87,11 +105,22 @@ class PreRestoreViewModel(container: AppContainer) : RestoreViewModel(container)
     val copies = MutableStateFlow<List<PreRestoreCopy>?>(null)
     val loadFailed = MutableStateFlow(false)
 
-    fun load() = action(onFailure = { loadFailed.value = true }) {
-        loadFailed.value = false
-        copies.value = container.backup.preRestoreCopies()
+    /** Non-rule IO reads surface inline via [loadFailed] rather than popping a duplicate ErrorDialog (P04). */
+    fun load() {
+        viewModelScope.launch {
+            loadFailed.value = false
+            try {
+                copies.value = container.backup.preRestoreCopies(includePreSync = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                loadFailed.value = true
+            }
+        }
     }
 }
+
+private data class DiffRow(val label: String, val current: Int, val backup: Int)
 
 @Composable
 fun RestoreConfirm(vm: RestoreViewModel) {
@@ -114,19 +143,19 @@ fun RestoreConfirm(vm: RestoreViewModel) {
         if (p.formatVersion < 13 && p.currentBills > 0) add("本机的 ${p.currentBills} 条收支记录会清空。")
         if (p.formatVersion < 14 && p.currentCountdowns > 0) add("本机的 ${p.currentCountdowns} 个倒数日会清空。")
     }
-    val stats = listOf(
-        "账户" to p.accounts,
-        "收支" to p.bills,
-        "待办" to p.todos,
-        "日记" to p.diaries,
-        "笔记" to p.notes,
-        "健康" to p.healthRecords,
-        "饮食" to p.foodEntries,
-        "倒数日" to p.countdowns,
+    val diffs = listOf(
+        DiffRow("账户", p.currentAccounts, p.accounts),
+        DiffRow("收支", p.currentBills, p.bills),
+        DiffRow("待办", p.currentTodos, p.todos),
+        DiffRow("日记", p.currentDiaries, p.diaries),
+        DiffRow("笔记", p.currentNotes, p.notes),
+        DiffRow("健康", p.currentHealthRecords, p.healthRecords),
+        DiffRow("饮食", p.currentFoodEntries, p.foodEntries),
+        DiffRow("倒数日", p.currentCountdowns, p.countdowns),
     )
     val space = AppTheme.spacing
     AlertDialog(
-        onDismissRequest = { vm.pending.value = null },
+        onDismissRequest = vm::dismissPending,
         title = { Text("用这份备份覆盖全部数据？", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(
@@ -145,7 +174,7 @@ fun RestoreConfirm(vm: RestoreViewModel) {
                         .background(cs.surfaceContainerHigh.copy(alpha = if (dark) 0.72f else 0.85f))
                         .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.5f), MaterialTheme.shapes.medium)
                         .padding(space.md),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -157,29 +186,37 @@ fun RestoreConfirm(vm: RestoreViewModel) {
                             style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
                         )
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        stats.forEach { (label, count) ->
+                    Text(
+                        "本机现有 → 备份内容",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        diffs.forEach { row ->
+                            val tint = when {
+                                row.backup < row.current -> cs.error
+                                row.backup > row.current -> cs.primary
+                                else -> cs.onSurfaceVariant
+                            }
                             Row(
                                 Modifier
+                                    .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(cs.surface.copy(alpha = if (dark) 0.55f else 0.85f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    "$count",
-                                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (count > 0) cs.primary else cs.onSurfaceVariant,
+                                    row.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = cs.onSurfaceVariant,
+                                    "本机现有 ${row.current} → 备份 ${row.backup}",
+                                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                                    fontWeight = if (row.current != row.backup) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = tint,
                                 )
                             }
                         }
@@ -228,7 +265,7 @@ fun RestoreConfirm(vm: RestoreViewModel) {
             }
         },
         confirmButton = { TextButton(onClick = vm::confirm) { Text("覆盖恢复", color = cs.error) } },
-        dismissButton = { TextButton(onClick = { vm.pending.value = null }) { Text("取消") } },
+        dismissButton = { TextButton(onClick = vm::dismissPending) { Text("取消") } },
     )
 }
 
@@ -274,7 +311,7 @@ fun PreRestoreScreen(onBack: () -> Unit) {
                     }
                     Text("还没有恢复前副本", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "第一次恢复备份或初始化数据时，日盈会先把当时的数据保存在这里，方便随时撤回。",
+                        "恢复备份、初始化数据或云端同步合并前，日盈会先把当时的数据保存在这里，方便随时撤回。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -357,18 +394,24 @@ private fun PreRestoreCopyRow(
     val sizeBytes by produceState<Long?>(initialValue = null, copy.uri) {
         value = withContext(Dispatchers.IO) { queryUriSize(context, copy.uri) }
     }
+    val kindLabel = if (copy.isPreSync) "同步合并前副本" else "恢复前副本"
+    val kindTint = if (copy.isPreSync) cs.primary else cs.secondary
     val location = if (copy.inBackupFolder) "备份目录" else "应用专属目录 · 卸载时删除"
     ListRow(
         title = "保存于 " + Dates.dateTime(copy.savedAt),
-        subtitle = location,
-        leading = { SettingsIconTile(Icons.Outlined.History, cs.secondary) },
-        trailing = sizeBytes?.let { bytes ->
-            {
-                Text(
-                    formatCopySize(bytes),
-                    style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                    color = cs.onSurfaceVariant,
-                )
+        subtitle = "$kindLabel · $location",
+        leading = { SettingsIconTile(Icons.Outlined.History, kindTint) },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pill(if (copy.isPreSync) "同步合并前" else "恢复前", kindTint)
+                sizeBytes?.let { bytes ->
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        formatCopySize(bytes),
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                        color = cs.onSurfaceVariant,
+                    )
+                }
             }
         },
         onClick = onClick,

@@ -36,6 +36,15 @@ sealed interface PendingText {
         val sources: List<SourceRef>,
         val topicId: String? = null,
     ) : PendingText
+
+    /** An inline todo editor open on a list card: its title and checklist items flush before sync/switch. */
+    data class TodoInline(
+        val todoId: String,
+        val title: String,
+        val items: List<InlineItem>,
+    ) : PendingText {
+        override val text: String get() = title
+    }
 }
 
 /** A live editor, as the restore coordinator sees it. */
@@ -44,6 +53,9 @@ interface EditorHandle {
 
     /** The coordinator committed the text: into row [id] at [newRev], or as a draft when [newRev] is null. */
     fun flushedByRestore(id: String?, newRev: Long?)
+
+    /** Advances the session's write epoch after a non-destructive sync merge so typing can continue seamlessly. */
+    fun onEpochAdvanced(newEpoch: Long) {}
 }
 
 typealias DiaryEditorHandle = EditorHandle
@@ -109,6 +121,17 @@ abstract class TextSession<X>(
     protected val snapshotLock = Any()
     @Volatile private var handedToRestore: Pair<String, X>? = null
 
+    private var activeEpoch: Epoch? = scope.coroutineContext[Epoch]
+
+    override fun onEpochAdvanced(newEpoch: Long) {
+        activeEpoch = Epoch(newEpoch)
+    }
+
+    private fun launchInCurrentEpoch(block: suspend CoroutineScope.() -> Unit): Job {
+        val ctx = activeEpoch ?: kotlin.coroutines.EmptyCoroutineContext
+        return scope.launch(ctx, block = block)
+    }
+
     /** Commit timestamps, for the D9 check. */
     val commits = mutableListOf<Long>()
 
@@ -160,10 +183,10 @@ abstract class TextSession<X>(
         val anchor = lastSaveAt?.takeIf { first - it <= IDLE_MS } ?: first
         val due = minOf(now + IDLE_MS, anchor + MAX_GAP_MS)
         timer?.cancel()
-        timer = scope.launch {
+        timer = launchInCurrentEpoch {
             delay((due - now).coerceAtLeast(0))
             // Detached from the timer, so the next keystroke cannot cancel a save in flight.
-            scope.launch { saveNow() }
+            launchInCurrentEpoch { saveNow() }
         }
     }
 

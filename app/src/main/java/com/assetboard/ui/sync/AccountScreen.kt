@@ -92,7 +92,6 @@ import com.assetboard.data.sync.ServerCheck
 import com.assetboard.domain.Dates
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.ConfirmDialog
-import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.GlassSheet
@@ -177,7 +176,6 @@ fun AccountScreen(onBack: () -> Unit) {
             account.consumeMessage()
         }
     }
-    ErrorDialog(state.error) { account.clearError() }
 
     val canSubmit = !state.loginBusy && !state.busy &&
         server.isNotBlank() && username.isNotBlank() && password.isNotBlank()
@@ -209,6 +207,7 @@ fun AccountScreen(onBack: () -> Unit) {
                     networkOn = networkOn,
                     interval = interval,
                     pending = pending,
+                    onClearError = account::clearError,
                     modifier = Modifier.appear(0),
                 )
 
@@ -240,14 +239,24 @@ fun AccountScreen(onBack: () -> Unit) {
                         onClick = { intervalOpen = true },
                     )
                     RowDivider(startIndent = AccountRowIndent)
+                    val historyEnabled = !state.busy && networkOn
                     ListRow(
                         title = "云端历史版本",
-                        subtitle = "找回最近上传的旧版本；恢复后会同步到所有设备",
-                        leading = { AccountIconTile(Icons.Outlined.History, cs.secondary) },
-                        onClick = {
-                            historyOpen = true
-                            screenScope.launch { account.loadRevisions() }
+                        subtitle = if (networkOn) {
+                            "找回最近上传的旧版本；恢复后会同步到所有设备"
+                        } else {
+                            "已关闭联网，请先在「设置 → 允许联网」中开启网络"
                         },
+                        leading = { AccountIconTile(Icons.Outlined.History, cs.secondary) },
+                        trailing = if (!networkOn) ({ Pill("离线", cs.onSurfaceVariant) }) else null,
+                        onClick = if (historyEnabled) {
+                            {
+                                historyOpen = true
+                                screenScope.launch { account.loadRevisions() }
+                            }
+                        } else null,
+                        chevron = historyEnabled,
+                        modifier = if (historyEnabled) Modifier else Modifier.alpha(0.62f),
                     )
                 }
 
@@ -308,7 +317,10 @@ fun AccountScreen(onBack: () -> Unit) {
                         val loginInteraction = remember { MutableInteractionSource() }
                         OutlinedTextField(
                             value = server,
-                            onValueChange = { server = it },
+                            onValueChange = {
+                                server = it
+                                if (state.error != null) account.clearError()
+                            },
                             label = { Text("服务器地址") },
                             placeholder = { Text("https://…") },
                             singleLine = true,
@@ -326,7 +338,10 @@ fun AccountScreen(onBack: () -> Unit) {
                         )
                         OutlinedTextField(
                             value = username,
-                            onValueChange = { username = it },
+                            onValueChange = {
+                                username = it
+                                if (state.error != null) account.clearError()
+                            },
                             label = { Text("用户名") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -336,7 +351,10 @@ fun AccountScreen(onBack: () -> Unit) {
                         )
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it },
+                            onValueChange = {
+                                password = it
+                                if (state.error != null) account.clearError()
+                            },
                             label = { Text("密码") },
                             singleLine = true,
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -354,6 +372,9 @@ fun AccountScreen(onBack: () -> Unit) {
                             shape = FieldShape,
                             colors = glassFieldColors(),
                         )
+                        state.error?.let { err ->
+                            AccountErrorBanner(err, dark = dark, onDismiss = account::clearError)
+                        }
                         Spacer(Modifier.height(2.dp))
                         Button(
                             onClick = submit,
@@ -530,7 +551,9 @@ fun AccountScreen(onBack: () -> Unit) {
     if (historyOpen) {
         CloudHistorySheet(
             busy = state.historyBusy,
+            error = state.error,
             revisions = state.revisions,
+            onClearError = account::clearError,
             onPick = { pickedRevision = it },
             onDismiss = { historyOpen = false },
         )
@@ -600,6 +623,7 @@ private fun AccountIdentityHero(
     networkOn: Boolean,
     interval: Int,
     pending: Boolean,
+    onClearError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -698,19 +722,34 @@ private fun AccountIdentityHero(
                 }
 
                 state.error?.let { err ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(cs.errorContainer.copy(alpha = if (dark) 0.55f else 0.85f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Outlined.WarningAmber, null, tint = cs.error, modifier = Modifier.size(16.dp))
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer, modifier = Modifier.weight(1f))
-                    }
+                    AccountErrorBanner(err, dark = dark, onDismiss = onClearError)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountErrorBanner(
+    error: String,
+    dark: Boolean,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cs.errorContainer.copy(alpha = if (dark) 0.55f else 0.85f))
+            .padding(start = 12.dp, end = if (onDismiss != null) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Outlined.WarningAmber, null, tint = cs.error, modifier = Modifier.size(16.dp))
+        Text(error, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer, modifier = Modifier.weight(1f))
+        if (onDismiss != null) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Close, "关闭错误提示", tint = cs.onErrorContainer.copy(alpha = 0.78f), modifier = Modifier.size(15.dp))
             }
         }
     }
@@ -719,11 +758,14 @@ private fun AccountIdentityHero(
 @Composable
 private fun CloudHistorySheet(
     busy: Boolean,
+    error: String?,
     revisions: List<RemoteMeta>,
+    onClearError: () -> Unit,
     onPick: (RemoteMeta) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
     GlassSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
@@ -746,6 +788,9 @@ private fun CloudHistorySheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )
+            error?.let { err ->
+                AccountErrorBanner(err, dark = dark, onDismiss = onClearError)
+            }
             when {
                 busy -> Row(
                     Modifier.fillMaxWidth().padding(vertical = 24.dp),

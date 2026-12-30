@@ -64,6 +64,17 @@ object Energy {
         return diff > 10_000 && diff * 100 > maxOf(energyCal, atwaterCal) * 15
     }
 
+    fun hasNutrients(e: FoodEntry): Boolean =
+        e.proteinMg != null || e.fatMg != null || e.carbMg != null || e.sodiumMg != null
+
+    /**
+     * Whether [e] was logged without recording its calories (either explicitly marked
+     * [FoodEntry.energyUnrecorded] or a legacy name-only 0-cal row with no label/nutrients).
+     * An entry explicitly saved with 0 kcal has `energyUnrecorded == false` when saved through
+     * `FoodDraft(energyUnrecorded = false)`.
+     */
+    fun isUnrecordedEnergy(e: FoodEntry): Boolean = e.energyUnrecorded
+
     /** A day's sums; a nutrient sums the entries that have it, and [partial] says some did not. */
     class Totals(
         val energyCal: Long,
@@ -74,17 +85,29 @@ object Energy {
         /** Any entry recorded something the nutrients card shows — sodium counts, it is shown there too. */
         val hasNutrients: Boolean,
         val partial: Boolean,
-    )
+        /** At least one entry on this day actually recorded calories (including a genuine 0-kcal drink). */
+        val hasRecordedEnergy: Boolean = true,
+        /** Number of entries on this day whose calories were left unrecorded. */
+        val unrecordedEnergyCount: Int = 0,
+    ) {
+        val partialEnergy: Boolean get() = hasRecordedEnergy && unrecordedEnergyCount > 0
+    }
 
-    fun totals(entries: List<FoodEntry>): Totals = Totals(
-        energyCal = entries.sumOf(::energyOf),
-        proteinMg = entries.sumOf { proteinOf(it) ?: 0L },
-        fatMg = entries.sumOf { fatOf(it) ?: 0L },
-        carbMg = entries.sumOf { carbOf(it) ?: 0L },
-        sodiumMg = entries.sumOf { sodiumOf(it) ?: 0L },
-        hasNutrients = entries.any { it.proteinMg != null || it.fatMg != null || it.carbMg != null || it.sodiumMg != null },
-        partial = entries.any { it.proteinMg == null || it.fatMg == null || it.carbMg == null },
-    )
+    fun totals(entries: List<FoodEntry>): Totals {
+        val unrecorded = entries.count(::isUnrecordedEnergy)
+        val recordedCount = entries.size - unrecorded
+        return Totals(
+            energyCal = entries.filterNot(::isUnrecordedEnergy).sumOf(::energyOf),
+            proteinMg = entries.sumOf { proteinOf(it) ?: 0L },
+            fatMg = entries.sumOf { fatOf(it) ?: 0L },
+            carbMg = entries.sumOf { carbOf(it) ?: 0L },
+            sodiumMg = entries.sumOf { sodiumOf(it) ?: 0L },
+            hasNutrients = entries.any(::hasNutrients),
+            partial = entries.any { it.proteinMg == null || it.fatMg == null || it.carbMg == null },
+            hasRecordedEnergy = recordedCount > 0,
+            unrecordedEnergyCount = unrecorded,
+        )
+    }
 
     // ------------------------------------------------------------ the burn
 
@@ -118,10 +141,18 @@ object Energy {
     class Day(val date: LocalDate, val entries: List<FoodEntry>, val burn: Burn?) {
         val totals: Totals = totals(entries)
         val intakeCal: Long get() = totals.energyCal
-        /** The resting rate minus what was eaten; negative when more was eaten. Null without a burn. */
-        val deficitCal: Long? get() = burn?.let { it.restingCal - intakeCal }
+        val hasRecordedEnergy: Boolean get() = totals.hasRecordedEnergy
+        val partialEnergy: Boolean get() = totals.partialEnergy
+        val unrecordedEnergyCount: Int get() = totals.unrecordedEnergyCount
+        /**
+         * The resting rate minus what was eaten; negative when more was eaten. Null without a burn,
+         * or when every logged item on this day left calories blank (avoiding a fake full-BMR deficit).
+         */
+        val deficitCal: Long?
+            get() = if (entries.isNotEmpty() && !hasRecordedEnergy) null else burn?.let { it.restingCal - intakeCal }
         /** What was eaten as a share of the resting rate, in whole percent rounded half up. */
-        val percentOfResting: Int? get() = burn?.let { ((intakeCal * 100 + it.restingCal / 2) / it.restingCal).toInt() }
+        val percentOfResting: Int?
+            get() = if (entries.isNotEmpty() && !hasRecordedEnergy) null else burn?.let { ((intakeCal * 100 + it.restingCal / 2) / it.restingCal).toInt() }
     }
 
     fun day(date: LocalDate, entries: List<FoodEntry>, profile: HealthProfile?, records: List<BodyMeasurement>): Day {
@@ -130,14 +161,14 @@ object Energy {
     }
 
     /**
-     * The average deficit of the recorded days among the [days] before [today] (today is not over
-     * yet); null when none of them has both entries and a burn. Days without entries are not
-     * counted as anything.
+     * The average deficit of the completely calorie-recorded days among the [days] before [today]
+     * (today is not over yet); null when none of them has recorded energy, no unrecorded gaps, and a burn.
+     * Days without entries or with unrecorded-calorie items are excluded so partial logs never skew the mean.
      */
     fun averageDeficit(today: LocalDate, days: Int, entries: List<FoodEntry>, profile: HealthProfile?, records: List<BodyMeasurement>): Pair<Long, Int>? {
         val recorded = (1..days).map { today.minusDays(it.toLong()) }
             .map { day(it, entries, profile, records) }
-            .filter { it.entries.isNotEmpty() && it.deficitCal != null }
+            .filter { it.entries.isNotEmpty() && it.hasRecordedEnergy && it.unrecordedEnergyCount == 0 && it.deficitCal != null }
         if (recorded.isEmpty()) return null
         return recorded.sumOf { it.deficitCal!! } / recorded.size to recorded.size
     }

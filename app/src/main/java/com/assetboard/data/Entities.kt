@@ -25,6 +25,22 @@ data class AccountGroup(
     @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
 )
 
+/**
+ * Custom or customized bill categories (expense or income). Like `habits`, an empty table stands
+ * for [com.assetboard.domain.Bills]'s built-in defaults; once customized, every category is stored here.
+ */
+@Serializable
+@Entity(tableName = "bill_categories")
+data class BillCategoryRow(
+    @PrimaryKey val key: String,
+    val label: String,
+    val income: Boolean,
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0,
+    @ColumnInfo(name = "changed_at", defaultValue = "0") val changedAt: Long = 0,
+    @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
+)
+
 /** A row a physical delete removed, so a device that still holds it cannot bring it back. */
 @Serializable
 @Entity(tableName = "tombstones", primaryKeys = ["tbl", "row_key"])

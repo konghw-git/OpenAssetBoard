@@ -4,6 +4,7 @@ import com.assetboard.AppContainer
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.AppMeta
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.BodyMeasurement
 import com.assetboard.data.ChangeStamp
 import com.assetboard.data.ChangeStamps
@@ -33,6 +34,11 @@ import com.assetboard.data.newId
 import com.assetboard.data.sync.CanonicalJson
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.Habit
+import com.assetboard.widget.CountdownWidget
+import com.assetboard.widget.NetWorthWidget
+import com.assetboard.widget.NoteWidget
+import com.assetboard.widget.TodoWidget
+import com.assetboard.widget.WidgetRefresh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -148,10 +154,14 @@ class RollbackEngine(
             goalBefore = before.goal,
             goalAfter = after.goal,
             itemCount = itemCount.coerceAtLeast(1),
+            replacedAtEpoch = container.gate.replacedAtEpochNow(),
         )
         store.append(checkpoint)
         result to checkpoint
     }
+
+    private fun isCrossLedgerCheckpoint(cp: UndoCheckpoint): Boolean =
+        cp.replacedAtEpoch > 0L && cp.replacedAtEpoch != container.gate.replacedAtEpochNow()
 
     /** Undoes a single [UndoCheckpoint], returning [RollbackOutcome.StaleConflict] if rows were edited later. */
     suspend fun undo(
@@ -159,6 +169,7 @@ class RollbackEngine(
         policy: RollbackPolicy = RollbackPolicy.ABORT_ON_STALE,
     ): RollbackOutcome = recordLock.withLock {
         val cp = store.get(checkpointId) ?: return@withLock RollbackOutcome.Blocked("未找到对应的操作记录")
+        if (isCrossLedgerCheckpoint(cp)) return@withLock RollbackOutcome.Blocked(CROSS_LEDGER_BLOCKED_MSG)
         if (cp.reverted) return@withLock RollbackOutcome.Blocked("该操作已经撤回")
         executeDirection(cp, isUndo = true, policy = policy)
     }
@@ -169,6 +180,7 @@ class RollbackEngine(
         policy: RollbackPolicy = RollbackPolicy.ABORT_ON_STALE,
     ): RollbackOutcome = recordLock.withLock {
         val cp = store.get(checkpointId) ?: return@withLock RollbackOutcome.Blocked("未找到对应的操作记录")
+        if (isCrossLedgerCheckpoint(cp)) return@withLock RollbackOutcome.Blocked(CROSS_LEDGER_BLOCKED_MSG)
         if (!cp.reverted) return@withLock RollbackOutcome.Blocked("该操作当前未处于撤回状态")
         executeDirection(cp, isUndo = false, policy = policy)
     }
@@ -180,6 +192,7 @@ class RollbackEngine(
     ): RollbackOutcome = recordLock.withLock {
         val active = store.byTurn(turnId).filterNot { it.reverted }
         if (active.isEmpty()) return@withLock RollbackOutcome.Blocked("本轮没有可撤回的修改")
+        if (active.any(::isCrossLedgerCheckpoint)) return@withLock RollbackOutcome.Blocked(CROSS_LEDGER_BLOCKED_MSG)
         if (active.size == 1) return@withLock executeDirection(active.single(), isUndo = true, policy = policy)
         executeBatchUndo(active, policy) { count, skipped ->
             if (skipped > 0) "已撤回本轮 $count 项操作（跳过 $skipped 条后续手动修改）"
@@ -195,8 +208,10 @@ class RollbackEngine(
         val all = store.load()
         val idx = all.indexOfFirst { it.id == targetCheckpointId }
         if (idx < 0) return@withLock RollbackOutcome.Blocked("未找到目标节点")
+        if (isCrossLedgerCheckpoint(all[idx])) return@withLock RollbackOutcome.Blocked(CROSS_LEDGER_BLOCKED_MSG)
         val targets = all.take(idx + 1).filterNot { it.reverted }
         if (targets.isEmpty()) return@withLock RollbackOutcome.Blocked("该节点之前没有需要撤回的操作")
+        if (targets.any(::isCrossLedgerCheckpoint)) return@withLock RollbackOutcome.Blocked(CROSS_LEDGER_BLOCKED_MSG)
         if (targets.size == 1) return@withLock executeDirection(targets.single(), isUndo = true, policy = policy)
         executeBatchUndo(targets, policy) { count, skipped ->
             if (skipped > 0) "已回退 $count 个操作节点（跳过 $skipped 条后续手动修改）"
@@ -216,17 +231,22 @@ class RollbackEngine(
         }
 
         // Collapse chained row edits from newest -> oldest into one net UndoRowChange per (table, rowKey).
-        val grouped = linkedMapOf<Pair<String, String>, MutableList<UndoRowChange>>()
+        val grouped = linkedMapOf<Pair<String, String>, MutableList<Pair<String, UndoRowChange>>>()
         for (cp in targets) {
             for (ch in cp.changes) {
                 if (ch.table !in FK_PARENT_FIRST) continue
-                grouped.getOrPut(ch.table to ch.rowKey) { mutableListOf() } += ch
+                grouped.getOrPut(ch.table to ch.rowKey) { mutableListOf() } += (cp.id to ch)
             }
         }
         val netChanges = mutableListOf<UndoRowChange>()
+        val oldestCpIdByKey = mutableMapOf<Pair<String, String>, String>()
+        val oldBeforeByKey = mutableMapOf<Pair<String, String>, String>()
         for ((key, chain) in grouped) {
-            val newest = chain.first()
-            val oldest = chain.last()
+            val newest = chain.first().second
+            val oldestPair = chain.last()
+            val oldest = oldestPair.second
+            oldestCpIdByKey[key] = oldestPair.first
+            oldest.beforeJson?.let { oldBeforeByKey[key] = it }
             val expectedCurrent = newest.afterJson
             val finalBefore = oldest.beforeJson
             val op = when {
@@ -280,19 +300,31 @@ class RollbackEngine(
         if (affectedTodoIds.isNotEmpty()) {
             runCatching { container.reminders.onTodosChanged(affectedTodoIds.toSet()) }
         }
-        val updatedList = targets.map { cp ->
+        refreshAffectedWidgets(toApply.mapTo(HashSet()) { it.table }, batchGoalChanged)
+
+        // Only write freshly stamped beforeJson back into the OLDEST checkpoint of each row chain
+        // (never overwriting intermediate checkpoints' beforeJson), and keep adjacent older active
+        // checkpoints aligned if rollbackToBefore left earlier checkpoints un-reverted.
+        val targetIds = targets.mapTo(HashSet()) { it.id }
+        val updatedTargets = targets.map { cp ->
             cp.copy(
                 reverted = true,
                 revertedAt = now,
                 changes = cp.changes.map { ch ->
-                    val written = writtenByKey[ch.table to ch.rowKey]
-                    if (written != null && ch.beforeJson != null) ch.copy(beforeJson = written) else ch
+                    val key = ch.table to ch.rowKey
+                    val written = writtenByKey[key]
+                    if (written != null && ch.beforeJson != null && oldestCpIdByKey[key] == cp.id) {
+                        ch.copy(beforeJson = written)
+                    } else {
+                        ch
+                    }
                 },
             )
         }
-        store.updateAll(updatedList)
+        val adjacentUpdates = propagateUndoToAdjacentActive(targetIds, oldBeforeByKey, writtenByKey)
+        store.updateAll(updatedTargets + adjacentUpdates)
         return RollbackOutcome.Applied(
-            checkpoint = updatedList.last(),
+            checkpoint = updatedTargets.last(),
             revertedCount = toApply.size + if (batchGoalChanged) 1 else 0,
             skippedCount = skipped,
             summary = summaryBuilder(targets.size, skipped),
@@ -344,9 +376,16 @@ class RollbackEngine(
         if (affectedTodoIds.isNotEmpty()) {
             runCatching { container.reminders.onTodosChanged(affectedTodoIds.toSet()) }
         }
-        // Persist freshly stamped JSON back into the checkpoint so subsequent Redo / Undo cycles never hit false StaleConflict.
+        refreshAffectedWidgets(toApply.mapTo(HashSet()) { it.table }, cp.goalChanged)
+
+        // Persist freshly stamped JSON back into the checkpoint (and any adjacent chained checkpoint
+        // sharing the old row stamp) so subsequent Redo / Undo cycles never hit false StaleConflict.
+        val oldBoundaryByKey = mutableMapOf<Pair<String, String>, String>()
         val refreshedChanges = cp.changes.map { ch ->
-            val written = writtenByKey[ch.table to ch.rowKey] ?: return@map ch
+            val key = ch.table to ch.rowKey
+            val written = writtenByKey[key] ?: return@map ch
+            val prevRaw = if (isUndo) ch.beforeJson else ch.afterJson
+            if (prevRaw != null) oldBoundaryByKey[key] = prevRaw
             if (isUndo) ch.copy(beforeJson = written) else ch.copy(afterJson = written)
         }
         val updated = cp.copy(
@@ -354,7 +393,12 @@ class RollbackEngine(
             revertedAt = if (isUndo) now else null,
             changes = refreshedChanges,
         )
-        store.update(updated)
+        val adjacent = if (isUndo) {
+            propagateUndoToAdjacentActive(setOf(cp.id), oldBoundaryByKey, writtenByKey)
+        } else {
+            propagateRedoToAdjacentReverted(cp.id, oldBoundaryByKey, writtenByKey)
+        }
+        if (adjacent.isEmpty()) store.update(updated) else store.updateAll(listOf(updated) + adjacent)
         val verb = if (isUndo) "已撤回" else "已重新应用"
         val summary = if (skipped > 0) "$verb「${cp.title}」（跳过 $skipped 项后续手动修改）" else "$verb「${cp.title}」"
         return RollbackOutcome.Applied(updated, toApply.size + if (cp.goalChanged) 1 else 0, skipped, summary)
@@ -550,8 +594,72 @@ class RollbackEngine(
         (map["bodyRev"] as? JsonPrimitive)?.longOrNull?.let { map["bodyRev"] = JsonPrimitive(it + 1) }
         (map["revision"] as? JsonPrimitive)?.longOrNull?.let { map["revision"] = JsonPrimitive(it + 1) }
         (map["stateSeq"] as? JsonPrimitive)?.longOrNull?.let { map["stateSeq"] = JsonPrimitive(it + 1) }
-        if ("updatedAt" in map) map["updatedAt"] = JsonPrimitive(stamp.at)
         return JsonObject(map)
+    }
+
+    private suspend fun propagateUndoToAdjacentActive(
+        excludeIds: Set<String>,
+        oldBeforeByKey: Map<Pair<String, String>, String>,
+        writtenByKey: Map<Pair<String, String>, String>,
+    ): List<UndoCheckpoint> {
+        if (oldBeforeByKey.isEmpty() || writtenByKey.isEmpty()) return emptyList()
+        return store.load().mapNotNull { other ->
+            if (other.id in excludeIds || other.reverted) return@mapNotNull null
+            var changed = false
+            val nextChanges = other.changes.map { ch ->
+                val key = ch.table to ch.rowKey
+                val oldBefore = oldBeforeByKey[key]
+                val written = writtenByKey[key]
+                if (oldBefore != null && written != null && ch.afterJson != null && sameFingerprint(ch.afterJson, oldBefore)) {
+                    changed = true
+                    ch.copy(afterJson = written)
+                } else {
+                    ch
+                }
+            }
+            if (changed) other.copy(changes = nextChanges) else null
+        }
+    }
+
+    private suspend fun propagateRedoToAdjacentReverted(
+        redoneId: String,
+        oldAfterByKey: Map<Pair<String, String>, String>,
+        writtenByKey: Map<Pair<String, String>, String>,
+    ): List<UndoCheckpoint> {
+        if (oldAfterByKey.isEmpty() || writtenByKey.isEmpty()) return emptyList()
+        return store.load().mapNotNull { other ->
+            if (other.id == redoneId || !other.reverted) return@mapNotNull null
+            var changed = false
+            val nextChanges = other.changes.map { ch ->
+                val key = ch.table to ch.rowKey
+                val oldAfter = oldAfterByKey[key]
+                val written = writtenByKey[key]
+                if (oldAfter != null && written != null && ch.beforeJson != null && sameFingerprint(ch.beforeJson, oldAfter)) {
+                    changed = true
+                    ch.copy(beforeJson = written)
+                } else {
+                    ch
+                }
+            }
+            if (changed) other.copy(changes = nextChanges) else null
+        }
+    }
+
+    private fun refreshAffectedWidgets(appliedTables: Set<String>, goalChanged: Boolean) {
+        val ctx = store.appContext
+        val scope = container.appScope
+        if (goalChanged || appliedTables.any { it in ASSET_WIDGET_TABLES }) {
+            runCatching { WidgetRefresh.request(ctx, scope, ::NetWorthWidget) }
+        }
+        if (appliedTables.any { it in TODO_WIDGET_TABLES }) {
+            runCatching { WidgetRefresh.request(ctx, scope, ::TodoWidget) }
+        }
+        if (appliedTables.any { it in NOTE_WIDGET_TABLES }) {
+            runCatching { WidgetRefresh.request(ctx, scope, ::NoteWidget) }
+        }
+        if ("countdowns" in appliedTables) {
+            runCatching { WidgetRefresh.request(ctx, scope, ::CountdownWidget) }
+        }
     }
 
     private fun rowKeyOf(table: String, obj: JsonObject): String =
@@ -579,6 +687,7 @@ class RollbackEngine(
         if (domain == UndoDomain.ASSETS || domain == UndoDomain.ALL) {
             val d = db.dao()
             putList("groups", d.groups(), AccountGroup.serializer())
+            putList("billCategories", d.billCategories(), BillCategoryRow.serializer())
             putList("accounts", d.accounts(), Account.serializer())
             putList("snapshots", d.snapshots(), Snapshot.serializer())
             putList("valuations", d.valuations(), Valuation.serializer())
@@ -644,6 +753,10 @@ class RollbackEngine(
             "groups" -> {
                 val row = json.decodeFromJsonElement(AccountGroup.serializer(), obj)
                 if (db.dao().group(row.id) == null) db.dao().insertGroup(row) else db.dao().updateGroup(row)
+            }
+            "billCategories" -> {
+                val row = json.decodeFromJsonElement(BillCategoryRow.serializer(), obj)
+                db.dao().putBillCategories(listOf(row))
             }
             "accounts" -> {
                 val row = json.decodeFromJsonElement(Account.serializer(), obj)
@@ -757,6 +870,7 @@ class RollbackEngine(
             "groups" -> json.decodeFromJsonElement(AccountGroup.serializer(), obj).let { g ->
                 db.dao().group(g.id)?.let { db.dao().deleteGroup(it) }
             }
+            "billCategories" -> (obj["key"] as? JsonPrimitive)?.contentOrNull?.let { db.dao().deleteBillCategory(it) }
             "accounts" -> json.decodeFromJsonElement(Account.serializer(), obj).let { a ->
                 db.dao().account(a.id)?.let { db.dao().deleteAccount(it) }
             }
@@ -803,11 +917,15 @@ class RollbackEngine(
     }
 
     companion object {
+        private const val CROSS_LEDGER_BLOCKED_MSG = "该操作来自恢复备份或重置前的旧账本，无法跨账本撤回"
         private val STATE_TABLES = setOf("diaryEntries", "notes", "todos", "countdowns")
+        private val ASSET_WIDGET_TABLES = setOf("groups", "billCategories", "accounts", "snapshots", "valuations", "snapshotItems", "flows")
+        private val TODO_WIDGET_TABLES = setOf("todoLists", "todoSections", "todos", "checklistItems")
+        private val NOTE_WIDGET_TABLES = setOf("noteTopics", "notes", "noteSources", "noteDrafts")
 
-        /** Strict parent-first foreign-key order across all 22 synced Room tables. */
+        /** Strict parent-first foreign-key order across all 23 synced Room tables. */
         internal val FK_PARENT_FIRST = listOf(
-            "groups", "accounts", "snapshots", "valuations", "snapshotItems", "flows",
+            "groups", "billCategories", "accounts", "snapshots", "valuations", "snapshotItems", "flows",
             "todoLists", "todoSections", "todos", "checklistItems",
             "diaryEntries", "diaryDrafts",
             "habits", "habitChecks",
@@ -818,6 +936,7 @@ class RollbackEngine(
 
         fun tableLabel(table: String): String = when (table) {
             "groups" -> "账户分组"
+            "billCategories" -> "记账分类"
             "accounts" -> "资产账户"
             "snapshots", "snapshotItems" -> "资产盘点"
             "valuations" -> "账户估值"

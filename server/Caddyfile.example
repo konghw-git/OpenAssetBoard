@@ -10,11 +10,14 @@ gain.example.com {
 
     @sync path /v1 /v1/* /healthz
     handle @sync {
-        reverse_proxy 127.0.0.1:18090
+        reverse_proxy 127.0.0.1:18090 {
+            header_up X-Gain-Client-IP {remote_host}
+        }
     }
 
+    # Production runs the read-only web dashboard on 127.0.0.1:14173 (local `npm start` defaults to 4173).
     handle {
-        reverse_proxy 127.0.0.1:18091 {
+        reverse_proxy 127.0.0.1:14173 {
             header_up X-Gain-Client-IP {remote_host}
         }
     }

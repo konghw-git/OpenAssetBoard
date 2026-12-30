@@ -31,7 +31,10 @@ import (
 	"github.com/konghw-git/OpenAssetBoard/server/internal/store"
 )
 
-const version = "0.1.0"
+const (
+	version             = "0.1.0"
+	defaultMaxBlobBytes = 64 << 20
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -84,9 +87,9 @@ Serve environment:
   ASSETBOARD_DB             database path (default <data-dir>/assetboard.db)
   ASSETBOARD_ACCESS_TTL     access token lifetime (default 1h)
   ASSETBOARD_REFRESH_TTL    refresh token lifetime (default 87600h / 10y)
-  ASSETBOARD_MAX_BLOB_BYTES maximum snapshot size (default 33554432)
+  ASSETBOARD_MAX_BLOB_BYTES maximum snapshot size (default 67108864)
   ASSETBOARD_HISTORY        snapshots kept per user (default 10)
-  ASSETBOARD_TRUST_PROXY    trust X-Forwarded-For (default false; true behind Caddy)
+  ASSETBOARD_TRUST_PROXY    trust X-Gain-Client-IP / rightmost X-Forwarded-For (default false; true behind Caddy)
 
 Passwords are read from stdin, never from an argument.
 `)
@@ -100,7 +103,7 @@ func serve(args []string) error {
 	dataDir := fs.String("data-dir", envOr("ASSETBOARD_DATA_DIR", "./data"), "data directory")
 	dbPath := fs.String("db", "", "database path (default <data-dir>/assetboard.db, or ASSETBOARD_DB)")
 	history := fs.Int("history", envInt("ASSETBOARD_HISTORY", 10), "snapshots kept per user")
-	trustProxy := fs.Bool("trust-proxy", envBool("ASSETBOARD_TRUST_PROXY", false), "trust X-Forwarded-For")
+	trustProxy := fs.Bool("trust-proxy", envBool("ASSETBOARD_TRUST_PROXY", false), "trust X-Gain-Client-IP / rightmost X-Forwarded-For")
 	_ = fs.Parse(args)
 	if *dbPath == "" {
 		if p := os.Getenv("ASSETBOARD_DB"); p != "" {
@@ -123,7 +126,7 @@ func serve(args []string) error {
 		Store:        st,
 		AccessTTL:    envDuration("ASSETBOARD_ACCESS_TTL", time.Hour),
 		RefreshTTL:   envDuration("ASSETBOARD_REFRESH_TTL", 3650*24*time.Hour),
-		MaxBlobBytes: envInt64("ASSETBOARD_MAX_BLOB_BYTES", 32<<20),
+		MaxBlobBytes: envInt64("ASSETBOARD_MAX_BLOB_BYTES", defaultMaxBlobBytes),
 		TrustProxy:   *trustProxy,
 		Logger:       logger,
 		Version:      version,
@@ -144,7 +147,7 @@ func serve(args []string) error {
 		Addr:              *addr,
 		Handler:           server.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// A 32 MiB upload/download over a slow mobile link is the worst case; five minutes
+		// A 64 MiB upload/download over a slow mobile link is the worst case; five minutes
 		// still bounds what one idle authenticated client can hold.
 		ReadTimeout:    5 * time.Minute,
 		WriteTimeout:   5 * time.Minute,

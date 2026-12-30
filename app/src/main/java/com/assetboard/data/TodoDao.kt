@@ -193,4 +193,5 @@ interface MetaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putHolidays(items: List<Holiday>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putHolidayYear(year: HolidayYear)
     @Query("DELETE FROM holidays WHERE date LIKE :yearPrefix || '%'") suspend fun clearHolidayYear(yearPrefix: String)
+    @Query("DELETE FROM holidays WHERE date = :date") suspend fun deleteHolidayDate(date: String)
 }

@@ -40,10 +40,14 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +73,9 @@ import com.assetboard.domain.NetWorthTrend
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AccountAvatar
 import com.assetboard.ui.components.ChartRange
+import com.assetboard.ui.components.ErrorDialog
 import com.assetboard.ui.components.GlassScaffold
+import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalCurrency
@@ -99,7 +105,25 @@ import kotlin.math.abs
  */
 @Composable
 fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStocktake: () -> Unit, onOpenAccount: (String, LongRange) -> Unit = { _, _ -> }) {
-    val ledger by LocalContainer.current.repository.ledger.collectAsStateWithLifecycle()
+    val container = LocalContainer.current
+    val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val pendingSnapshotUndo by container.repository.pendingSnapshotUndo.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    ErrorDialog(actionError) { actionError = null }
+    LaunchedEffect(pendingSnapshotUndo?.snapshot?.id) {
+        val deleted = pendingSnapshotUndo ?: return@LaunchedEffect
+        container.repository.consumeSnapshotUndo(deleted.snapshot.id) ?: return@LaunchedEffect
+        val res = snackbar.showSnackbar(
+            message = "已删除 ${Dates.date(deleted.snapshot.at)} 的盘点",
+            actionLabel = "撤销",
+            duration = SnackbarDuration.Short,
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            runCatching { container.repository.restoreSnapshot(deleted) }
+                .onFailure { actionError = it.message ?: "恢复盘点失败" }
+        }
+    }
     val all = remember(ledger) { ledger?.netWorthSeries().orEmpty() }
     var range by rememberSaveable { mutableStateOf(ChartRange.Y1) }
     val period = remember(all, range) { NetWorthTrend.period(all, range.days, AppClock.millis()) }
@@ -115,6 +139,7 @@ fun TrendScreen(onBack: () -> Unit, onOpenStocktake: (String) -> Unit, onNewStoc
                 colors = glassBarColors(),
             )
         },
+        snackbarHost = { GlassSnackbarHost(snackbar) },
     ) { padding ->
         val barState = rememberLazyListState()
         LazyColumn(
@@ -336,7 +361,10 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
     val hidden = LocalHideAmounts.current
     val sym = LocalCurrency.current.symbol
     val trackColor = cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
-    val groups = remember(p, ledger) { ledger?.let { NetWorthTrend.groupChanges(it, p) }.orEmpty() }
+    val rawGroups = remember(p, ledger) { ledger?.let { NetWorthTrend.groupChanges(it, p) }.orEmpty() }
+    val groups = remember(rawGroups, hidden) {
+        if (hidden) rawGroups.sortedBy { it.group.name } else rawGroups
+    }
     var expandedGroup by rememberSaveable(p.start.snapshot.id, p.end.snapshot.id) { mutableStateOf<String?>(null) }
 
     SectionCard(contentPadding = PaddingValues(vertical = 16.dp)) {
@@ -345,8 +373,8 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
             Text("${Dates.date(p.start.snapshot.at)} → ${Dates.date(p.end.snapshot.at)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             StepRow("期初净资产", p.start.netWorth, null)
-            StepRow(if (p.assetsChange >= 0) "资产增加" else "资产减少", p.assetsChange, p.assetsChange)
-            StepRow(if (p.debtsChange > 0) "负债增加" else if (p.debtsChange < 0) "负债减少" else "负债不变", -p.debtsChange, -p.debtsChange)
+            StepRow(if (hidden) "资产变动" else if (p.assetsChange >= 0) "资产增加" else "资产减少", p.assetsChange, p.assetsChange)
+            StepRow(if (hidden) "负债变动" else if (p.debtsChange > 0) "负债增加" else if (p.debtsChange < 0) "负债减少" else "负债不变", -p.debtsChange, -p.debtsChange)
             Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(0.65.dp).background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.08f)))
             StepRow("期末净资产", p.end.netWorth, null, strong = true)
         }
@@ -412,7 +440,10 @@ private fun ChangeCard(p: NetWorthTrend.Period, ledger: LedgerData?, onOpenAccou
                     exit = shrinkVertically() + fadeOut(),
                 ) {
                     if (ledger != null) {
-                        val accounts = remember(ledger, p, g.group.id) { NetWorthTrend.accountsInChange(ledger, p, g.group.id) }
+                        val accounts = remember(ledger, p, g.group.id, hidden) {
+                            val list = NetWorthTrend.accountsInChange(ledger, p, g.group.id)
+                            if (hidden) list.sortedBy { it.account.name } else list
+                        }
                         Column(Modifier.padding(bottom = 4.dp)) {
                             accounts.forEachIndexed { ai, change ->
                                 if (ai > 0) RowDivider(startIndent = 60.dp)
@@ -466,9 +497,19 @@ private fun Stocktakes(all: List<NetWorthPoint>, onOpen: (String) -> Unit) {
         desc.forEachIndexed { i, p ->
             if (i > 0) RowDivider()
             val prev = desc.getOrNull(i + 1)
+            val sub = buildString {
+                append("资产 ")
+                append(amount(sym + Money.short(p.assets)))
+                append(" · 负债 ")
+                append(amount(sym + Money.short(p.liabilities)))
+                p.snapshot.note?.takeIf { it.isNotBlank() }?.let {
+                    append(" · ")
+                    append(it)
+                }
+            }
             ListRow(
                 title = Dates.date(p.snapshot.at),
-                subtitle = "资产 " + amount(sym + Money.short(p.assets)) + " · 负债 " + amount(sym + Money.short(p.liabilities)),
+                subtitle = sub,
                 onClick = { onOpen(p.snapshot.id) },
                 trailing = {
                     Column(horizontalAlignment = Alignment.End) {

@@ -1,6 +1,7 @@
 package com.assetboard.ui.settings
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -49,7 +50,9 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WbSunny
@@ -107,6 +110,7 @@ import com.assetboard.BuildConfig
 import com.assetboard.BuildConfigInfo
 import com.assetboard.R
 import com.assetboard.WidgetSheetActivity
+import com.assetboard.data.CrashLog
 import com.assetboard.data.SettingsStore
 import com.assetboard.data.ThemeMode
 import com.assetboard.data.backup.BackupKind
@@ -218,6 +222,7 @@ fun SettingsScreen(
     val tree by settings.backupTreeUri.collectAsStateWithLifecycle()
     val fixedDisplay by settings.fixedBackupDisplay.collectAsStateWithLifecycle()
     val lastBackup by settings.lastBackupAt.collectAsStateWithLifecycle()
+    val autoBackupOn by settings.autoBackupEnabled.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val account by container.account.state.collectAsStateWithLifecycle()
@@ -225,20 +230,26 @@ fun SettingsScreen(
     val interval by settings.syncIntervalMinutes.collectAsStateWithLifecycle()
     val pendingSync by settings.pendingLedgerSync.collectAsStateWithLifecycle()
     val weatherOn by settings.weatherEnabled.collectAsStateWithLifecycle()
+    val holidayUpdateOn by settings.holidayUpdateEnabled.collectAsStateWithLifecycle()
+    val autoUpdateOn by settings.autoUpdateCheck.collectAsStateWithLifecycle()
     val allAlarms by settings.allRemindersAsAlarms.collectAsStateWithLifecycle()
     val aiKey by settings.aiApiKey.collectAsStateWithLifecycle()
     val aiModel by settings.aiModel.collectAsStateWithLifecycle()
+    val autonomyMode by settings.assistantAutonomyMode.collectAsStateWithLifecycle()
     val diaryOn by settings.diaryReminderEnabled.collectAsStateWithLifecycle()
     val diaryAt by settings.diaryReminderMinutes.collectAsStateWithLifecycle()
     val updater = container.updater
     val update by updater.state.collectAsStateWithLifecycle()
 
     var showAiSheet by remember { mutableStateOf(false) }
+    var pickAutonomy by remember { mutableStateOf(false) }
     var pickCurrency by remember { mutableStateOf(false) }
     var pickDiaryTime by remember { mutableStateOf(false) }
     var editMirror by remember { mutableStateOf(false) }
+    var showDiagnosticsPreview by remember { mutableStateOf(false) }
     var showResetPicker by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf<ResetScope?>(null) }
+    var pendingTreeConflict by remember { mutableStateOf<Pair<Uri, Uri>?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -258,17 +269,15 @@ fun SettingsScreen(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
             val repairing = tree == null && fixedDisplay == FixedBackupStorage.PRIVATE_DISPLAY
-            val existing = if (lastBackup == null || repairing) {
-                FixedBackupStorage.findBackupInTree(context, uri, container.backup.activeBackupFileName())
-            } else null
-            if (repairing && existing != null) {
-                // Do not write over an old backup while the user is deciding whether to restore it.
-                vm.inspect(existing.uri)
-                vm.message.value = "所选目录已有备份，已打开预览。保存本机数据请选择空文件夹。"
+            val existing = FixedBackupStorage.findBackupInTree(context, uri, container.backup.activeBackupFileName())
+            if (existing != null) {
+                // Never bind backupTreeUri before the user decides: binding it now would let real-time
+                // auto-backup overwrite a pre-reinstall or historical backup file before restore.
+                pendingTreeConflict = uri to existing.uri
                 return@rememberLauncherForActivityResult
             }
             settings.setBackupTreeUri(uri.toString())
-            if (existing != null) vm.inspect(existing.uri) else if (repairing) vm.backupNow()
+            if (repairing) vm.backupNow()
         }
     }
     val pickBackup = rememberLauncherForActivityResult(OpenFixedDocument()) { uri ->
@@ -353,9 +362,17 @@ fun SettingsScreen(
                 RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
                     title = "AI 助手",
-                    subtitle = aiSubtitle(aiKey, aiModel, account.signedIn),
+                    subtitle = aiSubtitle(aiKey, aiModel, account.signedIn, autonomyMode),
                     leading = { SettingsIconTile(Icons.Outlined.AutoAwesome, aiTint) },
                     onClick = { showAiSheet = true },
+                )
+                RowDivider(startIndent = SettingsRowIndent)
+                ListRow(
+                    title = "AI 权限与本机记忆",
+                    subtitle = "${autonomyLabel(autonomyMode)} · 核心记忆与对话记录仅保存在本机，可在 AI 页顶栏查看或清空",
+                    leading = { SettingsIconTile(Icons.Outlined.Security, aiTint) },
+                    onClick = { pickAutonomy = true },
+                    subtitleMaxLines = 3,
                 )
             }
 
@@ -365,7 +382,7 @@ fun SettingsScreen(
                 rememberBackupProblem()?.let { problem ->
                     val failure by settings.backupError.collectAsStateWithLifecycle()
                     val chooseFolder = problem.startsWith("备份目录的授权") ||
-                        (tree == null && failure?.reason == FixedBackupStorage.PRIVATE_WARNING)
+                        (tree == null && (failure?.reason == FixedBackupStorage.PRIVATE_WARNING || failure?.reason == FixedBackupStorage.REINSTALL_CONFLICT_WARNING))
                     BackupProblemBanner(
                         problem = problem,
                         failedAt = failure?.at,
@@ -386,6 +403,17 @@ fun SettingsScreen(
                     onClick = { pickTree.launch(null) },
                     subtitleMaxLines = Int.MAX_VALUE,
                 )
+                RowDivider(startIndent = SettingsRowIndent)
+                SwitchRow(
+                    Icons.Outlined.Sync,
+                    cs.secondary,
+                    "实时自动备份",
+                    if (autoBackupOn) "数据改动后自动静默更新本机备份" else "已暂停自动备份，仅在点击「立即备份」时写入",
+                    autoBackupOn,
+                ) {
+                    settings.setBool(settings.autoBackupEnabled, it)
+                    if (it) container.backup.noteLocalChange(container.appScope)
+                }
                 RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
                     title = "立即备份",
@@ -495,6 +523,16 @@ fun SettingsScreen(
                     ) {
                         settings.setBool(settings.weatherEnabled, it)
                     }
+                    RowDivider(startIndent = SettingsRowIndent)
+                    SwitchRow(
+                        Icons.Outlined.Event,
+                        tealTint,
+                        "节假日在线更新",
+                        "每年底自动更新下一年度法定节假日与调休安排",
+                        holidayUpdateOn,
+                    ) {
+                        settings.setBool(settings.holidayUpdateEnabled, it)
+                    }
                 }
             }
 
@@ -567,6 +605,16 @@ fun SettingsScreen(
                     onClick = { context.startActivity(WidgetSheetActivity.intent(context, WidgetSheetActivity.COUNTDOWN_LIST)) },
                 )
                 RowDivider(startIndent = SettingsRowIndent)
+                SwitchRow(
+                    Icons.Outlined.SystemUpdate,
+                    steelTint,
+                    "启动自动检查更新",
+                    if (networkOn) "每天首次启动时静默检查新版本" else "需先开启「允许联网」后生效",
+                    autoUpdateOn,
+                ) {
+                    settings.setBool(settings.autoUpdateCheck, it)
+                }
+                RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
                     title = "检查更新",
                     subtitle = updateSummary(update, updater.currentVersion),
@@ -579,6 +627,13 @@ fun SettingsScreen(
                     subtitle = "测速或切换安装包加速下载源",
                     leading = { SettingsIconTile(Icons.Outlined.Speed, steelTint) },
                     onClick = { editMirror = true },
+                )
+                RowDivider(startIndent = SettingsRowIndent)
+                ListRow(
+                    title = "诊断日志",
+                    subtitle = "预览已脱敏的崩溃与异常记录，或一键清空旧日志",
+                    leading = { SettingsIconTile(Icons.Outlined.Description, steelTint) },
+                    onClick = { showDiagnosticsPreview = true },
                 )
                 RowDivider(startIndent = SettingsRowIndent)
                 ListRow(
@@ -605,6 +660,128 @@ fun SettingsScreen(
         AiConfigSheet(
             onDismiss = { showAiSheet = false },
             onSaved = { vm.message.value = "AI 助手配置已保存" },
+        )
+    }
+
+    if (pickAutonomy) {
+        val modes = listOf("smart", "confirm_all", "read_only")
+        ListPickerDialog(
+            title = "AI 自治权限模式",
+            items = modes,
+            label = ::autonomyLabel,
+            subtitle = ::autonomyDescription,
+            selected = { it == autonomyMode },
+            onPick = {
+                settings.setAssistantAutonomyMode(it)
+                pickAutonomy = false
+            },
+            onDismiss = { pickAutonomy = false },
+        )
+    }
+
+    pendingTreeConflict?.let { (treeUri, existingDocUri) ->
+        AlertDialog(
+            onDismissRequest = { pendingTreeConflict = null },
+            title = { Text("所选目录已有备份文件", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "检测到所选文件夹中已存在同名备份「${container.backup.activeBackupFileName()}」。为保护重装前或历史备份数据，在你确认恢复或手动覆盖前，日盈不会自动覆写该文件。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "• 若你想找回旧备份：点击「预览并恢复」，确认恢复后会自动绑定该目录。\n• 若你想用当前本机数据覆盖旧文件：点击「立即备份覆盖」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            pendingTreeConflict = null
+                            settings.setBackupTreeUri(treeUri.toString())
+                            vm.backupNow()
+                        },
+                    ) {
+                        Text("立即备份覆盖", color = cs.error)
+                    }
+                    TextButton(
+                        onClick = {
+                            pendingTreeConflict = null
+                            vm.inspect(existingDocUri, onConfirmed = { settings.setBackupTreeUri(treeUri.toString()) })
+                        },
+                    ) {
+                        Text("预览并恢复")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTreeConflict = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showDiagnosticsPreview) {
+        var logText by remember { mutableStateOf(CrashLog.read(context)) }
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsPreview = false },
+            title = { Text("本机诊断日志", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "仅保存在本机，已自动对本地路径、私有域名参数与凭据做脱敏处理。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 320.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(cs.surfaceContainerHigh.copy(alpha = if (dark) 0.72f else 0.85f))
+                            .border(0.5.dp, cs.outlineVariant.copy(alpha = 0.5f), MaterialTheme.shapes.medium)
+                            .verticalScrollWithIndicator(rememberScrollState())
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            logText.ifBlank { "当前没有崩溃或异常退出记录。" },
+                            style = MaterialTheme.typography.bodySmall.merge(NumberStyle),
+                            color = if (logText.isBlank()) cs.onSurfaceVariant else cs.onSurface,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (logText.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                CrashLog.clear(context)
+                                logText = ""
+                                vm.message.value = "已清空本机诊断日志"
+                            },
+                        ) {
+                            Text("清空日志", color = cs.error)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showDiagnosticsPreview = false
+                            scope.launch {
+                                runCatching { shareDiagnostics(context, settings) }
+                                    .onFailure { snackbar.showSnackbar("无法生成诊断文件：${it.message ?: "写入失败"}") }
+                            }
+                        },
+                    ) {
+                        Text("导出")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiagnosticsPreview = false }) { Text("关闭") }
+            },
         )
     }
 
@@ -992,12 +1169,26 @@ private fun PillAction(
     }
 }
 
-private fun aiSubtitle(apiKey: String, model: String, signedIn: Boolean): String {
+private fun autonomyLabel(mode: String): String = when (mode) {
+    "read_only" -> "仅只读问答"
+    "confirm_all" -> "每次写入前确认"
+    else -> "智能自治"
+}
+
+private fun autonomyDescription(mode: String): String = when (mode) {
+    "read_only" -> "仅允许检索分析与回答，不执行任何数据写入"
+    "confirm_all" -> "所有新增、修改或删除提案都必须手动确认后才落库"
+    else -> "常规低风险记录可自动完成并支持一键回滚，高风险操作先确认"
+}
+
+private fun aiSubtitle(apiKey: String, model: String, signedIn: Boolean, autonomyMode: String): String {
     val activeModel = model.ifBlank { SettingsStore.DEFAULT_AI_MODEL }
+    val modeText = autonomyLabel(autonomyMode)
     if (apiKey.isBlank()) {
-        return "未配置 API Key · 点击选择服务商并绑定"
+        return "未配置 API Key · $modeText · 点击选择服务商并绑定"
     }
-    return if (signedIn) "$activeModel · 已与账号绑定同步" else "$activeModel · 已配置本机密钥"
+    val syncText = if (signedIn) "已与账号绑定同步" else "已配置本机密钥"
+    return "$activeModel · $modeText · $syncText"
 }
 
 /** The diagnostics as a text file, to whatever the user shares it with. */

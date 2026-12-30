@@ -85,6 +85,7 @@ internal fun LiveChangeSheet(
     ledger: LedgerData,
     initialPeriodKey: String? = null,
     onOpenAccount: (String) -> Unit,
+    onOpenAccountWithPeriod: ((String, LongRange) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val now = AppClock.millis()
@@ -102,6 +103,10 @@ internal fun LiveChangeSheet(
             title = "较上次盘点的变化",
             interval = Dates.dateTime(liveLast.baseline.snapshot.at) + " 盘点 → 当前账面余额",
             onOpenAccount = onOpenAccount,
+            onOpenAccountForChange = { id, chosen ->
+                val period = chosen.baseline.snapshot.at..AppClock.millis()
+                if (onOpenAccountWithPeriod != null) onOpenAccountWithPeriod(id, period) else onOpenAccount(id)
+            },
             onDismiss = onDismiss,
         )
         return
@@ -137,7 +142,10 @@ internal fun LiveChangeSheet(
         tabs = tabs,
         initialKey = initialPeriodKey,
         title = "资产变化对比",
-        onOpenAccount = { id, _ -> onOpenAccount(id) },
+        onOpenAccount = { id, chosen ->
+            val period = chosen.baseline.snapshot.at..AppClock.millis()
+            if (onOpenAccountWithPeriod != null) onOpenAccountWithPeriod(id, period) else onOpenAccount(id)
+        },
         onDismiss = onDismiss,
     )
 }

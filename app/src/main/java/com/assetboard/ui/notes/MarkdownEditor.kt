@@ -1,9 +1,15 @@
 package com.assetboard.ui.notes
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,9 +28,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -37,9 +45,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,14 +70,17 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -78,9 +92,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.assetboard.data.NoteText
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdown.Kind
+import com.assetboard.domain.notes.NoteTags
 import kotlin.math.roundToInt
 
 /**
@@ -131,7 +145,9 @@ fun MarkdownBody(
         )
     }
     val density = LocalDensity.current
+    val context = LocalContext.current
     val targets = remember(state.layout, doc, density) { taskTargets(state.layout, doc, density) }
+    var activeLink by remember { mutableStateOf<ClickedLink?>(null) }
     val style = MaterialTheme.typography.bodyLarge.copy(
         color = cs.onSurface,
         fontSize = 17.sp,
@@ -139,9 +155,13 @@ fun MarkdownBody(
         letterSpacing = 0.3.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     )
-    val readSource = remember { MutableInteractionSource() }
-    val readTap = if (readOnly && onReadClick != null) {
-        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    val outerReadTap = if (readOnly && onReadClick != null) {
+        Modifier.pointerInput(onReadClick, doc) {
+            detectTapGestures {
+                state.placeCursor(doc.text.length)
+                onReadClick()
+            }
+        }
     } else {
         Modifier
     }
@@ -155,6 +175,7 @@ fun MarkdownBody(
                 promoteTitle = promoteTitle,
                 onToggleTask = onToggleTask,
                 onReadClick = onReadClick,
+                onLinkClick = { activeLink = it },
                 highlightRange = highlightRange,
                 highlightVisible = highlightVisible,
             )
@@ -163,7 +184,7 @@ fun MarkdownBody(
                 state.resolveOffsetTop = null
                 onDispose {}
             }
-            Box(Modifier.fillMaxWidth().heightIn(min = minHeight).then(readTap)) {
+            Box(Modifier.fillMaxWidth().heightIn(min = minHeight).then(outerReadTap)) {
                 Canvas(Modifier.matchParentSize()) {
                     val layout = state.layout ?: return@Canvas
                     drawCodeBlocks(
@@ -200,8 +221,31 @@ fun MarkdownBody(
                                 highlightRange.start, highlightRange.end)
                         }.toAnnotatedString()
                     }
+                    val textTapModifier = Modifier
+                        .pointerInput(doc, onReadClick, density) {
+                            detectTapGestures { pos ->
+                                val lay = state.layout
+                                val link = if (lay != null) findLinkAtTap(doc, lay, pos, 0, density) else null
+                                if (link != null) {
+                                    activeLink = link
+                                } else if (onReadClick != null) {
+                                    val offset = lay?.getOffsetForPosition(pos)?.coerceIn(0, doc.text.length) ?: doc.text.length
+                                    state.placeCursor(offset)
+                                    onReadClick()
+                                }
+                            }
+                        }
+                        .semantics {
+                            if (onReadClick != null) {
+                                onClick {
+                                    state.placeCursor(0)
+                                    onReadClick()
+                                    true
+                                }
+                            }
+                        }
                     SelectionContainer {
-                        Text(rendered, Modifier.fillMaxWidth().then(readTap), style = style, onTextLayout = { state.layout = it })
+                        Text(rendered, Modifier.fillMaxWidth().then(textTapModifier), style = style, onTextLayout = { state.layout = it })
                     }
                 } else BasicTextField(
                     value = value,
@@ -234,6 +278,84 @@ fun MarkdownBody(
         Spacer(Modifier.height(10.dp))
         footer()
     }
+    activeLink?.let { link ->
+        AlertDialog(
+            onDismissRequest = { activeLink = null },
+            title = { Text(link.label.ifBlank { "链接操作" }, maxLines = 1) },
+            text = { Text(link.url, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        activeLink = null
+                        val normalized = if ("://" in link.url || link.url.startsWith("mailto:") || link.url.startsWith("tel:")) {
+                            link.url
+                        } else {
+                            "https://${link.url}"
+                        }
+                        val ok = runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, normalized.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.isSuccess
+                        if (!ok) Toast.makeText(context, "无法打开该链接", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("打开链接") }
+            },
+            dismissButton = {
+                androidx.compose.foundation.layout.Row {
+                    if (onReadClick != null) {
+                        TextButton(
+                            onClick = {
+                                val offset = link.editOffset
+                                activeLink = null
+                                state.placeCursor(offset)
+                                onReadClick()
+                            },
+                        ) { Text("编辑") }
+                    }
+                    TextButton(
+                        onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("链接", link.url))
+                            Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                            activeLink = null
+                        },
+                    ) { Text("复制链接") }
+                }
+            },
+        )
+    }
+}
+
+private data class ClickedLink(val label: String, val url: String, val editOffset: Int)
+
+private fun findLinkAtTap(
+    doc: NoteMarkdown.Doc,
+    layout: TextLayoutResult,
+    pos: Offset,
+    segmentStart: Int,
+    density: Density,
+): ClickedLink? {
+    val segLen = layout.layoutInput.text.length
+    if (segLen == 0) return null
+    val localOffset = layout.getOffsetForPosition(pos).coerceIn(0, segLen - 1)
+    val visualLine = layout.getLineForOffset(localOffset)
+    val tolerance = with(density) { 6.dp.toPx() }
+    if (pos.y < layout.getLineTop(visualLine) - tolerance || pos.y > layout.getLineBottom(visualLine) + tolerance) return null
+    if (pos.x < layout.getLineLeft(visualLine) - tolerance || pos.x > layout.getLineRight(visualLine) + tolerance) return null
+    val docOffset = (segmentStart + localOffset).coerceIn(0, doc.text.length)
+    val line = doc.lineAt(docOffset)
+    for (mark in NoteMarkdown.inlineMarks(doc.text, line)) {
+        if (mark.kind != NoteMarkdown.Inline.LINK) continue
+        if (mark.openStart > line.start && doc.text[mark.openStart - 1] == '!') continue
+        if (docOffset in mark.openStart until mark.closeEnd) {
+            val label = doc.text.substring(mark.contentStart, mark.contentEnd)
+            val rawTarget = doc.text.substring(mark.closeStart, mark.closeEnd)
+            val url = rawTarget.removePrefix("](").removeSuffix(")").trim()
+            if (url.isNotEmpty()) {
+                return ClickedLink(label, url, mark.contentEnd)
+            }
+        }
+    }
+    return null
 }
 
 private sealed interface ReadSegment {
@@ -307,6 +429,7 @@ private fun SegmentedMarkdownReadView(
     promoteTitle: Boolean,
     onToggleTask: ((NoteMarkdown.Line) -> Unit)?,
     onReadClick: (() -> Unit)?,
+    onLinkClick: (ClickedLink) -> Unit,
     highlightRange: TextRange?,
     highlightVisible: Boolean,
 ) {
@@ -315,9 +438,13 @@ private fun SegmentedMarkdownReadView(
     val segments = remember(doc, promoteTitle) { buildReadSegments(doc, promoteTitle) }
     val segmentTops = remember(doc) { mutableStateMapOf<Int, Float>() }
     val segmentLayouts = remember(doc) { mutableStateMapOf<Int, TextLayoutResult>() }
-    val readSource = remember { MutableInteractionSource() }
-    val readTap = if (onReadClick != null) {
-        Modifier.clickable(interactionSource = readSource, indication = null, onClick = onReadClick)
+    val outerTap = if (onReadClick != null) {
+        Modifier.pointerInput(onReadClick, doc) {
+            detectTapGestures {
+                state.placeCursor(doc.text.length)
+                onReadClick()
+            }
+        }
     } else {
         Modifier
     }
@@ -357,7 +484,7 @@ private fun SegmentedMarkdownReadView(
         Modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
-            .then(readTap),
+            .then(outerTap),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         segments.forEachIndexed { idx, segment ->
@@ -416,6 +543,29 @@ private fun SegmentedMarkdownReadView(
                             }
                             val subLayout = segmentLayouts[idx]
                             val targets = remember(subLayout, subDoc, density) { taskTargets(subLayout, subDoc, density) }
+                            val segTapMod = Modifier
+                                .pointerInput(doc, segment.start, onReadClick, density) {
+                                    detectTapGestures { pos ->
+                                        val lay = segmentLayouts[idx]
+                                        val link = if (lay != null) findLinkAtTap(doc, lay, pos, segment.start, density) else null
+                                        if (link != null) {
+                                            onLinkClick(link)
+                                        } else if (onReadClick != null) {
+                                            val localOff = lay?.getOffsetForPosition(pos)?.coerceIn(0, segment.text.length) ?: 0
+                                            state.placeCursor(segment.start + localOff)
+                                            onReadClick()
+                                        }
+                                    }
+                                }
+                                .semantics {
+                                    if (onReadClick != null) {
+                                        onClick {
+                                            state.placeCursor(segment.start)
+                                            onReadClick()
+                                            true
+                                        }
+                                    }
+                                }
                             Box(Modifier.fillMaxWidth()) {
                                 Canvas(Modifier.matchParentSize()) {
                                     val lay = subLayout ?: return@Canvas
@@ -429,7 +579,7 @@ private fun SegmentedMarkdownReadView(
                                 SelectionContainer {
                                     Text(
                                         rendered,
-                                        Modifier.fillMaxWidth().then(readTap),
+                                        Modifier.fillMaxWidth().then(segTapMod),
                                         style = style,
                                         onTextLayout = {
                                             segmentLayouts[idx] = it
@@ -457,7 +607,12 @@ private fun SegmentedMarkdownReadView(
                             NoteMarkdownTable(
                                 block = segment.block,
                                 highlightQuery = if (tableHighlighted) highlightQuery else null,
-                                onReadClick = onReadClick,
+                                onReadClick = onReadClick?.let { click ->
+                                    {
+                                        state.placeCursor(segment.start)
+                                        click()
+                                    }
+                                },
                             )
                         }
                     }
@@ -647,8 +802,9 @@ private fun NoteMarkdownTable(
 }
 
 private val NOTE_CELL_INLINE = Regex(
-    """`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|(?<![*\p{IsLatin}\p{N}_])\*([^*\n]+?)\*(?!\*)""",
+    """`([^`\n]+)`|!\[([^\]\n]*)\]\(([^)\n]+)\)|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|(?<![*\p{IsLatin}\p{N}_])\*([^*\n]+?)\*(?!\*)""",
 )
+private val CELL_BARE_URL = Regex("""https?://[^\s)\]>]+""")
 
 private fun renderNoteTableCell(
     cell: String,
@@ -658,6 +814,7 @@ private fun renderNoteTableCell(
     highlightBg: Color,
     highlightFg: Color,
 ): AnnotatedString {
+    val excludedTagRanges = ArrayList<IntRange>()
     val base = buildAnnotatedString {
         var cursor = 0
         for (m in NOTE_CELL_INLINE.findAll(cell)) {
@@ -665,42 +822,56 @@ private fun renderNoteTableCell(
             val g = m.groups
             when {
                 g[1] != null -> {
+                    val spanStart = length
                     pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg))
                     append(g[1]!!.value)
                     pop()
+                    excludedTagRanges += spanStart until length
                 }
                 g[2] != null -> {
+                    val spanStart = length
+                    pushStyle(SpanStyle(background = codeBg, fontWeight = FontWeight.Medium))
+                    append(g[2]!!.value.ifEmpty { "图片" })
+                    pop()
+                    excludedTagRanges += spanStart until length
+                }
+                g[4] != null -> {
                     pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
-                    append(g[2]!!.value)
+                    append(g[4]!!.value)
                     pop()
                 }
-                g[4] != null || g[5] != null -> {
+                g[6] != null || g[7] != null -> {
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append((g[4] ?: g[5])!!.value)
+                    append((g[6] ?: g[7])!!.value)
                     pop()
                 }
-                g[6] != null -> {
+                g[8] != null -> {
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    append(g[6]!!.value)
+                    append(g[8]!!.value)
                     pop()
                 }
-                g[7] != null -> {
+                g[9] != null -> {
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(g[7]!!.value)
+                    append(g[9]!!.value)
                     pop()
                 }
             }
             cursor = m.range.last + 1
         }
         if (cursor < cell.length) append(cell.substring(cursor))
-        if ('#' in this.toAnnotatedString().text) {
-            val plain = this.toAnnotatedString().text
-            for (tag in NoteText.TAG.findAll(plain)) {
-                addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium), tag.range.first, tag.range.last + 1)
+        val plain = this.toAnnotatedString().text
+        if ('#' in plain) {
+            for (url in CELL_BARE_URL.findAll(plain)) {
+                excludedTagRanges += url.range
+            }
+            for (tag in NoteTags.TAG.findAll(plain)) {
+                val ts = tag.range.first
+                val te = tag.range.last + 1
+                if (excludedTagRanges.any { ts < it.last + 1 && te > it.first }) continue
+                addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium), ts, te)
             }
         }
         if (!highlightQuery.isNullOrEmpty()) {
-            val plain = this.toAnnotatedString().text
             for (hit in NoteMarkdown.findMatches(plain, highlightQuery)) {
                 addStyle(SpanStyle(background = highlightBg, color = highlightFg), hit.first, hit.last + 1)
             }
@@ -716,15 +887,19 @@ private data class TaskTarget(
     val boxSize: Float,
     val touchLeft: Int,
     val touchTop: Int,
+    val touchWidth: Int,
+    val touchHeight: Int,
 )
 
 private fun taskTargets(layout: TextLayoutResult?, doc: NoteMarkdown.Doc, density: Density): List<TaskTarget> {
     if (layout == null || doc.tasks.isEmpty() || layout.layoutInput.text.isEmpty()) return emptyList()
     // The layout is built from the transformed text (zero-width markers and spaces), which has
     // the same length and offsets as the body; a length check is enough to rule out a stale one.
-    if (layout.layoutInput.text.length != doc.text.length) return emptyList()
+    val textLen = layout.layoutInput.text.length
+    if (textLen != doc.text.length) return emptyList()
+    val touch = with(density) { 44.dp.toPx() }.roundToInt()
     return doc.tasks.mapNotNull { line ->
-        val marker = line.markerStart.coerceIn(0, layout.layoutInput.text.length - 1)
+        val marker = line.markerStart.coerceIn(0, textLen - 1)
         val lineIndex = layout.getLineForOffset(marker)
         val top = layout.getLineTop(lineIndex)
         val bottom = layout.getLineBottom(lineIndex)
@@ -732,14 +907,28 @@ private fun taskTargets(layout: TextLayoutResult?, doc: NoteMarkdown.Doc, densit
         val boxSize = with(density) { 19.dp.toPx() }
         val boxLeft = left + with(density) { 1.dp.toPx() }
         val boxTop = (top + bottom) / 2f - boxSize / 2f
-        val touch = with(density) { 44.dp.toPx() }.roundToInt()
+        val contentOffset = line.contentStart.coerceIn(0, textLen)
+        val contentLeft = if (contentOffset < textLen && contentOffset < line.end) {
+            layout.getBoundingBox(contentOffset).left
+        } else {
+            layout.getHorizontalPosition(contentOffset, usePrimaryDirection = true)
+        }
+        val desiredLeft = (boxLeft + boxSize / 2f - touch / 2f).roundToInt().coerceAtLeast(0)
+        // Stop strictly before contentStart so tapping the first character of the task text places the cursor.
+        val maxRight = maxOf((boxLeft + boxSize).roundToInt(), contentLeft.roundToInt() - 1)
+        val touchRight = minOf(desiredLeft + touch, maxRight)
+        val touchWidth = (touchRight - desiredLeft).coerceAtLeast(boxSize.roundToInt())
+        val touchHeight = minOf(touch, (bottom - top).roundToInt().coerceAtLeast(boxSize.roundToInt()))
+        val touchTop = ((top + bottom) / 2f).roundToInt() - touchHeight / 2
         TaskTarget(
             line = line,
             boxLeft = boxLeft,
             boxTop = boxTop,
             boxSize = boxSize,
-            touchLeft = (boxLeft + boxSize / 2f - touch / 2f).roundToInt().coerceAtLeast(0),
-            touchTop = ((top + bottom) / 2f).roundToInt() - touch / 2,
+            touchLeft = desiredLeft,
+            touchTop = touchTop,
+            touchWidth = touchWidth,
+            touchHeight = touchHeight,
         )
     }
 }
@@ -876,11 +1065,15 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawQuoteBars(
 @Composable
 private fun TaskToggle(target: TaskTarget, onToggle: () -> Unit) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
             .offset { IntOffset(target.touchLeft, target.touchTop) }
-            .size(44.dp)
+            .size(
+                width = with(density) { target.touchWidth.toDp() },
+                height = with(density) { target.touchHeight.toDp() },
+            )
             .focusProperties { canFocus = false }
             .toggleable(
                 value = target.line.checked,

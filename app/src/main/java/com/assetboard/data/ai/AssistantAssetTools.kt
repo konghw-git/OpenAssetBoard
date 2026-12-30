@@ -74,15 +74,16 @@ internal fun AssistantTools.buildAssetTools(): List<AiAgent.Tool> = listOf(
         scope = "assets",
         toolset = AssistantToolset.ASSETS,
         riskTier = ToolRiskTier.LOW_WRITE,
-        description = "新增、修改或删除收支账单（支出/收入）；智能模式下单笔新增直接落库并可一键撤回，修改/删除弹确认卡",
-        argsDoc = "action: create/update/delete; id(修改/删除必填); kind: expense/income; amountYuan; category; accountId/accountName; date; note",
+        description = "新增、修改或删除收支账单（支出/收入，支持退款/报销冲销对应支出分类）；智能模式下单笔新增直接落库并可一键撤回，修改/删除弹确认卡",
+        argsDoc = "action: create/update/delete; id(修改/删除必填); kind: expense/income; amountYuan; category; offsetCategory(退款冲销支出分类，可省); accountId/accountName; date; note",
         schema = objSchema(
             props = mapOf(
                 "action" to enumProp(listOf("create", "update", "delete"), "操作类型"),
                 "id" to strProp("账单真实 id（update/delete 必填）", 200),
                 "kind" to enumProp(listOf("expense", "income"), "expense 支出 或 income 收入"),
                 "amountYuan" to strProp("正数金额（元），例如 45.5", 24),
-                "category" to strProp("分类名或键，如 餐饮/交通/购物/日用/居住/娱乐/医疗/学习/人情/其他/工资/奖金", 40),
+                "category" to strProp("分类名或键，如 餐饮/交通/购物/日用/居住/娱乐/医疗/学习/人情/其他/工资/奖金/报销/退款", 40),
+                "offsetCategory" to strProp("当 kind=income 为退款或报销时，要冲销的目标支出分类名或键（如 购物/餐饮，可省）", 40),
                 "accountId" to strProp("账户 id（可省，默认推荐常用账户）", 200),
                 "accountName" to strProp("账户名称（可替代 accountId 模糊匹配）", 120),
                 "date" to dateProp("记账日期 yyyy-MM-dd，默认今天"),
@@ -208,6 +209,8 @@ private suspend fun AssistantTools.readFlowsAndBills(args: JsonObject): String {
     val query = str(args, "query").orEmpty()
     val offset = intVal(args, "offset")?.coerceIn(0, 10_000) ?: 0
     val data = ledger.loadOnce()
+    val customCats = customBillCategories()
+    val sym = currencySymbol()
     val zone = AppClock.clock.zone
 
     val matched = data.flows.filter { f ->
@@ -233,23 +236,34 @@ private suspend fun AssistantTools.readFlowsAndBills(args: JsonObject): String {
         if (query.isEmpty()) true else {
             f.note.orEmpty().contains(query, ignoreCase = true) ||
                 f.kind.label.contains(query, ignoreCase = true) ||
-                (f.kind.isBill && Bills.category(f).label.contains(query, ignoreCase = true)) ||
+                (f.kind.isBill && Bills.category(f, customCats).label.contains(query, ignoreCase = true)) ||
+                (f.kind.isBill && Bills.offsetTargetCategory(f, customCats)?.label.orEmpty().contains(query, ignoreCase = true)) ||
                 f.fromAccountId?.let { data.accountById[it]?.name.orEmpty() }.orEmpty().contains(query, ignoreCase = true) ||
                 f.toAccountId?.let { data.accountById[it]?.name.orEmpty() }.orEmpty().contains(query, ignoreCase = true)
         }
     }.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt })
 
-    val totalExpense = matched.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
-    val totalIncome = matched.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount }
-    source("assets", "bills", "账单与流水 ($from ~ $to)", "支出 ${Money.format(totalExpense)} 元 · 收入 ${Money.format(totalIncome)} 元")
+    val expenses = matched.filter { it.kind == FlowKind.EXPENSE }
+    val normalIncomes = matched.filter { it.kind == FlowKind.INCOME && Bills.offsetTargetKey(it) == null }
+    val offsets = matched.filter { it.kind == FlowKind.INCOME && Bills.offsetTargetKey(it) != null }
+    val grossExpense = expenses.sumOf { it.amount }
+    val totalOffset = offsets.sumOf { it.amount }
+    val appliedOffset = minOf(grossExpense, totalOffset)
+    val totalExpense = grossExpense - appliedOffset
+    val totalIncome = normalIncomes.sumOf { it.amount } + (totalOffset - appliedOffset)
+    source("assets", "bills", "账单与流水 ($from ~ $to)", "支出 $sym${Money.format(totalExpense)} · 收入 $sym${Money.format(totalIncome)}")
 
-    val expenseCats = matched.filter { it.kind == FlowKind.EXPENSE }
-        .groupBy { Bills.category(it) }
-        .map { (cat, list) -> Triple(cat.label, list.sumOf { it.amount }, list.size) }
+    val offsetByTarget = offsets.groupBy { Bills.category(Bills.offsetTargetKey(it), income = false, custom = customCats) }
+        .mapValues { (_, fs) -> fs.sumOf { it.amount } }
+    val expenseCats = expenses.groupBy { Bills.category(it, customCats) }
+        .mapNotNull { (cat, list) ->
+            val net = (list.sumOf { it.amount } - (offsetByTarget[cat] ?: 0L)).coerceAtLeast(0L)
+            if (net > 0L) Triple(cat.label, net, list.size) else null
+        }
         .sortedByDescending { it.second }
         .take(10)
 
-    if (offset == 0 && (totalExpense > 0 || totalIncome > 0)) {
+    if (offset == 0 && (grossExpense > 0 || totalIncome > 0 || totalOffset > 0)) {
         emitCard(
             AssistantGenerativeCard(
                 id = "card-bills",
@@ -257,13 +271,14 @@ private suspend fun AssistantTools.readFlowsAndBills(args: JsonObject): String {
                 title = "收支汇总 ($from ~ $to)",
                 subtitle = "共 ${matched.size} 条记录",
                 metrics = listOf(
-                    GenerativeCardMetric("支出", "-¥${Money.format(totalExpense)}", tone = "loss"),
-                    GenerativeCardMetric("收入", "+¥${Money.format(totalIncome)}", tone = "gain"),
+                    GenerativeCardMetric("支出", "-$sym${Money.format(totalExpense)}", tone = "loss"),
+                    GenerativeCardMetric("收入", "+$sym${Money.format(totalIncome)}", tone = "gain"),
                     GenerativeCardMetric("结余", Money.format(totalIncome - totalExpense, signed = true)),
                 ),
                 items = matched.take(5).map { f ->
                     val d = Instant.ofEpochMilli(f.at).atZone(zone).toLocalDate()
-                    val cat = if (f.kind.isBill) Bills.category(f).label else f.kind.label
+                    val offsetLabel = if (f.kind.isBill) Bills.offsetTargetCategory(f, customCats)?.let { "（冲销${it.label}）" }.orEmpty() else ""
+                    val cat = (if (f.kind.isBill) Bills.category(f, customCats).label else f.kind.label) + offsetLabel
                     val sign = when (f.kind) {
                         FlowKind.INCOME, FlowKind.DIVIDEND, FlowKind.EXTERNAL_IN -> "+"
                         FlowKind.EXPENSE, FlowKind.EXTERNAL_OUT -> "-"
@@ -273,7 +288,7 @@ private suspend fun AssistantTools.readFlowsAndBills(args: JsonObject): String {
                         id = f.id,
                         title = "$cat" + (f.note?.takeIf(String::isNotBlank)?.let { " · $it" } ?: ""),
                         subtitle = "$d · ${f.fromAccountId?.let { data.accountById[it]?.name } ?: f.toAccountId?.let { data.accountById[it]?.name }.orEmpty()}",
-                        trailing = "${sign}¥${Money.format(f.amount)}",
+                        trailing = "$sign$sym${Money.format(f.amount)}",
                         kind = "bill",
                         tone = if (sign == "+") "gain" else if (sign == "-") "loss" else "neutral",
                     )
@@ -290,7 +305,10 @@ private suspend fun AssistantTools.readFlowsAndBills(args: JsonObject): String {
             put("date", d.toString())
             put("kind", flow.kind.name.lowercase())
             put("kindLabel", flow.kind.label)
-            if (flow.kind.isBill) put("category", Bills.category(flow).label)
+            if (flow.kind.isBill) {
+                put("category", Bills.category(flow, customCats).label)
+                Bills.offsetTargetCategory(flow, customCats)?.let { put("offsetCategory", it.label) }
+            }
             put("amountYuan", Money.format(flow.amount))
             if (flow.fee > 0) put("feeYuan", Money.format(flow.fee))
             flow.fromAccountId?.let { put("fromAccountId", it); put("fromAccount", data.accountById[it]?.name.orEmpty()) }
@@ -347,6 +365,8 @@ private suspend fun AssistantTools.readSnapshotDetail(args: JsonObject): String 
 private suspend fun AssistantTools.manageBill(args: JsonObject): String {
     val action = (str(args, "action") ?: "create").lowercase()
     val data = ledger.loadOnce()
+    val customCats = customBillCategories()
+    val sym = currencySymbol()
     val usable = Bills.usableAccounts(data)
 
     fun resolveAccount(id: String?, name: String?) = when {
@@ -357,6 +377,11 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
             val sug = Bills.suggestAccount(data, null)
             usable.firstOrNull { it.id == sug } ?: usable.firstOrNull()
         }
+    }
+
+    fun resolveExpenseOffsetTarget(raw: String?) = raw?.let { targetArg ->
+        Bills.categories(income = false, custom = customCats)
+            .firstOrNull { it.key.equals(targetArg, ignoreCase = true) || it.label == targetArg }
     }
 
     return when (action) {
@@ -372,13 +397,19 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
             val account = resolveAccount(str(args, "accountId"), str(args, "accountName"))
                 ?: return actionableError("ACCOUNT_NOT_FOUND", "未找到可用于记账的账户", usable.map { "${it.name}(id=${it.id})" }, "请从 candidates 中选择账户重试")
             val catArg = str(args, "category").orEmpty()
-            val categories = Bills.categories(isIncome)
-            val category = categories.firstOrNull { it.key.equals(catArg, ignoreCase = true) || it.label == catArg } ?: categories.last()
-            val signedYuan = "${if (isIncome) "+" else "-"}${Money.format(cents)} 元"
+            val categories = Bills.categories(isIncome, customCats)
+            val offsetTarget = if (isIncome) resolveExpenseOffsetTarget(str(args, "offsetCategory")) else null
+            val category = categories.firstOrNull { it.key.equals(catArg, ignoreCase = true) || it.label == catArg }
+                ?: if (offsetTarget != null) (categories.firstOrNull { it.key == "refund" } ?: categories.last()) else categories.last()
+            val storedCategoryKey = if (isIncome && offsetTarget != null) {
+                Bills.encodeOffsetCategory(category.key, offsetTarget.key)
+            } else category.key
+            val catLabel = category.label + (offsetTarget?.let { "（冲销${it.label}）" } ?: "")
+            val signedAmount = "${if (isIncome) "+" else "-"}$sym${Money.format(cents)}"
             val fields = linkedMapOf(
                 "类型" to flowKind.label,
-                "金额" to signedYuan,
-                "分类" to category.label,
+                "金额" to signedAmount,
+                "分类" to catLabel,
                 "账户" to account.name,
                 "日期" to date.toString(),
             )
@@ -389,7 +420,7 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
                 riskTier = ToolRiskTier.LOW_WRITE,
                 kind = "record_bill",
                 title = "记一笔${flowKind.label}",
-                summary = "${category.label} $signedYuan · ${account.name}" + (note?.let { " · $it" } ?: ""),
+                summary = "$catLabel $signedAmount · ${account.name}" + (note?.let { " · $it" } ?: ""),
                 fields = fields,
             ) {
                 val now = AppClock.millis()
@@ -403,12 +434,12 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
                     at = at,
                     note = note,
                     createdAt = now,
-                    category = category.key,
+                    category = storedCategoryKey,
                 )
                 ledger.saveBill(flow, before = null)
                 ActionApplyResult.Applied(
-                    "已记${flowKind.label}：${category.label} $signedYuan（${account.name}）",
-                    AssistantSource("account", account.id, account.name, "${category.label} $signedYuan"),
+                    "已记${flowKind.label}：$catLabel $signedAmount（${account.name}）",
+                    AssistantSource("account", account.id, account.name, "$catLabel $signedAmount"),
                 )
             }
         }
@@ -437,14 +468,25 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
                     ?: return actionableError("ACCOUNT_NOT_FOUND", "原账户不可用")
             }
             val catArg = str(args, "category")
-            val categories = Bills.categories(isIncome)
+            val categories = Bills.categories(isIncome, customCats)
             val category = if (catArg != null) {
                 categories.firstOrNull { it.key.equals(catArg, ignoreCase = true) || it.label == catArg } ?: categories.last()
             } else {
-                categories.firstOrNull { it.key == existing.category } ?: categories.last()
+                val baseExisting = Bills.baseCategoryKey(existing.category)
+                categories.firstOrNull { it.key == baseExisting } ?: categories.last()
             }
-            val oldSummary = "${Bills.category(existing).label} ¥${Money.format(existing.amount)} · $oldDate"
-            val newSummary = "${category.label} ¥${Money.format(cents)} · $date · ${acct.name}"
+            val offsetTarget = if (!isIncome) null else if ("offsetCategory" in args) {
+                resolveExpenseOffsetTarget(str(args, "offsetCategory"))
+            } else {
+                Bills.offsetTargetCategory(existing, customCats)
+            }
+            val storedCategoryKey = if (isIncome && offsetTarget != null) {
+                Bills.encodeOffsetCategory(category.key, offsetTarget.key)
+            } else category.key
+            val oldCatLabel = Bills.category(existing, customCats).label + (Bills.offsetTargetCategory(existing, customCats)?.let { "（冲销${it.label}）" } ?: "")
+            val newCatLabel = category.label + (offsetTarget?.let { "（冲销${it.label}）" } ?: "")
+            val oldSummary = "$oldCatLabel $sym${Money.format(existing.amount)} · $oldDate"
+            val newSummary = "$newCatLabel $sym${Money.format(cents)} · $date · ${acct.name}"
             dispatchWrite(
                 scope = "assets",
                 domain = UndoDomain.ASSETS,
@@ -465,7 +507,7 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
                     amount = cents,
                     at = at,
                     note = note,
-                    category = category.key,
+                    category = storedCategoryKey,
                 )
                 ledger.saveBill(updated, before = existing)
                 ActionApplyResult.Applied("已更新账单：$newSummary", AssistantSource("account", acct.id, acct.name, newSummary))
@@ -477,7 +519,8 @@ private suspend fun AssistantTools.manageBill(args: JsonObject): String {
                 ?: return actionableError("BILL_NOT_FOUND", "未找到要删除的账单（id=$id）")
             val d = Instant.ofEpochMilli(existing.at).atZone(AppClock.clock.zone).toLocalDate()
             val acctName = Bills.accountOf(existing)?.let { data.accountById[it]?.name }.orEmpty()
-            val desc = "${existing.kind.label} ${Bills.category(existing).label} ¥${Money.format(existing.amount)}（$d · $acctName）"
+            val catLabel = Bills.category(existing, customCats).label + (Bills.offsetTargetCategory(existing, customCats)?.let { "（冲销${it.label}）" } ?: "")
+            val desc = "${existing.kind.label} $catLabel $sym${Money.format(existing.amount)}（$d · $acctName）"
             dispatchWrite(
                 scope = "assets",
                 domain = UndoDomain.ASSETS,
@@ -972,6 +1015,13 @@ internal fun boolProp(desc: String): JsonObject = buildJsonObject {
 
 internal fun intProp(desc: String, min: Int = 0, max: Int = 100_000): JsonObject = buildJsonObject {
     put("type", "integer")
+    put("description", desc)
+    put("minimum", min)
+    put("maximum", max)
+}
+
+internal fun numProp(desc: String, min: Double = 0.0, max: Double = 100_000.0): JsonObject = buildJsonObject {
+    put("type", "number")
     put("description", desc)
     put("minimum", min)
     put("maximum", max)

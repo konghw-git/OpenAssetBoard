@@ -282,11 +282,30 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                             when {
                                 line.isEmpty() -> consume()
                                 line.startsWith("data:") -> {
-                                    if (event.isNotEmpty()) event.append('\n')
-                                    event.append(line.substring(5).removePrefix(" "))
+                                    val payload = line.substring(5).removePrefix(" ")
+                                    if (payload.trim() == "[DONE]") {
+                                        if (event.isNotEmpty()) consume()
+                                        if (!done) {
+                                            event.append("[DONE]")
+                                            consume()
+                                        }
+                                    } else {
+                                        if (event.isNotEmpty() && isBalancedJson(event.toString())) {
+                                            consume()
+                                        }
+                                        if (!done) {
+                                            if (event.isNotEmpty()) event.append('\n')
+                                            event.append(payload)
+                                        }
+                                    }
                                 }
-                                line.trimStart().startsWith("{") && event.isEmpty() -> {
-                                    event.append(line)
+                                line.trimStart().startsWith("{") -> {
+                                    if (event.isNotEmpty() && isBalancedJson(event.toString())) {
+                                        consume()
+                                    }
+                                    if (!done && event.isEmpty()) {
+                                        event.append(line)
+                                    }
                                 }
                             }
                         }
@@ -339,6 +358,35 @@ class AiService(private val settings: SettingsStore) : AiGateway {
                 base += "/v1"
             }
             return base
+        }
+
+        /** True when [raw] holds a complete, balanced JSON object/array (or `[DONE]`), for blank-line-less SSE proxies. */
+        internal fun isBalancedJson(raw: String): Boolean {
+            val s = raw.trim()
+            if (s.isEmpty()) return false
+            if (s == "[DONE]") return true
+            val first = s[0]
+            if (first != '{' && first != '[') return false
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (ch in s) {
+                if (inString) {
+                    if (escaped) escaped = false
+                    else if (ch == '\\') escaped = true
+                    else if (ch == '"') inString = false
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{', '[' -> depth++
+                        '}', ']' -> {
+                            depth--
+                            if (depth < 0) return false
+                        }
+                    }
+                }
+            }
+            return !inString && depth == 0
         }
 
         internal fun encodeMultimodalContent(text: String, attachments: List<AssistantAttachment>): JsonArray =

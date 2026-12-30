@@ -117,27 +117,31 @@ object NoteMarkdown {
     fun parse(text: String): Doc {
         val lines = ArrayList<Line>()
         var fence: Char? = null
+        var fenceLen = 0
         var start = 0
         var index = 0
         while (true) {
             val nl = text.indexOf('\n', start)
             val end = if (nl < 0) text.length else nl
             val raw = text.substring(start, end)
+            val indent = indentOf(raw)
             val trimmed = raw.trim()
             val kind: Kind
             when {
                 fence != null -> {
-                    kind = if (isFence(trimmed, fence!!)) {
+                    kind = if (indent <= 3 && isClosingFence(trimmed, fence!!, fenceLen)) {
                         fence = null
+                        fenceLen = 0
                         Kind.FENCE
                     } else {
                         Kind.CODE
                     }
-                    lines += Line(index, start, end, raw, kind, indent = indentOf(raw))
+                    lines += Line(index, start, end, raw, kind, indent = indent)
                 }
-                isFenceStart(trimmed) -> {
+                indent <= 3 && openFenceLength(trimmed) > 0 -> {
                     fence = trimmed.first()
-                    lines += Line(index, start, end, raw, Kind.FENCE, indent = indentOf(raw))
+                    fenceLen = openFenceLength(trimmed)
+                    lines += Line(index, start, end, raw, Kind.FENCE, indent = indent)
                 }
                 else -> lines += parseLine(index, start, end, raw)
             }
@@ -153,8 +157,8 @@ object NoteMarkdown {
                 val next = lines[li + 1]
                 if (next.kind == Kind.PARAGRAPH && isTableSeparator(next.raw)) {
                     val headers = splitTableCells(cur.raw)
-                    if (headers.isNotEmpty() && headers.any { it.isNotEmpty() }) {
-                        val alignments = parseTableAlignments(next.raw)
+                    val alignments = parseTableAlignments(next.raw)
+                    if (headers.isNotEmpty() && headers.size == alignments.size && headers.any { it.isNotEmpty() }) {
                         lines[li] = cur.copy(kind = Kind.TABLE_HEADER)
                         lines[li + 1] = next.copy(kind = Kind.TABLE_SEP)
                         val rows = ArrayList<List<String>>()
@@ -470,10 +474,23 @@ object NoteMarkdown {
 
     private fun indentOf(raw: String): Int = raw.indexOfFirst { it != ' ' && it != '\t' }.let { if (it < 0) raw.length else it }
 
-    private fun isFenceStart(trimmed: String): Boolean = trimmed.startsWith("```") || trimmed.startsWith("~~~")
+    /**
+     * CommonMark opening code fence: >= 3 consecutive `` ` `` or `~`. Backtick fences must not
+     * contain backticks in their info string (otherwise `` ```a | b``` `` is single-line inline code).
+     */
+    private fun openFenceLength(trimmed: String): Int {
+        if (trimmed.length < 3) return 0
+        val marker = trimmed.first()
+        if (marker != '`' && marker != '~') return 0
+        val run = trimmed.takeWhile { it == marker }.length
+        if (run < 3) return 0
+        val info = trimmed.substring(run)
+        if (marker == '`' && '`' in info) return 0
+        return run
+    }
 
-    private fun isFence(trimmed: String, marker: Char): Boolean =
-        trimmed.length >= 3 && trimmed.takeWhile { it == marker }.length >= 3 && trimmed.all { it == marker }
+    private fun isClosingFence(trimmed: String, marker: Char, minLen: Int): Boolean =
+        trimmed.length >= minLen && trimmed.all { it == marker }
 
     private fun isDivider(trimmed: String): Boolean {
         if (trimmed.length < 3) return false
@@ -500,13 +517,40 @@ object NoteMarkdown {
         }
         val cells = ArrayList<String>()
         val buf = StringBuilder()
+        var codeTicks = 0
         var i = 0
         while (i < inner.length) {
             val ch = inner[i]
-            if (ch == '\\' && i + 1 < inner.length && inner[i + 1] == '|') {
+            if (ch == '`') {
+                var ticks = 0
+                while (i + ticks < inner.length && inner[i + ticks] == '`') ticks++
+                if (codeTicks == 0) {
+                    // Only open a code span if a matching closing run of equal length exists on this row.
+                    var probe = i + ticks
+                    var hasClose = false
+                    while (probe < inner.length) {
+                        if (inner[probe] == '`') {
+                            var run = 0
+                            while (probe + run < inner.length && inner[probe + run] == '`') run++
+                            if (run == ticks) {
+                                hasClose = true
+                                break
+                            }
+                            probe += run
+                        } else {
+                            probe++
+                        }
+                    }
+                    if (hasClose) codeTicks = ticks
+                } else if (ticks == codeTicks) {
+                    codeTicks = 0
+                }
+                repeat(ticks) { buf.append('`') }
+                i += ticks
+            } else if (codeTicks == 0 && ch == '\\' && i + 1 < inner.length && inner[i + 1] == '|') {
                 buf.append('|')
                 i += 2
-            } else if (ch == '|') {
+            } else if (codeTicks == 0 && ch == '|') {
                 cells += buf.toString().trim()
                 buf.setLength(0)
                 i++

@@ -54,9 +54,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,9 +103,10 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
     val network by container.settings.networkEnabled.collectAsStateWithLifecycle()
     val hidden by container.settings.hideAmounts.collectAsStateWithLifecycle()
     var config by rememberSaveable { mutableStateOf(false) }
+    var configPreferVision by rememberSaveable { mutableStateOf(false) }
     var pendingSend by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDropAssets by rememberSaveable { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<AssistantConversation?>(null) }
+    var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val focus = LocalFocusManager.current
     LaunchedEffect(vm) { vm.notices.collect { snackbar.showSnackbar(it) } }
@@ -114,26 +117,29 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
     }
 
     val htmlExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-        val target = pendingExport
-        pendingExport = null
-        if (uri != null && target != null) {
-            vm.exportConversationHtml(context, uri, target, model)
+        val targetId = pendingExportId
+        pendingExportId = null
+        if (uri != null && targetId != null) {
+            vm.exportConversationHtmlById(context, uri, targetId, model)
         }
     }
 
     fun launchHtmlExport(conversation: AssistantConversation) {
         if (hidden && "assets" in conversation.scopes) return
-        pendingExport = conversation
+        pendingExportId = conversation.id
         htmlExporter.launch(AssistantHtmlExporter.suggestedFileName(conversation))
     }
 
     fun dispatchSend(text: String = state.input, dropAssetsIfEmpty: Boolean = false) {
         val clean = text.trim()
         if (clean.isBlank() && state.attachments.isEmpty()) return
+        val cur = state.current
+        if (!dropAssetsIfEmpty && hidden && cur != null && "assets" in cur.scopes) return
         if (apiKey.isBlank()) {
             focus.clearFocus()
             pendingSend = clean.ifBlank { "请识别图片内容并帮我记录" }
             pendingDropAssets = dropAssetsIfEmpty
+            configPreferVision = state.attachments.isNotEmpty()
             config = true
         } else if (dropAssetsIfEmpty) {
             vm.sendWithoutAssets(clean)
@@ -167,10 +173,12 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
         onExportConversation = ::launchHtmlExport,
         onShareConversation = { conv -> vm.shareConversationHtml(context, conv, model) },
         onScopes = vm::scopes,
-        onConfig = { config = true },
+        onConfig = { configPreferVision = false; config = true },
+        onVisionConfig = { configPreferVision = true; config = true },
         onEditingChange = onEditingChange,
         onSource = { vm.openSource(it, onOpenSource) },
         onApply = vm::apply,
+        onEditDiaryDraft = vm::updateDiaryDraft,
         onReject = vm::reject,
         onApplyAction = vm::applyAction,
         onRejectAction = vm::rejectAction,
@@ -200,9 +208,10 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
     )
     if (config) {
         AiConfigSheet(
-            onDismiss = { config = false; pendingSend = null; pendingDropAssets = false },
+            onDismiss = { config = false; configPreferVision = false; pendingSend = null; pendingDropAssets = false },
             onSaved = {
                 config = false
+                configPreferVision = false
                 val queued = pendingSend
                 val dropAssets = pendingDropAssets
                 pendingSend = null
@@ -211,6 +220,7 @@ fun AssistantScreen(onOpenSource: (AssistantSource) -> Unit, onEditingChange: (B
                     if (dropAssets) vm.sendWithoutAssets(queued) else vm.send(queued)
                 }
             },
+            preferVision = configPreferVision,
         )
     }
 }
@@ -243,9 +253,11 @@ fun AssistantContent(
     onShareConversation: (AssistantConversation) -> Unit = {},
     onScopes: (Set<String>) -> Unit = {},
     onConfig: () -> Unit = {},
+    onVisionConfig: () -> Unit = onConfig,
     onEditingChange: (Boolean) -> Unit = {},
     onSource: (AssistantSource) -> Unit = {},
     onApply: (String, DiaryProposal, String?) -> Unit = { _, _, _ -> },
+    onEditDiaryDraft: (String, String, String) -> Unit = { _, _, _ -> },
     onReject: (String, DiaryProposal) -> Unit = { _, _ -> },
     onApplyAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
     onRejectAction: (String, AssistantActionProposal) -> Unit = { _, _ -> },
@@ -288,6 +300,14 @@ fun AssistantContent(
     var memorySheet by rememberSaveable { mutableStateOf(false) }
     var contextSheet by rememberSaveable { mutableStateOf(false) }
     var manualTrayMode by remember { mutableStateOf<String?>(null) }
+    var dismissedTrayInput by remember { mutableStateOf<String?>(null) }
+    var dismissedTrayAnchor by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var textFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = state.input, selection = TextRange(state.input.length)))
+    }
+    if (textFieldValue.text != state.input) {
+        textFieldValue = TextFieldValue(text = state.input, selection = TextRange(state.input.length))
+    }
     var deleting by remember { mutableStateOf<String?>(null) }
     var replacingInput by remember { mutableStateOf<String?>(null) }
     val imeVisible = WindowInsets.isImeVisible
@@ -315,7 +335,7 @@ fun AssistantContent(
         }
     }
     val canSendNow = state.loaded && (state.input.isNotBlank() || state.attachments.isNotEmpty()) &&
-        state.applying.isEmpty() && network && !emptyAssetHidden
+        state.applying.isEmpty() && network && !emptyAssetHidden && !concealed
     val canExportCurrent = state.loaded && !state.busy && c != null && messages.isNotEmpty() && !concealed
     val pendingByMessage = remember(messages) {
         messages.mapIndexedNotNull { idx, msg ->
@@ -337,15 +357,21 @@ fun AssistantContent(
         }
     }
 
-    // Detect inline `/` slash command or `@` context mention trigger in the composer.
-    val autoTray: Pair<String, String>? = remember(state.input, manualTrayMode) {
-        val trimmed = state.input
+    // Detect inline `/` slash command or `@` context mention trigger around cursor in the composer.
+    val activeAtSpan = remember(state.input, textFieldValue.selection.end) {
+        detectAtMentionSpan(state.input, textFieldValue.selection.end.coerceIn(0, state.input.length))
+    }
+    val autoTray: Pair<String, String>? = remember(state.input, activeAtSpan, manualTrayMode, dismissedTrayInput, dismissedTrayAnchor) {
+        val text = state.input
         when {
             manualTrayMode != null -> manualTrayMode!! to ""
-            trimmed.startsWith("/") && !trimmed.contains(" ") && trimmed.length <= 16 -> "slash" to trimmed
-            trimmed.endsWith("@") -> "at" to ""
-            trimmed.contains("@") && trimmed.substringAfterLast("@").let { it.isNotEmpty() && !it.contains(" ") && it.length <= 12 } ->
-                "at" to trimmed.substringAfterLast("@")
+            dismissedTrayInput == text -> null
+            text.startsWith("/") && !text.contains(" ") && !text.contains("\n") && text.length <= 16 -> {
+                if (dismissedTrayAnchor == ("slash" to 0)) null else "slash" to text
+            }
+            activeAtSpan != null -> {
+                if (dismissedTrayAnchor == ("at" to activeAtSpan.atIndex)) null else "at" to activeAtSpan.query
+            }
             else -> null
         }
     }
@@ -443,22 +469,50 @@ fun AssistantContent(
                                 pinCandidates = state.pinCandidates,
                                 onPickSlash = { wf ->
                                     manualTrayMode = null
+                                    dismissedTrayInput = null
+                                    dismissedTrayAnchor = null
                                     if (wf.prompt.endsWith("：")) {
+                                        textFieldValue = TextFieldValue(wf.prompt, TextRange(wf.prompt.length))
                                         onPromptDraft(wf.prompt)
                                         runCatching { inputFocus.requestFocus() }
                                     } else {
+                                        textFieldValue = TextFieldValue("", TextRange.Zero)
                                         onInput("")
                                         onQuickSend(wf.prompt, emptyAssetHidden && !wf.requiresAssets)
                                     }
                                 },
                                 onPickPin = { pin ->
+                                    val wasManual = manualTrayMode == "at"
                                     manualTrayMode = null
+                                    dismissedTrayInput = null
+                                    dismissedTrayAnchor = null
                                     onAddPin(pin)
-                                    if (state.input.contains("@")) {
-                                        onInput(state.input.substringBeforeLast("@"))
+                                    val span = if (wasManual && activeAtSpan == null) null else activeAtSpan
+                                    if (span != null) {
+                                        val prefix = state.input.substring(0, span.atIndex)
+                                        val suffix = state.input.substring(span.tokenEnd)
+                                        val nextText = if (prefix.endsWith(" ") && suffix.startsWith(" ")) {
+                                            prefix + suffix.removePrefix(" ")
+                                        } else {
+                                            prefix + suffix
+                                        }
+                                        val nextCursor = prefix.length.coerceAtMost(nextText.length)
+                                        textFieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+                                        onInput(nextText)
                                     }
                                 },
-                                onDismiss = { manualTrayMode = null },
+                                onDismiss = {
+                                    if (manualTrayMode != null) {
+                                        manualTrayMode = null
+                                    } else {
+                                        dismissedTrayInput = state.input
+                                        dismissedTrayAnchor = when (mode) {
+                                            "slash" -> "slash" to 0
+                                            "at" -> activeAtSpan?.let { "at" to it.atIndex }
+                                            else -> null
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
@@ -486,6 +540,31 @@ fun AssistantContent(
                                         label = { Text("@${pin.title.take(14)}", style = MaterialTheme.typography.labelSmall) },
                                         trailingIcon = { Icon(Icons.Outlined.Close, "移除引用", modifier = Modifier.size(14.dp)) },
                                     )
+                                }
+                            }
+                            if (state.attachments.isNotEmpty() && isTextOnlyAiModel(model)) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(cs.secondaryContainer.copy(alpha = 0.6f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        "当前模型（$model）为纯文本模型，识图建议切换视觉模型",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = onVisionConfig,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.heightIn(min = 26.dp),
+                                    ) {
+                                        Text("切换模型", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                             if (state.attachments.isNotEmpty() && state.input.isBlank()) {
@@ -644,10 +723,21 @@ fun AssistantContent(
                     ) {
                         Column(Modifier.fillMaxWidth()) {
                             TextField(
-                                value = state.input,
-                                onValueChange = {
-                                    manualTrayMode = null
-                                    onInput(it)
+                                value = textFieldValue,
+                                onValueChange = { nextVal ->
+                                    if (!concealed) {
+                                        manualTrayMode = null
+                                        val nextText = nextVal.text
+                                        if (nextText != dismissedTrayInput) dismissedTrayInput = null
+                                        dismissedTrayAnchor?.let { (anchorMode, anchorIdx) ->
+                                            val expectedChar = if (anchorMode == "slash") '/' else '@'
+                                            if (nextText.getOrNull(anchorIdx) != expectedChar) {
+                                                dismissedTrayAnchor = null
+                                            }
+                                        }
+                                        textFieldValue = nextVal
+                                        if (nextText != state.input) onInput(nextText)
+                                    }
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -669,6 +759,7 @@ fun AssistantContent(
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = pal.replyText),
                                 minLines = 2,
                                 maxLines = 6,
+                                readOnly = concealed,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(onSend = {
                                     if (!state.busy && canSendNow) onSend()
@@ -684,7 +775,7 @@ fun AssistantContent(
                                     errorIndicatorColor = Color.Transparent,
                                     cursorColor = pal.brandEmerald,
                                 ),
-                                enabled = state.loaded,
+                                enabled = state.loaded && !concealed,
                                 visualTransformation = if (concealed) PasswordVisualTransformation() else VisualTransformation.None,
                             )
                             Row(
@@ -702,7 +793,11 @@ fun AssistantContent(
                                     ComposerInlineAction(
                                         enabled = scopeEnabled && !concealed,
                                         active = manualTrayMode == "at",
-                                        onClick = { manualTrayMode = if (manualTrayMode == "at") null else "at" },
+                                        onClick = {
+                                            dismissedTrayInput = null
+                                            dismissedTrayAnchor = null
+                                            manualTrayMode = if (manualTrayMode == "at") null else "at"
+                                        },
                                     ) {
                                         Text(
                                             "@引用",
@@ -713,7 +808,11 @@ fun AssistantContent(
                                     ComposerInlineAction(
                                         enabled = scopeEnabled && !concealed,
                                         active = manualTrayMode == "slash",
-                                        onClick = { manualTrayMode = if (manualTrayMode == "slash") null else "slash" },
+                                        onClick = {
+                                            dismissedTrayInput = null
+                                            dismissedTrayAnchor = null
+                                            manualTrayMode = if (manualTrayMode == "slash") null else "slash"
+                                        },
                                     ) {
                                         Text(
                                             "/指令",
@@ -1139,8 +1238,10 @@ fun AssistantContent(
                                         thinkingDisplayMode = state.thinkingDisplayMode,
                                         applying = state.applying,
                                         hidden = hidden,
+                                        diaryEdits = state.diaryEdits,
                                         onSource = onSource,
                                         onApply = onApply,
+                                        onEditDiaryDraft = onEditDiaryDraft,
                                         onReject = onReject,
                                         onApplyAction = onApplyAction,
                                         onRejectAction = onRejectAction,
@@ -1163,8 +1264,10 @@ fun AssistantContent(
                                         thinkingDisplayMode = state.thinkingDisplayMode,
                                         applying = state.applying,
                                         hidden = hidden,
+                                        diaryEdits = state.diaryEdits,
                                         onSource = onSource,
                                         onApply = onApply,
+                                        onEditDiaryDraft = onEditDiaryDraft,
                                         onReject = onReject,
                                         onApplyAction = onApplyAction,
                                         onRejectAction = onRejectAction,
@@ -1256,6 +1359,7 @@ fun AssistantContent(
         TimeMachineSheet(
             checkpoints = state.checkpoints,
             busy = state.busy || state.applying.isNotEmpty(),
+            hidden = hidden,
             onUndo = onUndoCheckpoint,
             onRedo = onRedoCheckpoint,
             onRollbackToBefore = onRollbackToBefore,
@@ -1283,6 +1387,7 @@ fun AssistantContent(
     if (memorySheet) {
         CoreMemorySheet(
             memories = state.memories,
+            hidden = hidden,
             onAdd = onAddMemory,
             onDelete = onDeleteMemory,
             onDismiss = { memorySheet = false },
@@ -1632,8 +1737,10 @@ private fun StreamingAssistantMessageItem(
     thinkingDisplayMode: ThinkingDisplayMode,
     applying: Set<String>,
     hidden: Boolean,
+    diaryEdits: Map<String, String> = emptyMap(),
     onSource: (AssistantSource) -> Unit,
     onApply: (String, DiaryProposal, String?) -> Unit,
+    onEditDiaryDraft: (String, String, String) -> Unit = { _, _, _ -> },
     onReject: (String, DiaryProposal) -> Unit,
     onApplyAction: (String, AssistantActionProposal) -> Unit,
     onRejectAction: (String, AssistantActionProposal) -> Unit,
@@ -1666,8 +1773,10 @@ private fun StreamingAssistantMessageItem(
         thinkingDisplayMode = thinkingDisplayMode,
         applying = applying,
         hidden = hidden,
+        diaryEdits = diaryEdits,
         onSource = onSource,
         onApply = onApply,
+        onEditDiaryDraft = onEditDiaryDraft,
         onReject = onReject,
         onApplyAction = onApplyAction,
         onRejectAction = onRejectAction,
@@ -1756,8 +1865,10 @@ private fun AssistantMessageCard(
     thinkingDisplayMode: ThinkingDisplayMode,
     applying: Set<String>,
     hidden: Boolean,
+    diaryEdits: Map<String, String> = emptyMap(),
     onSource: (AssistantSource) -> Unit,
     onApply: (String, DiaryProposal, String?) -> Unit,
+    onEditDiaryDraft: (String, String, String) -> Unit = { _, _, _ -> },
     onReject: (String, DiaryProposal) -> Unit,
     onApplyAction: (String, AssistantActionProposal) -> Unit,
     onRejectAction: (String, AssistantActionProposal) -> Unit,
@@ -1777,6 +1888,7 @@ private fun AssistantMessageCard(
     val clipboard = LocalClipboardManager.current
     var sourceList by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<DiaryProposal?>(null) }
+    var actionPreview by remember { mutableStateOf<AssistantActionProposal?>(null) }
     var copied by remember { mutableStateOf(false) }
     var userTraceExpanded by remember(message.id, thinkingDisplayMode) { mutableStateOf<Boolean?>(null) }
 
@@ -1981,6 +2093,7 @@ private fun AssistantMessageCard(
                     proposalsById = proposalsById,
                     turnId = message.turnId,
                     busy = !canApply || applying.isNotEmpty(),
+                    hidden = hidden,
                     onUndo = onUndoCheckpoint,
                     onRedo = onRedoCheckpoint,
                     onUndoTurn = onUndoTurn,
@@ -2071,11 +2184,14 @@ private fun AssistantMessageCard(
                     receiptProposalIds = receiptProposalIds,
                     applying = applying,
                     canApply = canApply,
-                    onConfirmDiary = { onApply(message.id, it, null) },
+                    hidden = hidden,
+                    diaryEdits = diaryEdits,
+                    onConfirmDiary = { onApply(message.id, it, diaryEdits[it.id]) },
                     onRejectDiary = { onReject(message.id, it) },
                     onPreviewDiary = { preview = it },
                     onConfirmAction = { onApplyAction(message.id, it) },
                     onRejectAction = { onRejectAction(message.id, it) },
+                    onPreviewAction = { actionPreview = it },
                     onConfirmBatch = onApplyBatch,
                     onRejectBatch = onRejectBatch,
                     onSource = onSource,
@@ -2084,10 +2200,25 @@ private fun AssistantMessageCard(
         }
     }
 
+    actionPreview?.let { act ->
+        val status = message.actionStates[act.id] ?: "expired"
+        NoteProposalPreviewSheet(
+            action = act,
+            status = status,
+            busy = !canApply || act.id in applying,
+            onConfirm = { onApplyAction(message.id, act) },
+            onDismiss = { actionPreview = null },
+        )
+    }
+
     preview?.let { proposal ->
         val status = message.actionStates[proposal.id] ?: "expired"
+        val savedEdit = diaryEdits[proposal.id] ?: proposal.after
         var editMode by remember(proposal.id) { mutableStateOf(false) }
-        var editedText by remember(proposal.id, proposal.after) { mutableStateOf(proposal.after) }
+        var editedText by remember(proposal.id, proposal.after) { mutableStateOf(savedEdit) }
+        LaunchedEffect(savedEdit) {
+            if (!editMode && editedText != savedEdit) editedText = savedEdit
+        }
         var previewCopied by remember(proposal.id) { mutableStateOf(false) }
         LaunchedEffect(previewCopied) {
             if (previewCopied) {
@@ -2118,7 +2249,11 @@ private fun AssistantMessageCard(
                     if (editMode) {
                         OutlinedTextField(
                             value = editedText,
-                            onValueChange = { editedText = it.take(30_000) },
+                            onValueChange = { next ->
+                                val bounded = next.take(30_000)
+                                editedText = bounded
+                                onEditDiaryDraft(proposal.id, proposal.after, bounded)
+                            },
                             label = { Text("修改后的日记正文") },
                             minLines = 6,
                             maxLines = 14,
@@ -2542,4 +2677,45 @@ private fun formatChatTime(epochMillis: Long): String {
         today.minusDays(1) -> "昨天 " + dt.format(DateTimeFormatter.ofPattern("HH:mm"))
         else -> dt.format(DateTimeFormatter.ofPattern("MM-dd"))
     }
+}
+
+private data class AtMentionSpan(
+    val atIndex: Int,
+    val tokenEnd: Int,
+    val query: String,
+)
+
+/**
+ * Finds an active `@query` mention around [cursorPos].
+ * Only triggers when `@` sits at start-of-line or immediately after whitespace or punctuation
+ * (excluding `.` and `_`, so email addresses like `foo@gmail.com` never trigger the mention tray).
+ */
+private fun detectAtMentionSpan(text: String, cursorPos: Int): AtMentionSpan? {
+    if (text.isEmpty() || cursorPos <= 0 || cursorPos > text.length) return null
+    val before = text.substring(0, cursorPos)
+    val atIdx = before.lastIndexOf('@')
+    if (atIdx < 0) return null
+    if (!isAtTriggerBoundary(text, atIdx)) return null
+    val query = text.substring(atIdx + 1, cursorPos)
+    if (query.length > 16 || query.any { it.isWhitespace() }) return null
+    var tokenEnd = cursorPos
+    while (tokenEnd < text.length && !text[tokenEnd].isWhitespace()) {
+        tokenEnd++
+    }
+    return AtMentionSpan(atIndex = atIdx, tokenEnd = tokenEnd, query = query)
+}
+
+private fun isAtTriggerBoundary(text: String, atIdx: Int): Boolean {
+    if (atIdx <= 0) return true
+    val prev = text[atIdx - 1]
+    if (prev.isWhitespace()) return true
+    if (prev == '.' || prev == '_' || prev == '@') return false
+    val type = Character.getType(prev)
+    return type == Character.CONNECTOR_PUNCTUATION.toInt() ||
+        type == Character.DASH_PUNCTUATION.toInt() ||
+        type == Character.START_PUNCTUATION.toInt() ||
+        type == Character.END_PUNCTUATION.toInt() ||
+        type == Character.INITIAL_QUOTE_PUNCTUATION.toInt() ||
+        type == Character.FINAL_QUOTE_PUNCTUATION.toInt() ||
+        type == Character.OTHER_PUNCTUATION.toInt()
 }

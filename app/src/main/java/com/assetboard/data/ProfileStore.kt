@@ -3,6 +3,9 @@ package com.assetboard.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.core.content.edit
+import com.assetboard.data.ai.AssistantHistoryStore
+import com.assetboard.data.ai.AssistantMemoryStore
+import com.assetboard.data.ai.AssistantUndoStore
 import com.assetboard.data.sync.currentSyncServerUrl
 import com.assetboard.domain.AppClock
 import kotlinx.serialization.Serializable
@@ -49,6 +52,8 @@ class ProfileStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val serializer = ListSerializer(Profile.serializer())
+    @Volatile private var cachedList: List<Profile>? = null
+    @Volatile private var cachedRaw: String? = null
 
     @Synchronized
     fun profiles(): List<Profile> = load()
@@ -79,16 +84,18 @@ class ProfileStore(private val context: Context) {
 
     @Synchronized
     fun save(profile: Profile): Profile {
+        val normalized = profile.copy(serverUrl = profile.serverUrl?.let(::currentSyncServerUrl))
         val list = load().toMutableList()
-        val at = list.indexOfFirst { it.id == profile.id }
-        if (at >= 0) list[at] = profile else list += profile
+        val at = list.indexOfFirst { it.id == normalized.id }
+        if (at >= 0) list[at] = normalized else list += normalized
         persist(list)
-        return profile
+        return normalized
     }
 
     /**
-     * Deletes an inactive secondary profile and its SQLite + session files. The active profile and
-     * the device's initial local profile cannot be deleted while active.
+     * Deletes an inactive secondary profile and its SQLite, session, settings slots, pre-restore/
+     * pre-sync rings, and device-local AI history/memory/undo files. The active profile and the
+     * device's initial local profile cannot be deleted while active.
      */
     @Synchronized
     fun deleteInactive(id: String): Boolean {
@@ -99,9 +106,22 @@ class ProfileStore(private val context: Context) {
         list.removeAll { it.id == id }
         persist(list)
         SessionStore(context, id).clear()
+        SettingsStore(context, id).clearProfileSlots(id)
         val db = context.getDatabasePath(target.dbFile)
         for (suffix in listOf("", "-wal", "-shm", "-journal")) {
             File(db.path + suffix).delete()
+        }
+        File(context.filesDir, "prerestore-$id").deleteRecursively()
+        File(context.filesDir, "presync-$id").deleteRecursively()
+        val aiFiles = listOf(
+            AssistantHistoryStore.historyFile(context, id),
+            AssistantMemoryStore.memoryFile(context, id),
+            AssistantUndoStore.undoFile(context, id),
+        )
+        for (f in aiFiles) {
+            for (suffix in listOf("", ".bak", ".new")) {
+                File(f.path + suffix).delete()
+            }
         }
         return true
     }
@@ -122,7 +142,10 @@ class ProfileStore(private val context: Context) {
     }
 
     private fun load(): List<Profile> {
-        val list = prefs.getString(KEY_PROFILES, null)
+        val raw = prefs.getString(KEY_PROFILES, null)
+        val cached = cachedList
+        if (cached != null && raw == cachedRaw) return cached
+        val list = raw
             ?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }
             .orEmpty()
         var moved = false
@@ -135,12 +158,20 @@ class ProfileStore(private val context: Context) {
                 profile
             }
         }
-        if (moved) persist(migrated)
+        if (moved) {
+            persist(migrated)
+        } else {
+            cachedRaw = raw
+            cachedList = migrated
+        }
         return migrated
     }
 
     private fun persist(list: List<Profile>) {
-        prefs.edit(commit = true) { putString(KEY_PROFILES, json.encodeToString(serializer, list)) }
+        val encoded = json.encodeToString(serializer, list)
+        prefs.edit(commit = true) { putString(KEY_PROFILES, encoded) }
+        cachedRaw = encoded
+        cachedList = list
     }
 
     private fun createInitial(): Profile {

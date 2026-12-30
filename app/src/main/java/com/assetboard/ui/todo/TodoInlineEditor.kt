@@ -6,6 +6,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -97,18 +99,51 @@ fun TodoInlineEditor(
     /** The checklist item to start in, when the edit began with a tap on one; the title otherwise. */
     focusItem: String? = null,
     shape: Shape = TodoCardShape,
+    initialDraft: Pair<String, List<InlineItem>>? = null,
+    onDraftChange: ((title: String, items: List<InlineItem>) -> Unit)? = null,
+    /** Returns true when this instance is only unmounting across a foldable layout switch and editing continues. */
+    keepDraftOnDispose: () -> Boolean = { false },
+    onToggleItem: ((itemId: String) -> Unit)? = null,
+    onCommitWithNewTicks: ((title: String, items: List<InlineItem>, doneNewIndices: Set<Int>) -> Unit)? = null,
+    onOpenDetail: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    var title by remember(todo.id) { mutableStateOf(if (blankTitle) TextFieldValue("") else TextFieldValue(todo.title, TextRange(todo.title.length))) }
+    val doneById = remember(todo.id, checklist) { checklist.associate { it.id to it.done } }
+    var title by remember(todo.id) {
+        val initTitle = initialDraft?.first ?: if (blankTitle) "" else todo.title
+        mutableStateOf(TextFieldValue(initTitle, TextRange(initTitle.length)))
+    }
     val lines = remember(todo.id) {
         mutableStateListOf<EditLine>().apply {
-            addAll(checklist.sortedBy { it.sortOrder }.map { EditLine(it.id, it.id, it.done, marked(it.text)) })
+            if (initialDraft != null) {
+                addAll(
+                    initialDraft.second.map { draftItem ->
+                        EditLine(
+                            key = draftItem.id ?: newKey(),
+                            id = draftItem.id,
+                            done = draftItem.id?.let { doneById[it] } ?: false,
+                            value = marked(draftItem.text),
+                        )
+                    },
+                )
+            } else {
+                addAll(checklist.sortedBy { it.sortOrder }.map { EditLine(it.id, it.id, it.done, marked(it.text)) })
+            }
         }
     }
+    fun snapshotItems(): List<InlineItem> = lines.map { InlineItem(it.id, it.value.text.removePrefix(MARK)) }
+    fun syncDraft() {
+        onDraftChange?.invoke(title.text, snapshotItems())
+    }
+    LaunchedEffect(todo.id) { syncDraft() }
+
     val requesters = remember(todo.id) { mutableMapOf<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
     // The field to focus once it is on screen: the title when the edit starts, or the item tapped.
-    var pending by remember(todo.id) { mutableStateOf<String?>(focusItem?.takeIf { id -> checklist.any { it.id == id } } ?: TITLE) }
+    var pending by remember(todo.id) {
+        val validItem = focusItem?.takeIf { id -> lines.any { it.id == id || it.key == id } }
+        mutableStateOf<String?>(validItem ?: TITLE)
+    }
     LaunchedEffect(pending) {
         val target = pending ?: return@LaunchedEffect
         // A new item's field exists only after the next frame; try a few.
@@ -123,8 +158,23 @@ fun TodoInlineEditor(
     }
 
     val commit by rememberUpdatedState(onCommit)
+    val commitWithTicks by rememberUpdatedState(onCommitWithNewTicks)
+    val shouldKeepDraft by rememberUpdatedState(keepDraftOnDispose)
     DisposableEffect(todo.id) {
-        onDispose { commit(title.text, lines.map { InlineItem(it.id, it.value.text.removePrefix(MARK)) }) }
+        onDispose {
+            val currentItems = snapshotItems()
+            if (shouldKeepDraft()) {
+                onDraftChange?.invoke(title.text, currentItems)
+            } else {
+                val newDone = lines.mapIndexedNotNull { idx, l -> if (l.id == null && l.done) idx else null }.toSet()
+                val richCommit = commitWithTicks
+                if (richCommit != null) {
+                    richCommit(title.text, currentItems, newDone)
+                } else {
+                    commit(title.text, currentItems)
+                }
+            }
+        }
     }
     val done by rememberUpdatedState(onDone)
     val owner = LocalLifecycleOwner.current
@@ -148,6 +198,7 @@ fun TodoInlineEditor(
             lines[i - 1] = above.copy(value = TextFieldValue(above.value.text + text, TextRange(at)))
             pending = above.key
         }
+        syncDraft()
     }
 
     /** New items from [parts], after line [after] (-1: right under the title); the cursor at the end of the last. */
@@ -155,6 +206,7 @@ fun TodoInlineEditor(
         val made = parts.map { EditLine(newKey(), null, false, marked(it)) }
         lines.addAll(after + 1, made)
         pending = made.last().key
+        syncDraft()
     }
 
     val checklistProgress = if (lines.isNotEmpty()) lines.count { it.done }.toFloat() / lines.size else null
@@ -191,6 +243,7 @@ fun TodoInlineEditor(
                     onValueChange = { v ->
                         if ('\n' !in v.text) {
                             title = v
+                            syncDraft()
                             return@BasicTextField
                         }
                         // Enter, or lines pasted: what follows the first line becomes items at the top.
@@ -215,6 +268,7 @@ fun TodoInlineEditor(
                         .heightIn(min = 44.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val checkSource = remember { MutableInteractionSource() }
                     Box(
                         Modifier
                             .width(TodoCheckWidth)
@@ -242,6 +296,19 @@ fun TodoInlineEditor(
                                         cap = StrokeCap.Round,
                                     )
                                 }
+                            }
+                            .toggleable(
+                                value = line.done,
+                                interactionSource = checkSource,
+                                indication = LocalIndication.current,
+                                role = Role.Checkbox,
+                            ) {
+                                val idx = lines.indexOfFirst { it.key == line.key }
+                                if (idx >= 0) {
+                                    val cur = lines[idx]
+                                    lines[idx] = cur.copy(done = !cur.done)
+                                    cur.id?.let { id -> onToggleItem?.invoke(id) }
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -264,7 +331,21 @@ fun TodoInlineEditor(
                         if (line.value.text.length <= 1) Text("检查项", style = checkItemStyle, color = cs.outline)
                         BasicTextField(
                             value = line.value,
-                            onValueChange = { v -> onItemChange(lines, line.key, v, ::joinUp, ::insertItems, onEmptyEnter = { at -> lines.removeAt(at); onDone() }) },
+                            onValueChange = { v ->
+                                onItemChange(
+                                    lines,
+                                    line.key,
+                                    v,
+                                    ::joinUp,
+                                    ::insertItems,
+                                    onEmptyEnter = { at ->
+                                        lines.removeAt(at)
+                                        syncDraft()
+                                        onDone()
+                                    },
+                                )
+                                syncDraft()
+                            },
                             textStyle = checkItemStyle.copy(
                                 color = if (line.done) cs.outline else cs.onSurface,
                                 textDecoration = if (line.done) TextDecoration.LineThrough else null,
@@ -287,6 +368,24 @@ fun TodoInlineEditor(
                 color = cs.onSurfaceVariant.copy(alpha = 0.72f),
                 modifier = Modifier.weight(1f),
             )
+            if (onOpenDetail != null) {
+                val detailSource = remember { MutableInteractionSource() }
+                Row(
+                    Modifier
+                        .heightIn(min = 34.dp)
+                        .pressScale(detailSource, 0.95f)
+                        .clip(RoundedCornerShape(50))
+                        .background(cs.surfaceContainerHigh)
+                        .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(50))
+                        .clickable(interactionSource = detailSource, indication = LocalIndication.current, role = Role.Button, onClick = onOpenDetail)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.OpenInFull, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                    Text("展开详情", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                }
+            }
             if (onUndo != null) {
                 val undoSource = remember { MutableInteractionSource() }
                 Box(

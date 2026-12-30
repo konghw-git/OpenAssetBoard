@@ -53,8 +53,21 @@ import androidx.compose.ui.semantics.semantics
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Share
+import androidx.lifecycle.createSavedStateHandle
+import com.assetboard.data.Countdown
+import com.assetboard.data.HabitRepository
+import com.assetboard.domain.notes.NoteMarkdown
+import com.assetboard.ui.components.LocalCurrency
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.YearMonth
 import androidx.compose.animation.AnimatedVisibility
 import com.assetboard.ui.components.TabHeader
 import com.assetboard.ui.components.HeaderAction
@@ -257,7 +270,7 @@ fun DiaryScreen(
     backDescription: String = "返回搜索结果",
 ) {
     val container = LocalContainer.current
-    val vm: DiaryViewModel = viewModel { DiaryViewModel(container) }
+    val vm: DiaryViewModel = viewModel { DiaryViewModel(container, createSavedStateHandle()) }
     val date by vm.date.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val sessionStatus = session?.status?.collectAsStateWithLifecycle()?.value
@@ -266,13 +279,18 @@ fun DiaryScreen(
     val pastMidnight by vm.pastMidnight.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var askDelete by remember { mutableStateOf(false) }
     var jump by remember { mutableStateOf(false) }
     val unsavedLeave by vm.unsavedLeave.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val body = session?.text?.collectAsStateWithLifecycle()?.value.orEmpty()
-    // The live Markdown editor's state, the same one the note page uses; fresh with each day.
-    val editorState = remember(session) { NoteEditorState(vm::onInput) }
+    // The live Markdown editor's state, the same one the note page uses; fresh with each day's session.
+    val editorState = remember(session) {
+        NoteEditorState(vm::onInput).apply {
+            session?.text?.value?.let(::sync)
+        }
+    }
     /** The day and its text as they were when 提炼 was tapped: the sheet works on that snapshot. */
     var extracting by remember { mutableStateOf<Pair<LocalDate, String>?>(null) }
     // Set when the text came from a selection: then all of it is ticked to begin with.
@@ -294,7 +312,9 @@ fun DiaryScreen(
             try {
                 val result = withTimeoutOrNull(millis) { snackbar.showSnackbar(TimedVisuals(text, if (t != null) "撤销" else null, millis)) }
                 if (result == null) snackbar.currentSnackbarData?.dismiss()
-                if (result == SnackbarResult.ActionPerformed && t != null) vm.undoTidy(t)
+                if (result == SnackbarResult.ActionPerformed && t != null) {
+                    vm.undoTidy(t) { editorState.apply(it) }
+                }
             } finally {
                 if (showingTidy === t) showingTidy = null
             }
@@ -341,9 +361,11 @@ fun DiaryScreen(
     val today = rememberToday()
     val habits by remember(date) { container.habits.observeDay(date) }.collectAsStateWithLifecycle(null)
     val habitDays by remember(date) { container.habits.observeTotalDaysUpTo(date) }.collectAsStateWithLifecycle(emptyMap())
+    val habitStreaks by remember(date) { container.habits.observeStreaksUpTo(date) }.collectAsStateWithLifecycle(emptyMap())
     val habitsSince by remember { container.habits.observeFirstDate() }.collectAsStateWithLifecycle(null)
-    // From the first check on, every day shows its record, an empty one too; never the future.
-    val showHabits = !date.isAfter(today) && (date == today || habitsSince?.let { !date.isBefore(it) } == true)
+    // From the first check on, every day shows its record, an empty one too; recent make-up days also show.
+    val canMakeUpHabits = HabitRepository.canMakeUp(date, today)
+    val showHabits = !date.isAfter(today) && (date == today || canMakeUpHabits || habitsSince?.let { !date.isBefore(it) } == true)
     var editing by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -380,14 +402,69 @@ fun DiaryScreen(
     val aiPreview by vm.aiPreview.collectAsStateWithLifecycle()
     val aiStatus by vm.aiStatus.collectAsStateWithLifecycle()
     var pendingAiSetup by remember { mutableStateOf<AiAction?>(null) }
-    // The AI passes act on the selection when there is one, the whole body otherwise.
+    // The AI passes act on the selection when there is one, the whole body otherwise, landing on EditHistory.
     val runAi: (AiAction) -> Unit = { kind ->
         val sel = editorState.value.selection
+        val applyToHistory: (com.assetboard.domain.notes.NoteMarkdownEdit.Result) -> Unit = { editorState.apply(it) }
         when (kind) {
-            AiAction.FORMAT -> vm.aiFormat(sel.start, sel.end)
-            AiAction.POLISH -> vm.aiPolish(sel.start, sel.end)
-            AiAction.SUMMARIZE -> vm.aiSummarize(sel.start, sel.end)
-            AiAction.GENERATE -> vm.aiGenerate()
+            AiAction.FORMAT -> vm.aiFormat(sel.start, sel.end, applyToHistory)
+            AiAction.POLISH -> vm.aiPolish(sel.start, sel.end, applyToHistory)
+            AiAction.SUMMARIZE -> vm.aiSummarize(sel.start, sel.end, applyToHistory)
+            AiAction.GENERATE -> vm.aiGenerate(applyToHistory)
+        }
+    }
+    fun formatDayMarkdown(): String = buildString {
+        val week = Recurrence.weekName(date.dayOfWeek)
+        val mood = Mood.of(entry?.mood)?.let { "${it.emoji} ${it.label}" }
+        val weatherText = entry?.let { e ->
+            listOfNotNull(
+                e.weatherCode?.let(WeatherService::describe),
+                if (e.tempMin != null && e.tempMax != null) "${e.tempMin.toInt()}~${e.tempMax.toInt()}°C" else null,
+                e.city,
+            ).joinToString(" ").takeIf { it.isNotEmpty() }
+        }
+        val meta = listOfNotNull(week, mood, weatherText).joinToString(" · ")
+        append("# $date")
+        if (meta.isNotEmpty()) append(" · $meta")
+        append("\n\n")
+        append(body.trim())
+    }
+    fun copyFullText() {
+        val plain = NoteMarkdown.plainText(body).ifBlank { body }
+        context.getSystemService(ClipboardManager::class.java)
+            ?.setPrimaryClip(ClipData.newPlainText("日记", plain))
+        scope.launch { snackbar.showSnackbar("已复制日记全文") }
+    }
+    fun shareDayMarkdown() {
+        val md = formatDayMarkdown()
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${date} 日记")
+            putExtra(Intent.EXTRA_TEXT, md)
+        }
+        runCatching { context.startActivity(Intent.createChooser(send, "分享 / 导出 Markdown")) }
+    }
+    var pendingMonthExport by remember { mutableStateOf<YearMonth?>(null) }
+    val monthExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        val ym = pendingMonthExport
+        pendingMonthExport = null
+        if (uri == null || ym == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val content = vm.exportMonthMarkdown(ym)
+            if (content.isBlank()) {
+                snackbar.showSnackbar("本月还没有日记可导出")
+                return@launch
+            }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            snackbar.showSnackbar(if (ok) "已导出 ${ym.year}年${ym.monthValue}月 Markdown 归档" else "导出失败，请重试")
         }
     }
     LaunchedEffect(vm) { vm.needAiSetup.collect { pendingAiSetup = it } }
@@ -422,20 +499,52 @@ fun DiaryScreen(
                             if (returnToResults == null) HeaderAction(Icons.Outlined.Search, "搜索", onSearch)
                             else HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, backDescription, returnToResults)
                             if (canGenerate) HeaderAction(Icons.Outlined.AutoAwesome, if (body.isBlank()) "AI生成日记" else "AI更新日记", { runAi(AiAction.GENERATE) })
-                            val canExtract = entry != null && body.isNotBlank()
+                            val hasText = body.isNotBlank()
+                            val canExtract = entry != null && hasText
                             val canDelete = entry != null && sessionStatus != DiarySession.Status.UNSAVED
-                            if (canExtract || canDelete) {
-                                var more by remember(date) { mutableStateOf(false) }
-                                Box {
-                                    HeaderAction(Icons.Outlined.MoreVert, "更多日记操作", { more = true })
-                                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                                        if (canExtract) DropdownMenuItem(text = { Text("提炼到笔记") },
-                                            leadingIcon = { Icon(Icons.Outlined.Lightbulb, null) },
-                                            onClick = { more = false; extractingSelection = false; extracting = date to body })
-                                        if (canDelete) DropdownMenuItem(text = { Text("删除这篇", color = cs.error) },
-                                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
-                                            onClick = { more = false; askDelete = true })
+                            var more by remember(date) { mutableStateOf(false) }
+                            Box {
+                                HeaderAction(Icons.Outlined.MoreVert, "更多日记操作", { more = true })
+                                DropdownMenu(expanded = more, onDismissRequest = { more = false }, shape = RoundedCornerShape(18.dp)) {
+                                    if (hasText) {
+                                        DropdownMenuItem(
+                                            text = { Text("复制全文") },
+                                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                            onClick = { more = false; copyFullText() },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("分享 / 导出 Markdown") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                            onClick = { more = false; shareDayMarkdown() },
+                                        )
                                     }
+                                    DropdownMenuItem(
+                                        text = { Text("导出本月 Markdown") },
+                                        leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
+                                        onClick = {
+                                            more = false
+                                            val ym = YearMonth.from(date)
+                                            scope.launch {
+                                                val preview = vm.exportMonthMarkdown(ym)
+                                                if (preview.isBlank()) {
+                                                    snackbar.showSnackbar("本月还没有日记可导出")
+                                                } else {
+                                                    pendingMonthExport = ym
+                                                    monthExportLauncher.launch("diary-$ym.md")
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (canExtract) DropdownMenuItem(
+                                        text = { Text("提炼到笔记") },
+                                        leadingIcon = { Icon(Icons.Outlined.Lightbulb, null) },
+                                        onClick = { more = false; extractingSelection = false; extracting = date to body },
+                                    )
+                                    if (canDelete) DropdownMenuItem(
+                                        text = { Text("删除这篇", color = cs.error) },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = cs.error) },
+                                        onClick = { more = false; askDelete = true },
+                                    )
                                 }
                             }
                             SettingsAction(onSettings)
@@ -490,9 +599,20 @@ fun DiaryScreen(
                         vm, date, today, entry,
                         habits = habits?.takeIf { showHabits && it.shown.isNotEmpty() },
                         habitDays = habitDays,
+                        habitStreaks = habitStreaks,
                         onStocktake = onStocktake,
                         onOpenStocktake = onOpenStocktake,
                         onOpenNote = onOpenNote,
+                        onCountdownDeleted = { deleted ->
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                val res = withTimeoutOrNull(NOTICE_MS) {
+                                    snackbar.showSnackbar(TimedVisuals("已删除倒数日「${deleted.title}」", "撤销", NOTICE_MS))
+                                }
+                                if (res == null) snackbar.currentSnackbarData?.dismiss()
+                                if (res == SnackbarResult.ActionPerformed) vm.restoreCountdown(deleted)
+                            }
+                        },
                     )
                 }
                 drafts.forEach { d ->
@@ -502,7 +622,7 @@ fun DiaryScreen(
                             RecoveryDraftPreview(d.id, d.text, cs.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 DiscardRecoveryDraft(d.id) { vm.discardDraft(d) }
-                                TextButton(onClick = { vm.appendDraft(d) }) { Text("追加到正文") }
+                                TextButton(onClick = { vm.appendDraft(d) { editorState.apply(it) } }) { Text("追加到正文") }
                             }
                         }
                     }
@@ -609,9 +729,11 @@ private fun DayCard(
     entry: DiaryEntry?,
     habits: HabitDay?,
     habitDays: Map<String, Int>,
+    habitStreaks: Map<String, Int>,
     onStocktake: () -> Unit,
     onOpenStocktake: (String) -> Unit,
     onOpenNote: (String) -> Unit,
+    onCountdownDeleted: (Countdown) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
@@ -633,7 +755,11 @@ private fun DayCard(
     val canMood = !date.isAfter(today)
     val shape = RoundedCornerShape(if (collapsed) 18.dp else 22.dp)
     if (editingCountdown.first) {
-        CountdownEditorSheet(id = editingCountdown.second, onDismiss = { editingCountdown = false to null })
+        CountdownEditorSheet(
+            id = editingCountdown.second,
+            onDismiss = { editingCountdown = false to null },
+            onDeleted = onCountdownDeleted,
+        )
     }
     Box(
         Modifier
@@ -688,12 +814,16 @@ private fun DayCard(
                 }
             }
             habits?.let {
+                val canEditHabits = HabitRepository.canMakeUp(date, today)
                 androidx.compose.runtime.key(date) {
                     DiaryHabits(
                         date = date,
+                        isToday = date == today,
                         day = it,
                         totalDays = habitDays,
-                        onCheck = if (date == today) ({ habit -> vm.toggleTodayHabit(habit, date) }) else null,
+                        streaks = habitStreaks,
+                        onCheck = if (canEditHabits) ({ habit -> vm.toggleHabitOnDate(habit, date) }) else null,
+                        onToggleSkip = if (canEditHabits) ({ habit -> vm.toggleHabitSkipOnDate(habit, date) }) else null,
                     )
                 }
             }
@@ -712,10 +842,11 @@ private fun DayCard(
             // Two compact domain-tinted bento cells; switch to compact rows only on very narrow large-font screens.
             DayFigures { tile, inline ->
                 val last = stocktakes.lastOrNull()
+                val currencySymbol = LocalCurrency.current.symbol
                 DayTile(
                     icon = Icons.Outlined.Checklist,
                     label = if (last != null && stocktakes.size > 1) "盘点 ${stocktakes.size} 次" else "当天盘点",
-                    value = last?.let { amount("¥" + Money.short(it.point.netWorth)) } ?: if (date == today) "去盘点" else "未盘点",
+                    value = last?.let { amount(currencySymbol + Money.short(it.point.netWorth)) } ?: if (date == today) "去盘点" else "未盘点",
                     note = last?.let { s -> s.change?.takeIf { it != 0L }?.let { amount(Money.format(it, signed = true)) } ?: Dates.time(s.point.snapshot.at) },
                     tint = cs.primary,
                     muted = last == null,
@@ -809,9 +940,39 @@ private fun DayCard(
                 DayFold.YEARS -> FoldList {
                     onThisDay.forEachIndexed { idx, e ->
                         if (idx > 0) FoldRule()
-                        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).clickable { vm.open(LocalDate.parse(e.date)) }.padding(horizontal = 4.dp, vertical = 5.dp)) {
-                            Text(e.date.take(4), style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle), color = cs.primary, modifier = Modifier.width(44.dp))
-                            Text(e.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val cleanFirstLine = remember(e.body) {
+                            NoteMarkdown.title(e.body).ifEmpty {
+                                NoteMarkdown.plainText(e.body).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                            }.trim()
+                        }
+                        val yearMood = Mood.of(e.mood)?.let { "${it.emoji} ${it.label}" }
+                        val yearWeather = listOfNotNull(
+                            e.weatherCode?.let(WeatherService::describe),
+                            if (e.tempMin != null && e.tempMax != null) "${e.tempMin.toInt()}~${e.tempMax.toInt()}°C" else null,
+                            e.city,
+                        ).joinToString(" ").takeIf { it.isNotEmpty() }
+                        val yearMeta = listOfNotNull(yearMood, yearWeather).joinToString(" · ")
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.extraSmall)
+                                .clickable { vm.open(LocalDate.parse(e.date)) }
+                                .padding(horizontal = 4.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                e.date.take(4),
+                                style = MaterialTheme.typography.labelMedium.merge(com.assetboard.ui.theme.NumberStyle),
+                                color = cs.primary,
+                                modifier = Modifier.width(44.dp),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (cleanFirstLine.isNotEmpty()) {
+                                    Text(cleanFirstLine, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (yearMeta.isNotEmpty()) {
+                                    Text(yearMeta, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
                 }
@@ -837,7 +998,7 @@ private fun CollapsedDayStrip(
     val cs = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val last = stocktakes.lastOrNull()
-    val netWorth = last?.let { amount("¥" + Money.short(it.point.netWorth)) }
+    val netWorth = last?.let { amount(LocalCurrency.current.symbol + Money.short(it.point.netWorth)) }
     val summary = buildAnnotatedString {
         var any = false
         fun sep() {
@@ -923,14 +1084,14 @@ private fun CardFoldButton(collapsed: Boolean, onClick: () -> Unit) {
     val desc = if (collapsed) "展开今日概览" else "收起今日概览"
     Box(
         Modifier
-            .size(28.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(24.dp).clip(CircleShape).background(cs.surfaceContainerHigh.copy(alpha = 0.6f)),
+            Modifier.size(26.dp).clip(CircleShape).background(cs.surfaceContainerHigh.copy(alpha = 0.6f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1179,28 +1340,33 @@ private fun DiaryCountdowns(
                 tint = accent,
                 modifier = Modifier.size(14.dp),
             )
-            Text(
-                featured.countdown.title,
-                style = MaterialTheme.typography.labelLarge,
-                color = cs.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (states.size > 1) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    "+${states.size - 1}",
-                    style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
-                    color = cs.onSurfaceVariant,
+                    featured.countdown.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurface,
                     maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
-                        .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (states.size > 1) {
+                    Text(
+                        "+${states.size - 1}",
+                        style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                            .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
             val badgeText = when {
                 featured.isToday -> if (featured.nth != null) "第 ${featured.nth} 年 · 今天" else "就是今天"
                 featured.passed -> "已过 ${-featured.days} 天"
@@ -1438,20 +1604,33 @@ private fun DiaryCountdownRow(
 /** How long the 撤销 of an AI edit, or a note just extracted into, stays offered: long enough to read and reach. */
 private const val NOTICE_MS = 4_000L
 
-/** The day's summary stays read-only. Only today's sheet can change check-ins. */
+/** The day's summary, supporting today's check-in and up to 7 days of make-up / rest-day adjustments. */
 @Composable
 private fun DiaryHabits(
     date: LocalDate,
+    isToday: Boolean,
     day: HabitDay,
     totalDays: Map<String, Int>,
+    streaks: Map<String, Int>,
     onCheck: ((Habit) -> Unit)?,
+    onToggleSkip: ((Habit) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     var expanded by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
     val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.SHORT), label = "habitsTurn")
-    if (checking && onCheck != null) HabitCheckInSheet(date, day, onCheck) { checking = false }
+    if (checking && onCheck != null) {
+        HabitCheckInSheet(
+            date = date,
+            day = day,
+            onToggle = onCheck,
+            onDismiss = { checking = false },
+            isToday = isToday,
+            streaks = streaks,
+            onToggleSkip = onToggleSkip,
+        )
+    }
     val shape = RoundedCornerShape(12.dp)
     Column(
         Modifier
@@ -1525,31 +1704,54 @@ private fun DiaryHabits(
                                     val done = habit.key in day.checked
                                     val rest = !done && habit.key in day.skipped
                                     val daysCount = totalDays[habit.key] ?: 0
+                                    val streakCount = streaks[habit.key] ?: 0
                                     HabitGridCell(
                                         habit = habit,
                                         done = done,
                                         rest = rest,
                                         daysCount = daysCount,
+                                        streakCount = streakCount,
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
                                 }
                                 if (items.size < columns) Spacer(Modifier.weight(1f))
                             }
                         }
-                        if (onCheck != null) {
-                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.End) {
-                                val pillShape = RoundedCornerShape(50)
-                                Row(
-                                    Modifier
-                                        .clip(pillShape)
-                                        .background(cs.primary.copy(alpha = 0.11f))
-                                        .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
-                                        .clickable(role = Role.Button) { checking = true }
-                                        .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("去打卡", style = MaterialTheme.typography.labelMedium, color = cs.primary)
-                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                        val bestStreak = day.shown.maxOfOrNull { streaks[it.key] ?: 0 } ?: 0
+                        if (onCheck != null || bestStreak > 0) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (bestStreak > 0) {
+                                    Text(
+                                        "连续打卡最高 $bestStreak 天",
+                                        style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                                if (onCheck != null) {
+                                    val pillShape = RoundedCornerShape(50)
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 36.dp)
+                                            .clip(pillShape)
+                                            .background(cs.primary.copy(alpha = 0.11f))
+                                            .border(0.6.dp, cs.primary.copy(alpha = 0.22f), pillShape)
+                                            .clickable(role = Role.Button) { checking = true }
+                                            .padding(start = 11.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            if (isToday) "去打卡" else "补打卡",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = cs.primary,
+                                        )
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                    }
                                 }
                             }
                         }
@@ -1566,10 +1768,15 @@ private fun HabitGridCell(
     done: Boolean,
     rest: Boolean,
     daysCount: Int,
+    streakCount: Int = 0,
+    onToggleCheck: (() -> Unit)? = null,
+    onToggleSkip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val haptic = LocalHapticFeedback.current
+    var menuOpen by remember { mutableStateOf(false) }
     val status = when { done -> "已完成"; rest -> "休息"; else -> "未完成" }
     val cellShape = RoundedCornerShape(10.dp)
     val cellBg = when {
@@ -1581,50 +1788,87 @@ private fun HabitGridCell(
         done -> habit.tint.copy(alpha = if (dark) 0.34f else 0.24f)
         else -> cs.outlineVariant.copy(alpha = if (dark) 0.36f else 0.42f)
     }
-    Row(
-        modifier
-            .heightIn(min = 36.dp)
-            .clip(cellShape)
-            .background(cellBg)
-            .border(0.55.dp, cellBorder, cellShape)
-            .semantics(mergeDescendants = true) {
-                stateDescription = if (daysCount > 0) "$status，已打卡 $daysCount 天" else status
+    val hasMenu = onToggleCheck != null || onToggleSkip != null
+    Box(modifier) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .heightIn(min = 38.dp)
+                .clip(cellShape)
+                .background(cellBg)
+                .border(0.55.dp, cellBorder, cellShape)
+                .then(
+                    if (hasMenu) {
+                        Modifier.combinedClickable(
+                            onClick = { onToggleCheck?.invoke() },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuOpen = true
+                            },
+                        )
+                    } else Modifier,
+                )
+                .semantics(mergeDescendants = true) {
+                    val streakNote = if (streakCount > 0) "，连续 $streakCount 天" else ""
+                    stateDescription = if (daysCount > 0) "$status，已打卡 $daysCount 天$streakNote" else status
+                }
+                .padding(horizontal = 7.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+        ) {
+            if (rest) {
+                Box(
+                    Modifier.size(17.dp).clip(RoundedCornerShape(4.dp)).background(cs.surfaceContainerHighest.copy(alpha = 0.85f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("休", style = MaterialTheme.typography.labelSmall, fontSize = 11.sp, color = cs.onSurfaceVariant)
+                }
+            } else {
+                Icon(
+                    if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    null,
+                    Modifier.size(14.dp),
+                    tint = if (done) habit.tint else cs.outline.copy(alpha = 0.72f),
+                )
             }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        if (rest) {
-            Box(
-                Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(cs.surfaceContainerHighest.copy(alpha = 0.85f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("休", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = cs.onSurfaceVariant)
-            }
-        } else {
-            Icon(
-                if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                null,
-                Modifier.size(14.dp),
-                tint = if (done) habit.tint else cs.outline.copy(alpha = 0.72f),
+            Text(
+                text = habit.label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
+                color = if (done) cs.onSurface else cs.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 12.5.sp),
+                modifier = Modifier.weight(1f),
+            )
+            HabitDayProgressBadge(
+                habitKey = habit.key,
+                days = daysCount,
+                accent = habit.tint,
             )
         }
-        Text(
-            text = habit.label,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = if (done) FontWeight.Medium else FontWeight.Normal,
-            color = if (done) cs.onSurface else cs.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 12.5.sp),
-            modifier = Modifier.weight(1f),
-        )
-        HabitDayProgressBadge(
-            habitKey = habit.key,
-            days = daysCount,
-            accent = habit.tint,
-        )
+        if (hasMenu) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                if (onToggleCheck != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (done) "取消打卡" else "标记已打卡") },
+                        onClick = { menuOpen = false; onToggleCheck() },
+                    )
+                }
+                if (onToggleSkip != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (rest) "取消休息（请假）" else "标记休息（请假）") },
+                        onClick = { menuOpen = false; onToggleSkip() },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1671,7 +1915,7 @@ private fun HabitDayProgressBadge(
 
     Row(
         Modifier
-            .widthIn(min = 44.dp)
+            .widthIn(min = 46.dp)
             .testTag("habit-progress-$habitKey")
             .clip(shape)
             .background(pillBg)
@@ -1724,7 +1968,7 @@ private fun HabitDayProgressBadge(
         Text(
             text = "${days}天",
             style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = if (progress.petals >= 3) FontWeight.SemiBold else FontWeight.Medium,
             color = labelColor,
             maxLines = 1,
@@ -1797,7 +2041,8 @@ private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit, onCol
                 )
                 Box(
                     Modifier
-                        .size(29.dp)
+                        .widthIn(min = 31.dp)
+                        .height(44.dp)
                         .clip(CircleShape)
                         .background(pillFill)
                         .border(0.8.dp, pillBorder, CircleShape)
@@ -1817,7 +2062,7 @@ private fun MoodLine(mood: Mood?, today: Boolean, onPick: (Mood?) -> Unit, onCol
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-        if (maxWidth / LocalDensity.current.fontScale < 262.dp) {
+        if (maxWidth / LocalDensity.current.fontScale < 268.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { title() }
@@ -2037,10 +2282,10 @@ private fun DayHeader(
             if (onToday != null) {
                 Box(
                     Modifier
-                        .height(34.dp)
+                        .height(44.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onToday)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("今天", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.SemiBold)
@@ -2086,7 +2331,7 @@ private fun DayHeader(
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 4.dp)) {
-        val unified = maxWidth / LocalDensity.current.fontScale >= 275.dp
+        val unified = maxWidth / LocalDensity.current.fontScale >= (if (onToday != null) 340.dp else 295.dp)
         Column(Modifier.fillMaxWidth()) {
             if (unified) {
                 Row(
@@ -2153,7 +2398,7 @@ private fun DayNavButton(
     val cs = MaterialTheme.colorScheme
     Box(
         Modifier
-            .size(width = 36.dp, height = 34.dp)
+            .size(width = 44.dp, height = 44.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,

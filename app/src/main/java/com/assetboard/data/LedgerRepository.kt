@@ -2,13 +2,17 @@ package com.assetboard.data
 
 import androidx.room.withTransaction
 import com.assetboard.domain.AppClock
+import com.assetboard.domain.Bills
 import com.assetboard.domain.LedgerData
+import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Rules
 import com.assetboard.domain.ensure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -59,6 +63,52 @@ class LedgerRepository(
         .onStart { repairLegacyDefaultGroups() }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val billCategories: StateFlow<List<BillCategoryRow>> = dao.observeBillCategories()
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    private val _pendingSnapshotUndo = MutableStateFlow<DeletedSnapshot?>(null)
+    val pendingSnapshotUndo: StateFlow<DeletedSnapshot?> = _pendingSnapshotUndo.asStateFlow()
+
+    fun offerSnapshotUndo(deleted: DeletedSnapshot) {
+        _pendingSnapshotUndo.value = deleted
+    }
+
+    fun consumeSnapshotUndo(snapshotId: String? = null): DeletedSnapshot? {
+        val current = _pendingSnapshotUndo.value ?: return null
+        if (snapshotId != null && current.snapshot.id != snapshotId) return null
+        _pendingSnapshotUndo.value = null
+        return current
+    }
+
+    private val _pendingFlowUndo = MutableStateFlow<MoneyFlow?>(null)
+    val pendingFlowUndo: StateFlow<MoneyFlow?> = _pendingFlowUndo.asStateFlow()
+
+    fun offerFlowUndo(flow: MoneyFlow) {
+        _pendingFlowUndo.value = flow
+    }
+
+    fun consumeFlowUndo(flowId: String? = null): MoneyFlow? {
+        val current = _pendingFlowUndo.value ?: return null
+        if (flowId != null && current.id != flowId) return null
+        _pendingFlowUndo.value = null
+        return current
+    }
+
+    @Volatile
+    private var pendingAccountPeriod: Pair<String, LongRange>? = null
+
+    fun setPendingAccountPeriod(accountId: String, period: LongRange) {
+        pendingAccountPeriod = accountId to period
+    }
+
+    fun consumePendingAccountPeriod(accountId: String): LongRange? {
+        val current = pendingAccountPeriod ?: return null
+        if (current.first != accountId) return null
+        pendingAccountPeriod = null
+        return current.second
+    }
 
     suspend fun loadOnce(): LedgerData = db.withTransaction {
         LedgerData(dao.groups(), dao.accounts(), dao.valuations(), dao.flows(), dao.snapshots(), dao.snapshotItems())
@@ -227,6 +277,37 @@ class LedgerRepository(
         val a = requireAccount(id)
         val stamp = ChangeStamps.stamp(clock())
         dao.updateAccount(a.copy(isDisabled = disabled, changedAt = stamp.at, changeId = stamp.id))
+    }
+
+    /** Moves an active account up or down within its own [Account.groupId], stamping changed rows. */
+    suspend fun moveAccountInGroup(accountId: String, delta: Int) = write {
+        db.withTransaction {
+            val target = dao.account(accountId) ?: return@withTransaction
+            if (target.isDisabled || delta == 0) return@withTransaction
+            val all = dao.accounts()
+            val peers = all.filter { it.groupId == target.groupId && !it.isDisabled }.toMutableList()
+            val i = peers.indexOfFirst { it.id == accountId }
+            val j = i + delta
+            if (i < 0 || j !in peers.indices) return@withTransaction
+            peers.add(j, peers.removeAt(i))
+            val existingSlots = all.filter { it.groupId == target.groupId && !it.isDisabled }.map { it.sortOrder }.sorted()
+            val stamp = ChangeStamps.stamp(clock())
+            val updates = if (existingSlots.distinct().size == peers.size) {
+                peers.mapIndexedNotNull { idx, acc ->
+                    val nextOrder = existingSlots[idx]
+                    if (acc.sortOrder != nextOrder) acc.copy(sortOrder = nextOrder, changedAt = stamp.at, changeId = stamp.id) else null
+                }
+            } else {
+                val peerIter = peers.iterator()
+                val reorderedAll = all.map { acc ->
+                    if (acc.groupId == target.groupId && !acc.isDisabled) peerIter.next() else acc
+                }
+                reorderedAll.mapIndexedNotNull { idx, acc ->
+                    if (acc.sortOrder != idx) acc.copy(sortOrder = idx, changedAt = stamp.at, changeId = stamp.id) else null
+                }
+            }
+            if (updates.isNotEmpty()) dao.updateAccounts(updates)
+        }
     }
 
     /** Only an account holding nothing but its baseline may be deleted by quick swipe; full deletion uses [deleteAccountCascade]. */
@@ -467,10 +548,144 @@ class LedgerRepository(
         if (dao.flow(flow.id) == null) dao.insertFlow(stamped) else dao.updateFlow(stamped)
     }
 
-    suspend fun deleteFlow(id: String) = write {
-        dao.flow(id)?.let {
-            db.dao().putTombstone(deletedTombstone("flows", RowKey.of("flows", it.id), clock()))
-            dao.deleteFlow(it)
+    suspend fun deleteFlow(id: String): MoneyFlow? = write {
+        db.withTransaction {
+            dao.flow(id)?.also {
+                db.dao().putTombstone(deletedTombstone("flows", RowKey.of("flows", it.id), clock()))
+                dao.deleteFlow(it)
+            }
+        }
+    }
+
+    /** Restores a deleted [MoneyFlow] as a new change (§5.4), clearing its tombstone first. */
+    suspend fun restoreFlow(flow: MoneyFlow) = write {
+        db.withTransaction {
+            if (dao.flow(flow.id) != null) return@withTransaction
+            dao.deleteTombstone("flows", RowKey.of("flows", flow.id))
+            putFlow(flow)
+        }
+    }
+
+    // ---------------------------------------------------------------- bill categories
+
+    private fun defaultBillCategoryRows(): List<BillCategoryRow> = buildList {
+        Bills.expense.forEachIndexed { idx, c ->
+            add(BillCategoryRow(key = c.key, label = c.label, income = false, hidden = false, sortOrder = idx))
+        }
+        Bills.income.forEachIndexed { idx, c ->
+            add(BillCategoryRow(key = c.key, label = c.label, income = true, hidden = false, sortOrder = idx))
+        }
+    }
+
+    private suspend fun materializedBillCategories(stamp: ChangeStamp): List<BillCategoryRow> {
+        val existing = dao.billCategories()
+        val defaults = defaultBillCategoryRows()
+        if (existing.isEmpty()) {
+            return defaults.map { it.copy(changedAt = stamp.at, changeId = stamp.id) }
+        }
+        val byKey = existing.associateBy { it.key }
+        return buildList {
+            defaults.forEach { def ->
+                val row = byKey[def.key]
+                add(
+                    when {
+                        row == null -> def.copy(changedAt = stamp.at, changeId = stamp.id)
+                        row.changedAt == 0L -> row.copy(changedAt = stamp.at, changeId = stamp.id)
+                        else -> row
+                    },
+                )
+            }
+            existing.filter { row -> defaults.none { it.key == row.key } }.forEach { row ->
+                add(if (row.changedAt == 0L) row.copy(changedAt = stamp.at, changeId = stamp.id) else row)
+            }
+        }
+    }
+
+    /**
+     * Creates or updates a bill category. On first customization, materializes all built-in
+     * defaults alongside the new/edited row. Validates non-blank label (<= 8 chars) and no ':' in key.
+     */
+    suspend fun saveBillCategory(key: String?, label: String, income: Boolean): String = write {
+        val cleanLabel = label.trim()
+        ensure(cleanLabel.isNotEmpty()) { "分类名称不能为空" }
+        ensure(cleanLabel.length <= 8) { "分类名称最多 8 个字" }
+        val requestedKey = key?.trim()?.takeIf { it.isNotEmpty() }
+        ensure(requestedKey == null || ':' !in requestedKey) { "分类标识不能包含冒号" }
+        db.withTransaction {
+            val stamp = ChangeStamps.stamp(clock())
+            val all = materializedBillCategories(stamp)
+            ensure(all.none { it.income == income && it.label == cleanLabel && it.key != requestedKey }) {
+                "已有同名分类「$cleanLabel」"
+            }
+            val existingRow = requestedKey?.let { k -> all.firstOrNull { it.key == k } }
+            if (existingRow != null) {
+                ensure(existingRow.income == income) { "不能更改已有分类的收支方向" }
+                dao.deleteTombstone("billCategories", RowKey.of("billCategories", existingRow.key))
+                dao.putBillCategories(
+                    all.map {
+                        if (it.key == existingRow.key) {
+                            existingRow.copy(label = cleanLabel, hidden = false, changedAt = stamp.at, changeId = stamp.id)
+                        } else it
+                    },
+                )
+                existingRow.key
+            } else {
+                val actualKey = requestedKey ?: ("custom_" + newId().replace("-", "").take(12))
+                val nextOrder = (all.filter { it.income == income }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val fresh = BillCategoryRow(
+                    key = actualKey,
+                    label = cleanLabel,
+                    income = income,
+                    hidden = false,
+                    sortOrder = nextOrder,
+                    changedAt = stamp.at,
+                    changeId = stamp.id,
+                )
+                dao.deleteTombstone("billCategories", RowKey.of("billCategories", actualKey))
+                dao.putBillCategories(all + fresh)
+                actualKey
+            }
+        }
+    }
+
+    /** Hides or restores a bill category, ensuring at least 1 visible category remains for both expense and income. */
+    suspend fun setBillCategoryHidden(key: String, hidden: Boolean) = write {
+        val cleanKey = key.trim()
+        ensure(cleanKey.isNotEmpty() && ':' !in cleanKey) { "分类标识无效" }
+        db.withTransaction {
+            val stamp = ChangeStamps.stamp(clock())
+            val all = materializedBillCategories(stamp)
+            val target = all.firstOrNull { it.key == cleanKey } ?: throw LedgerException("分类不存在")
+            if (hidden) {
+                val remainingVisible = all.count { it.income == target.income && !it.hidden && it.key != cleanKey }
+                ensure(remainingVisible >= 1) {
+                    if (target.income) "至少保留 1 个可见的收入分类" else "至少保留 1 个可见的支出分类"
+                }
+            }
+            dao.putBillCategories(
+                all.map {
+                    if (it.key == cleanKey) target.copy(hidden = hidden, changedAt = stamp.at, changeId = stamp.id) else it
+                },
+            )
+        }
+    }
+
+    /** Permanently deletes a user-created custom bill category and records a `billCategories` tombstone. */
+    suspend fun deleteCustomBillCategory(key: String) = write {
+        val cleanKey = key.trim()
+        ensure(cleanKey.isNotEmpty() && ':' !in cleanKey) { "分类标识无效" }
+        val isBuiltIn = Bills.expense.any { it.key == cleanKey } || Bills.income.any { it.key == cleanKey }
+        ensure(!isBuiltIn) { "默认分类不能删除，可选择隐藏" }
+        db.withTransaction {
+            val now = clock()
+            val existing = dao.billCategories()
+            val target = existing.firstOrNull { it.key == cleanKey } ?: return@withTransaction
+            val remainingVisible = existing.count { it.income == target.income && !it.hidden && it.key != cleanKey }
+            ensure(remainingVisible >= 1) {
+                if (target.income) "至少保留 1 个可见的收入分类" else "至少保留 1 个可见的支出分类"
+            }
+            dao.putTombstone(deletedTombstone("billCategories", RowKey.of("billCategories", cleanKey), now))
+            dao.deleteBillCategory(cleanKey)
         }
     }
 
@@ -482,77 +697,145 @@ class LedgerRepository(
      * stocktake, so deleting the stocktake leaves it in place.
      */
     suspend fun createSnapshot(at: Long, entries: List<StocktakeEntry>, note: String? = null): String = write {
-        ensure(entries.isNotEmpty()) { "没有可盘点的账户" }
-        ensure(dao.snapshotAt(at) == null) { "这个时刻已有一次盘点，请直接编辑那一次" }
-        val sid = newId()
-        val now = clock()
-        // One operation, one stamp: the snapshot, its valuations and its items win or lose together.
-        val stamp = ChangeStamps.stamp(now)
-        dao.insertSnapshot(Snapshot(sid, at, note, changedAt = stamp.at, changeId = stamp.id))
-        for (e in entries) {
-            val a = requireAccount(e.accountId)
-            Rules.checkValuationTime(a, at)
-            val stored = signOf(a) * e.displayValue
-            val existing = dao.valuationAt(a.id, at)
-            val vid = if (existing != null) {
-                if (existing.value != stored) {
-                    dao.updateValuation(existing.copy(value = stored, changedAt = stamp.at, changeId = stamp.id))
-                }
-                existing.id
-            } else {
-                newId().also {
-                    dao.insertValuation(
-                        Valuation(it, a.id, at, stored, snapshotId = sid, createdAt = now, changedAt = stamp.at, changeId = stamp.id),
-                    )
-                }
-            }
-            dao.insertSnapshotItem(
-                SnapshotItem(sid, a.id, vid, included = a.includeInTotal && !a.isDisabled, changedAt = stamp.at, changeId = stamp.id),
-            )
-        }
-        sid
-    }
-
-    /** Edits use the stocktake's own account list; a date change moves all of its valuations together. */
-    suspend fun updateSnapshot(id: String, at: Long, entries: List<StocktakeEntry>) = write {
-        val snap = dao.snapshot(id) ?: return@write
-        val items = dao.itemsOfSnapshot(id)
-        val byAccount = entries.associateBy { it.accountId }
-        val owned = dao.valuationsOfSnapshot(id).associateBy { it.id }
-        if (at != snap.at) {
-            ensure(dao.snapshotAt(at) == null) { "这个时刻已有一次盘点" }
-            ensure(items.all { it.valuationId in owned }) { "这次盘点沿用了期初或单独补录的记录，不能改日期" }
-            for (item in items) {
-                val a = requireAccount(item.accountId)
+        db.withTransaction {
+            ensure(entries.isNotEmpty()) { "没有可盘点的账户" }
+            ensure(dao.snapshotAt(at) == null) { "这个时刻已有一次盘点，请直接编辑那一次" }
+            val sid = newId()
+            val now = clock()
+            val cleanNote = note?.trim()?.ifEmpty { null }
+            // One operation, one stamp: the snapshot, its valuations and its items win or lose together.
+            val stamp = ChangeStamps.stamp(now)
+            dao.insertSnapshot(Snapshot(sid, at, cleanNote, changedAt = stamp.at, changeId = stamp.id))
+            for (e in entries) {
+                val a = requireAccount(e.accountId)
                 Rules.checkValuationTime(a, at)
-                ensure(dao.valuationAt(a.id, at) == null) { "「${a.name}」在新时刻已有记录" }
+                val stored = signOf(a) * e.displayValue
+                val existing = dao.valuationAt(a.id, at)
+                val vid = if (existing != null) {
+                    if (existing.value != stored) {
+                        dao.updateValuation(existing.copy(value = stored, changedAt = stamp.at, changeId = stamp.id))
+                    }
+                    existing.id
+                } else {
+                    newId().also {
+                        dao.insertValuation(
+                            Valuation(it, a.id, at, stored, snapshotId = sid, createdAt = now, changedAt = stamp.at, changeId = stamp.id),
+                        )
+                    }
+                }
+                dao.insertSnapshotItem(
+                    SnapshotItem(sid, a.id, vid, included = a.includeInTotal && !a.isDisabled, changedAt = stamp.at, changeId = stamp.id),
+                )
             }
+            sid
         }
-        val stamp = ChangeStamps.stamp(clock())
-        for (item in items) {
-            val v = dao.valuation(item.valuationId) ?: continue
-            val a = requireAccount(item.accountId)
-            val stored = byAccount[item.accountId]?.let { signOf(a) * it.displayValue } ?: v.value
-            val newAt = if (item.valuationId in owned) at else v.at
-            if (stored != v.value || newAt != v.at) {
-                dao.updateValuation(v.copy(value = stored, at = newAt, changedAt = stamp.at, changeId = stamp.id))
-            }
-        }
-        if (at != snap.at) dao.updateSnapshot(snap.copy(at = at, changedAt = stamp.at, changeId = stamp.id))
     }
 
-    suspend fun deleteSnapshot(id: String) = write {
-        val snap = dao.snapshot(id) ?: return@write
-        val now = clock()
-        // The foreign key cascades the rows away; the tombstones have to be written first.
-        for (item in dao.itemsOfSnapshot(id)) {
-            db.dao().putTombstone(deletedTombstone("snapshotItems", RowKey.of("snapshotItems", item.snapshotId, item.accountId), now))
+    /**
+     * Updates a stocktake's timestamp, note and valuations. Also allows back-filling an account
+     * that was not originally in [snapshot_items] once its [Account.baselineAt] has been moved to `<= at`.
+     */
+    suspend fun updateSnapshot(id: String, at: Long, entries: List<StocktakeEntry>, note: String? = null) = write {
+        db.withTransaction {
+            val snap = dao.snapshot(id) ?: return@withTransaction
+            val items = dao.itemsOfSnapshot(id)
+            val existingAccountIds = items.mapTo(HashSet()) { it.accountId }
+            val byAccount = entries.associateBy { it.accountId }
+            val additionalEntries = entries.filter { it.accountId !in existingAccountIds }.distinctBy { it.accountId }
+            val owned = dao.valuationsOfSnapshot(id).associateBy { it.id }
+            if (at != snap.at) {
+                ensure(dao.snapshotAt(at) == null) { "这个时刻已有一次盘点" }
+                ensure(items.all { it.valuationId in owned }) { "这次盘点沿用了期初或单独补录的记录，不能改日期" }
+                for (item in items) {
+                    val a = requireAccount(item.accountId)
+                    Rules.checkValuationTime(a, at)
+                    ensure(dao.valuationAt(a.id, at) == null) { "「${a.name}」在新时刻已有记录" }
+                }
+            }
+            for (extra in additionalEntries) {
+                val a = requireAccount(extra.accountId)
+                Rules.checkValuationTime(a, at)
+            }
+            val now = clock()
+            val stamp = ChangeStamps.stamp(now)
+            for (item in items) {
+                val v = dao.valuation(item.valuationId) ?: continue
+                val a = requireAccount(item.accountId)
+                val stored = byAccount[item.accountId]?.let { signOf(a) * it.displayValue } ?: v.value
+                val newAt = if (item.valuationId in owned) at else v.at
+                if (stored != v.value || newAt != v.at) {
+                    dao.updateValuation(v.copy(value = stored, at = newAt, changedAt = stamp.at, changeId = stamp.id))
+                }
+            }
+            for (extra in additionalEntries) {
+                val a = requireAccount(extra.accountId)
+                val stored = signOf(a) * extra.displayValue
+                val existingVal = dao.valuationAt(a.id, at)
+                val vid = if (existingVal != null) {
+                    if (existingVal.value != stored) {
+                        dao.updateValuation(existingVal.copy(value = stored, changedAt = stamp.at, changeId = stamp.id))
+                    }
+                    existingVal.id
+                } else {
+                    newId().also {
+                        dao.insertValuation(
+                            Valuation(it, a.id, at, stored, snapshotId = id, createdAt = now, changedAt = stamp.at, changeId = stamp.id),
+                        )
+                    }
+                }
+                dao.deleteTombstone("snapshotItems", RowKey.of("snapshotItems", id, a.id))
+                dao.insertSnapshotItem(
+                    SnapshotItem(id, a.id, vid, included = a.includeInTotal && !a.isDisabled, changedAt = stamp.at, changeId = stamp.id),
+                )
+            }
+            val cleanNote = note?.trim()?.ifEmpty { null }
+            if (at != snap.at || cleanNote != snap.note) {
+                dao.updateSnapshot(snap.copy(at = at, note = cleanNote, changedAt = stamp.at, changeId = stamp.id))
+            }
         }
-        for (v in dao.valuationsOfSnapshot(id)) {
-            db.dao().putTombstone(deletedTombstone("valuations", RowKey.of("valuations", v.id), now))
+    }
+
+    suspend fun deleteSnapshot(id: String): DeletedSnapshot? = write {
+        db.withTransaction {
+            val snap = dao.snapshot(id) ?: return@withTransaction null
+            val items = dao.itemsOfSnapshot(id)
+            val owned = dao.valuationsOfSnapshot(id)
+            val now = clock()
+            // The foreign key cascades the rows away; the tombstones have to be written first.
+            for (item in items) {
+                db.dao().putTombstone(deletedTombstone("snapshotItems", RowKey.of("snapshotItems", item.snapshotId, item.accountId), now))
+            }
+            for (v in owned) {
+                db.dao().putTombstone(deletedTombstone("valuations", RowKey.of("valuations", v.id), now))
+            }
+            db.dao().putTombstone(deletedTombstone("snapshots", RowKey.of("snapshots", snap.id), now))
+            dao.deleteSnapshot(snap)
+            DeletedSnapshot(snapshot = snap, ownedValuations = owned, items = items)
         }
-        db.dao().putTombstone(deletedTombstone("snapshots", RowKey.of("snapshots", snap.id), now))
-        dao.deleteSnapshot(snap)
+    }
+
+    /** Restores a deleted stocktake together with its owned valuations and snapshot items (§5.4). */
+    suspend fun restoreSnapshot(deleted: DeletedSnapshot) = write {
+        db.withTransaction {
+            val snap = deleted.snapshot
+            if (dao.snapshot(snap.id) != null) return@withTransaction
+            ensure(dao.snapshotAt(snap.at) == null) { "该时刻已有另一次盘点，无法恢复" }
+            val stamp = ChangeStamps.stamp(clock())
+            dao.deleteTombstone("snapshots", RowKey.of("snapshots", snap.id))
+            dao.insertSnapshot(snap.copy(changedAt = stamp.at, changeId = stamp.id))
+            for (v in deleted.ownedValuations) {
+                if (dao.account(v.accountId) != null && dao.valuation(v.id) == null && dao.valuationAt(v.accountId, v.at) == null) {
+                    dao.deleteTombstone("valuations", RowKey.of("valuations", v.id))
+                    dao.insertValuation(v.copy(snapshotId = snap.id, changedAt = stamp.at, changeId = stamp.id))
+                }
+            }
+            for (item in deleted.items) {
+                if (dao.account(item.accountId) == null) continue
+                val targetVal = dao.valuation(item.valuationId) ?: dao.valuationAt(item.accountId, snap.at) ?: continue
+                dao.deleteTombstone("snapshotItems", RowKey.of("snapshotItems", snap.id, item.accountId))
+                dao.insertSnapshotItem(item.copy(snapshotId = snap.id, valuationId = targetVal.id, changedAt = stamp.at, changeId = stamp.id))
+            }
+        }
     }
 
     // ---------------------------------------------------------------- seed
@@ -600,6 +883,13 @@ class LedgerRepository(
         }
     }
 }
+
+/** A stocktake snapshot and its owned rows captured prior to [LedgerRepository.deleteSnapshot] for undo. */
+data class DeletedSnapshot(
+    val snapshot: Snapshot,
+    val ownedValuations: List<Valuation> = emptyList(),
+    val items: List<SnapshotItem> = emptyList(),
+)
 
 /** An account as [LedgerRepository.deleteAccount] removed it, with its baseline valuation. */
 data class AccountRecordCounts(

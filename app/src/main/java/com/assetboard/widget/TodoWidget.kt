@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -37,6 +38,7 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import com.assetboard.AssetBoardApp
 import com.assetboard.MainActivity
 import com.assetboard.R
 import com.assetboard.WidgetSheetActivity
@@ -63,12 +65,18 @@ class TodoWidget : GlanceAppWidget() {
     override val sizeMode = responsive(110 to 110, 220 to 110)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val container = context.container
-        val initial = runCatching { container.todos.loadOnce() }.getOrNull()
+        val app = context.applicationContext as AssetBoardApp
+        val initialSession = app.sessionGeneration.value
+        val initial = runCatching { app.container.todos.loadOnce() }.getOrNull()
         provideContent {
+            val currentContext = LocalContext.current
+            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
+            val container = remember(session) { currentContext.container }
             val live by container.todos.data.collectAsState()
             val pending by PendingTicks.shown.collectAsState()
-            TodoContent(live ?: initial, pending, container.profile.id, container.gate.epochNow())
+            val today = AppClock.today()
+            val data = live ?: initial.takeIf { session == initialSession }
+            TodoContent(data, pending, container.profile.id, container.gate.epochNow(), today = today)
         }
     }
 
@@ -92,11 +100,11 @@ internal fun TodoContent(
     profile: String,
     epoch: Long,
     staticPreview: Boolean = false,
+    today: LocalDate = AppClock.today(),
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
     val compact = size.width < 220.dp
-    val today = TodoViews.localDate(AppClock.millis())
     val rows = data?.let { TodoViews.today(it.todos, today) }.orEmpty()
         .map { r -> pending[r.todo.id]?.let { r.copy(done = it) } ?: r }
     val checklistByTodo = data?.checklistByTodo.orEmpty()

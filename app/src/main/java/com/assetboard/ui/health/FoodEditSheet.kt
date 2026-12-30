@@ -48,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -86,12 +87,15 @@ import com.assetboard.data.FoodRepository
 import com.assetboard.data.FoodUnit
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.health.Energy
+import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSheet
+import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.SegmentStyle
 import com.assetboard.ui.components.SegmentedControl
+import com.assetboard.ui.components.amount
 import com.assetboard.ui.components.animatedCents
 import com.assetboard.ui.components.glassFieldColors
 import com.assetboard.ui.components.pressScale
@@ -117,7 +121,9 @@ fun FoodEditSheet(
     onDismiss: () -> Unit,
     onSave: (FoodDraft) -> Unit,
     onDelete: (FoodEntry) -> Unit,
+    onSaveAgain: ((FoodDraft, () -> Unit) -> Unit)? = null,
 ) {
+    val container = LocalContainer.current
     val today = AppClock.today()
     val label = existing?.takeIf { it.unit in FoodUnit.labelUnits }
     var labelled by rememberSaveable { mutableStateOf(label != null) }
@@ -128,8 +134,8 @@ fun FoodEditSheet(
     // Without a label: how many portions, in halves.
     var halves by rememberSaveable { mutableIntStateOf(existing?.let(Energy::servingHalves) ?: Energy.SERVING_PER) }
     var kj by rememberSaveable { mutableStateOf(existing?.inKj ?: false) }
-    // A food logged by name alone has energyCal == 0 and no nutrients; open its calorie field blank so it can be filled in directly.
-    val initialEnergy = existing?.takeIf { it.energyCal > 0L || it.unit in FoodUnit.labelUnits || hasNutrients(it) }
+    // Only leave blank when calories were genuinely unrecorded; an explicit 0-kcal drink echoes "0".
+    val initialEnergy = existing?.takeUnless { Energy.isUnrecordedEnergy(it) }
         ?.let { Energy.energyInput(it.energyCal, it.inKj) } ?: ""
     var energy by rememberSaveable { mutableStateOf(initialEnergy) }
     var protein by rememberSaveable { mutableStateOf(existing?.proteinMg?.let(Energy::gramsInput) ?: "") }
@@ -140,6 +146,7 @@ fun FoodEditSheet(
     var nutrients by rememberSaveable { mutableStateOf(existing?.let { hasNutrients(it) } ?: false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var recentOpen by rememberSaveable { mutableStateOf(false) }
+    var savedCount by rememberSaveable { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     LaunchedEffect(saving) {
         if (saving) {
@@ -170,7 +177,7 @@ fun FoodEditSheet(
         }
         halves = Energy.servingHalves(e)
         kj = e.inKj
-        energy = if (e.energyCal > 0L || labelled || hasNutrients(e)) Energy.energyInput(e.energyCal, e.inKj) else ""
+        energy = if (!Energy.isUnrecordedEnergy(e)) Energy.energyInput(e.energyCal, e.inKj) else ""
         protein = e.proteinMg?.let(Energy::gramsInput) ?: ""
         fat = e.fatMg?.let(Energy::gramsInput) ?: ""
         carb = e.carbMg?.let(Energy::gramsInput) ?: ""
@@ -192,6 +199,7 @@ fun FoodEditSheet(
     val atwater = if (proteinV != null && fatV != null && carbV != null) Energy.atwaterCal(proteinV, fatV, carbV) else null
     val explicitEnergyCal = if (energy.isBlank()) atwater else typed
     val hasExplicitEnergy = explicitEnergyCal != null
+    val energyUnrecorded = !hasExplicitEnergy
     val resolvedEnergyCal = when {
         explicitEnergyCal != null -> explicitEnergyCal
         !labelled && hasName -> 0L
@@ -206,7 +214,8 @@ fun FoodEditSheet(
             per = if (labelled) perV else if (counted) Energy.SERVING_PER else null,
             amount = if (labelled) amountV else if (counted) halves else null,
             unit = if (labelled) unit else if (counted) FoodUnit.SERVING else null,
-            energyCal = it, inKj = kj, proteinMg = proteinV, fatMg = fatV, carbMg = carbV, sodiumMg = sodiumV,
+            energyCal = it, energyUnrecorded = energyUnrecorded, inKj = kj,
+            proteinMg = proteinV, fatMg = fatV, carbMg = carbV, sodiumMg = sodiumV,
             createdAt = 0, updatedAt = 0,
         )
     }
@@ -253,6 +262,19 @@ fun FoodEditSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (savedCount > 0) {
+                    Text(
+                        "已记 $savedCount 笔",
+                        style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                        color = accent,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = if (dark) 0.20f else 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
                 val dateSource = remember { MutableInteractionSource() }
                 Row(
                     Modifier
@@ -464,37 +486,111 @@ fun FoodEditSheet(
                 }
             }
 
-            // Full-pill primary CTA, visible in the first viewport without scrolling.
-            val saveSource = remember { MutableInteractionSource() }
-            Button(
-                onClick = {
-                    val e = entry ?: return@Button
-                    if (saving) return@Button
-                    saving = true
-                    onSave(FoodDraft(existing?.id, LocalDate.parse(day), e.name, e.per, e.amount, e.unit, e.energyCal, e.inKj, e.proteinMg, e.fatMg, e.carbMg, e.sodiumMg))
-                },
-                enabled = ready,
-                shape = RoundedCornerShape(50),
-                interactionSource = saveSource,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = cs.onSecondary,
-                ),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).pressScale(saveSource, 0.98f),
+            fun buildDraft(e: FoodEntry) = FoodDraft(
+                id = existing?.id,
+                date = LocalDate.parse(day),
+                name = e.name,
+                per = e.per,
+                amount = e.amount,
+                unit = e.unit,
+                energyCal = if (hasExplicitEnergy) e.energyCal else 0L,
+                inKj = e.inKj,
+                proteinMg = e.proteinMg,
+                fatMg = e.fatMg,
+                carbMg = e.carbMg,
+                sodiumMg = e.sodiumMg,
+                energyUnrecorded = !hasExplicitEnergy,
+            )
+
+            fun resetForNext() {
+                labelled = false
+                name = ""
+                per = "100"
+                amount = ""
+                halves = Energy.SERVING_PER
+                energy = ""
+                protein = ""
+                fat = ""
+                carb = ""
+                sodium = ""
+                nutrients = false
+                saving = false
+                savedCount++
+            }
+
+            // Full-pill primary CTA (with left-hand "再记一笔" when creating), visible in the first viewport.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                val ctaLabel = if (entry != null && rule == null && hasExplicitEnergy) {
-                    "保存 · ${Energy.kcal(Energy.energyOf(entry))} kcal"
-                } else {
-                    "保存"
+                if (existing == null) {
+                    val againSource = remember { MutableInteractionSource() }
+                    OutlinedButton(
+                        onClick = {
+                            val e = entry ?: return@OutlinedButton
+                            if (saving) return@OutlinedButton
+                            saving = true
+                            val draft = buildDraft(e)
+                            if (onSaveAgain != null) {
+                                onSaveAgain(draft, ::resetForNext)
+                            } else {
+                                scope.launch(container.gate.bound()) {
+                                    runCatching { container.food.save(draft) }
+                                        .onSuccess { resetForNext() }
+                                        .onFailure { saving = false }
+                                }
+                            }
+                        },
+                        enabled = ready,
+                        shape = RoundedCornerShape(50),
+                        interactionSource = againSource,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = if (ready) 0.55f else 0.25f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 13.dp),
+                        modifier = Modifier.heightIn(min = 50.dp).pressScale(againSource, 0.98f),
+                    ) {
+                        Text(
+                            "再记一笔",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
-                Text(
-                    ctaLabel,
-                    style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
-                    fontWeight = FontWeight.SemiBold,
-                )
+                val saveSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        val e = entry ?: return@Button
+                        if (saving) return@Button
+                        saving = true
+                        onSave(buildDraft(e))
+                    },
+                    enabled = ready,
+                    shape = RoundedCornerShape(50),
+                    interactionSource = saveSource,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = cs.onSecondary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 13.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp).pressScale(saveSource, 0.98f),
+                ) {
+                    Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    val ctaLabel = if (entry != null && rule == null && hasExplicitEnergy) {
+                        "保存 · ${Energy.kcal(Energy.energyOf(entry))} kcal"
+                    } else {
+                        "保存"
+                    }
+                    Text(
+                        ctaLabel,
+                        style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -805,9 +901,10 @@ private fun RecentPill(e: FoodEntry, highlighted: Boolean, onClick: () -> Unit) 
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (kcal > 0L) {
+        if (!Energy.isUnrecordedEnergy(e)) {
+            val kcalText = if (LocalHideAmounts.current) amount(Energy.kcal(kcal)) else Energy.kcal(kcal)
             Text(
-                Energy.kcal(kcal) + " kcal",
+                "$kcalText kcal",
                 style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                 color = cs.secondary,
                 fontWeight = FontWeight.SemiBold,

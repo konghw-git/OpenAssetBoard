@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -56,6 +57,8 @@ interface HabitDao {
     @Query("SELECT habit FROM habit_checks WHERE date = :date AND skipped = 1") fun observeSkippedOn(date: String): Flow<List<String>>
     @Query("SELECT habit, COUNT(*) AS count FROM habit_checks WHERE skipped = 0 AND date <= :upToDate GROUP BY habit")
     fun observeCountsUpTo(upToDate: String): Flow<List<HabitCheckCount>>
+    @Query("SELECT * FROM habit_checks WHERE date <= :upToDate")
+    fun observeChecksUpTo(upToDate: String): Flow<List<HabitCheck>>
     @Query("SELECT MIN(date) FROM habit_checks WHERE skipped = 0") fun observeFirstDate(): Flow<String?>
     @Query("SELECT * FROM habit_checks WHERE date = :date AND habit = :habit") suspend fun row(date: String, habit: String): HabitCheck?
     @Query("DELETE FROM habit_checks WHERE date = :date AND habit = :habit") suspend fun delete(date: String, habit: String)
@@ -110,25 +113,30 @@ class HabitRepository(
     fun observeTotalDaysUpTo(date: LocalDate): Flow<Map<String, Int>> =
         dao.observeCountsUpTo(date.toString()).map { rows -> rows.associate { it.habit to it.count } }
 
+    /** Consecutive check-in streak per habit up to [date], skipping rest days without breaking streaks. */
+    fun observeStreaksUpTo(date: LocalDate): Flow<Map<String, Int>> =
+        combine(observeAll(), dao.observeChecksUpTo(date.toString())) { all, checks ->
+            all.associate { h -> h.key to Habit.streakUpTo(h, date, checks) }
+        }
+
     /** Checks [habit] for today, or unchecks it; a skipped one becomes checked. Returns whether it is now checked. */
     suspend fun toggle(habit: Habit, displayedDate: LocalDate? = null): Boolean = gate.write {
         db.withTransaction {
             val day = today()
             if (displayedDate != null && displayedDate != day) throw LedgerException("日期已变化，请回到今天再打卡")
             if (current().none { it.key == habit.key && it.on(day) }) throw LedgerException("这项指标今天不可打卡")
-            val date = day.toString()
-            val row = dao.row(date, habit.key)
-            val now = clock()
-            if (row != null) dao.delete(date, habit.key)
-            if (row == null || row.skipped) {
-                val stamp = ChangeStamps.stamp(now)
-                dao.insert(HabitCheck(date, habit.key, now, changedAt = stamp.at, changeId = stamp.id))
-                true
-            } else {
-                // Unchecking is a physical delete: without a tombstone it could never sync out.
-                db.dao().putTombstone(deletedTombstone("habitChecks", RowKey.of("habitChecks", date, habit.key), now))
-                false
-            }
+            toggleRow(day.toString(), habit.key, skip = false)
+        }
+    }
+
+    /**
+     * Explicit check-in or make-up check-in for [date] (today or within the past [MAX_MAKEUP_DAYS] days).
+     */
+    suspend fun toggleOnDate(habit: Habit, date: LocalDate): Boolean = gate.write {
+        db.withTransaction {
+            validateTargetDate(date)
+            if (current().none { it.key == habit.key && it.on(date) }) throw LedgerException("这项指标当天不可打卡")
+            toggleRow(date.toString(), habit.key, skip = false)
         }
     }
 
@@ -139,17 +147,42 @@ class HabitRepository(
     suspend fun toggleSkip(habit: Habit): Boolean = gate.write {
         val date = today().toString()
         db.withTransaction {
-            val row = dao.row(date, habit.key)
-            val now = clock()
-            if (row != null) dao.delete(date, habit.key)
-            if (row == null || !row.skipped) {
-                val stamp = ChangeStamps.stamp(now)
-                dao.insert(HabitCheck(date, habit.key, now, skipped = true, changedAt = stamp.at, changeId = stamp.id))
-                true
-            } else {
-                db.dao().putTombstone(deletedTombstone("habitChecks", RowKey.of("habitChecks", date, habit.key), now))
-                false
-            }
+            toggleRow(date, habit.key, skip = true)
+        }
+    }
+
+    /**
+     * Marks or unmarks [date] (today or within the past [MAX_MAKEUP_DAYS] days) as a rest/leave day for [habit].
+     */
+    suspend fun toggleSkipOnDate(habit: Habit, date: LocalDate): Boolean = gate.write {
+        db.withTransaction {
+            validateTargetDate(date)
+            if (current().none { it.key == habit.key && it.on(date) }) throw LedgerException("这项指标当天不可设为休息")
+            toggleRow(date.toString(), habit.key, skip = true)
+        }
+    }
+
+    private fun validateTargetDate(day: LocalDate) {
+        val today = today()
+        if (day.isAfter(today)) throw LedgerException("未来的日期还不能打卡")
+        if (ChronoUnit.DAYS.between(day, today) > MAX_MAKEUP_DAYS) {
+            throw LedgerException("只能补最近 $MAX_MAKEUP_DAYS 天内的打卡")
+        }
+    }
+
+    private suspend fun toggleRow(date: String, habitKey: String, skip: Boolean): Boolean {
+        val row = dao.row(date, habitKey)
+        val now = clock()
+        if (row != null) dao.delete(date, habitKey)
+        val shouldInsert = if (skip) (row == null || !row.skipped) else (row == null || row.skipped)
+        return if (shouldInsert) {
+            val stamp = ChangeStamps.stamp(now)
+            dao.insert(HabitCheck(date, habitKey, now, skipped = skip, changedAt = stamp.at, changeId = stamp.id))
+            true
+        } else {
+            // Unchecking is a physical delete: without a tombstone it could never sync out.
+            db.dao().putTombstone(deletedTombstone("habitChecks", RowKey.of("habitChecks", date, habitKey), now))
+            false
         }
     }
 
@@ -251,5 +284,12 @@ class HabitRepository(
         val clean = Habit.cleanRubric(rubric)
         if (clean.length > Habit.MAX_RUBRIC) throw LedgerException("打卡标准最多 ${Habit.MAX_RUBRIC} 个字")
         return clean
+    }
+
+    companion object {
+        const val MAX_MAKEUP_DAYS = 7L
+
+        fun canMakeUp(date: LocalDate, today: LocalDate): Boolean =
+            !date.isAfter(today) && ChronoUnit.DAYS.between(date, today) <= MAX_MAKEUP_DAYS
     }
 }

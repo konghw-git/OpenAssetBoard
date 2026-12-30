@@ -43,6 +43,7 @@ data class FoodDraft(
     val fatMg: Long?,
     val carbMg: Long?,
     val sodiumMg: Long?,
+    val energyUnrecorded: Boolean = false,
 )
 
 /**
@@ -73,7 +74,7 @@ class FoodRepository(
         val e = FoodEntry(
             id = draft.id ?: newId(), date = date, eatenAt = 0, name = name,
             per = draft.per, amount = draft.amount, unit = draft.unit,
-            energyCal = draft.energyCal, inKj = draft.inKj,
+            energyCal = draft.energyCal, energyUnrecorded = draft.energyUnrecorded, inKj = draft.inKj,
             proteinMg = draft.proteinMg, fatMg = draft.fatMg, carbMg = draft.carbMg, sodiumMg = draft.sodiumMg,
             createdAt = now, updatedAt = now, changedAt = stamp.at, changeId = stamp.id,
         )
@@ -140,7 +141,10 @@ class FoodRepository(
     suspend fun restore(e: FoodEntry) = gate.write {
         check(e)
         val stamp = ChangeStamps.stamp(clock())
-        db.withTransaction { if (dao.entry(e.id) == null) dao.insert(e.copy(changedAt = stamp.at, changeId = stamp.id)) }
+        db.withTransaction {
+            db.dao().deleteTombstone("foodEntries", RowKey.of("foodEntries", e.id))
+            if (dao.entry(e.id) == null) dao.insert(e.copy(changedAt = stamp.at, changeId = stamp.id))
+        }
     }
 
     companion object {

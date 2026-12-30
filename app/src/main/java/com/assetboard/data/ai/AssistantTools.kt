@@ -1,6 +1,7 @@
 package com.assetboard.data.ai
 
 import com.assetboard.AppContainer
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.BodySave
 import com.assetboard.data.CountdownRepository
 import com.assetboard.data.DiaryEntry
@@ -18,6 +19,7 @@ import com.assetboard.data.Note
 import com.assetboard.data.NoteRepository
 import com.assetboard.data.NoteSession
 import com.assetboard.data.NoteText
+import com.assetboard.data.SettingsStore
 import com.assetboard.data.StaleAction
 import com.assetboard.data.TodoDraft
 import com.assetboard.data.TodoRepository
@@ -44,6 +46,7 @@ import com.assetboard.domain.Ledger
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.Money
 import com.assetboard.domain.Mood
+import com.assetboard.domain.NetWorthTrend
 import com.assetboard.domain.ToolRiskTier
 import com.assetboard.domain.health.Energy
 import com.assetboard.domain.todo.Recurrence
@@ -116,6 +119,9 @@ class AssistantTools internal constructor(
     internal val messageId: String = "",
     initialPrompt: String = "",
     private val contextPins: List<AssistantContextPin> = emptyList(),
+    internal val settings: SettingsStore? = null,
+    internal val customBillCategories: suspend () -> List<BillCategoryRow> = { emptyList() },
+    priorToolsets: Set<AssistantToolset> = emptySet(),
 ) {
     constructor(container: AppContainer, scopes: Set<String> = DEFAULT_SCOPES) : this(
         container.repository, container.todos, container.diary, container.notes,
@@ -125,7 +131,11 @@ class AssistantTools internal constructor(
         superAgent = false,
         memory = container.assistantMemory,
         rollback = container.rollbackEngine,
+        settings = container.settings,
+        customBillCategories = { runCatching { container.db.dao().billCategories() }.getOrDefault(emptyList()) },
     )
+
+    internal fun currencySymbol(): String = settings?.currency?.value?.symbol ?: "¥"
 
     internal val allowed = scopes.toSet()
     internal val epoch = gate.bound()
@@ -151,7 +161,7 @@ class AssistantTools internal constructor(
         require(allowed.all { it in DEFAULT_SCOPES }) { "未知的数据范围" }
         if (superAgent) {
             activeToolsetsSet += AssistantToolset.CORE
-            activeToolsetsSet += predictInitialToolsets(initialPrompt, allowed, contextPins)
+            activeToolsetsSet += predictInitialToolsets(initialPrompt, allowed, contextPins, priorToolsets)
             if (webEnabled && networkEnabled()) activeToolsetsSet += AssistantToolset.WEB
         }
     }
@@ -181,9 +191,12 @@ class AssistantTools internal constructor(
         }
     }
 
-    /** Zero-round live context header injected into Super Agent system prompt (< 250 tokens). */
-    suspend fun buildLiveContextHeader(hideAmounts: Boolean = false): String {
+    /** Zero-round live context header & `@` pin excerpt pre-injection into Super Agent system prompt. */
+    suspend fun buildLiveContextHeader(hideAmounts: Boolean = false): String = buildDynamicContext(hideAmounts)
+
+    suspend fun buildDynamicContext(hideAmounts: Boolean = false): String {
         val today = AppClock.today()
+        val sym = currencySymbol()
         val lines = mutableListOf<String>()
         lines += "日期：$today（${Recurrence.weekName(today.dayOfWeek)}）"
         if ("todos" in allowed) {
@@ -209,12 +222,84 @@ class AssistantTools internal constructor(
                 val totals = data.currentTotals()
                 val lastSnap = data.snapshots.maxOfOrNull { it.at }
                 val daysAgo = lastSnap?.let { ChronoUnit.DAYS.between(Instant.ofEpochMilli(it).atZone(AppClock.clock.zone).toLocalDate(), today) }
-                lines += "资产：净资产 ${Money.format(totals.netWorth)} 元（${data.accounts.count { !it.isDisabled }} 个活跃账户" +
+                lines += "资产：净资产 $sym${Money.format(totals.netWorth)}（${data.accounts.count { !it.isDisabled }} 个活跃账户" +
                     (daysAgo?.let { "，距上次盘点 ${it} 天" } ?: "") + "）"
             }
         }
         if (contextPins.isNotEmpty()) {
-            lines += "用户通过 @ 显式引用的记录：" + contextPins.joinToString("；") { "${it.kind}:${it.title}(id=${it.id})" }
+            val pinDetails = mutableListOf<String>()
+            for (pin in contextPins) {
+                when (pin.kind) {
+                    "note" -> if ("notes" in allowed) {
+                        runCatching {
+                            val note = notes.note(pin.id)?.takeIf { it.deletedAt == null }
+                            if (note != null) {
+                                synchronized(sourceRecords) {
+                                    sourceRecords["note" to note.id] = AssistantSource("note", note.id, note.title, note.body.take(EXCERPT))
+                                }
+                                val preview = note.body.take(300)
+                                val tail = if (note.body.length > 300) "…（共 ${note.body.length} 字，需全文可调用 read_note）" else "（已是完整正文）"
+                                pinDetails += "- [笔记 id=${note.id}] 《${note.title}》：$preview$tail"
+                            }
+                        }
+                    }
+                    "todo" -> if ("todos" in allowed) {
+                        runCatching {
+                            val t = todos.todo(pin.id)?.takeIf { it.deletedAt == null }
+                            if (t != null) {
+                                synchronized(sourceRecords) {
+                                    sourceRecords["todo" to t.id] = AssistantSource("todo", t.id, t.title, t.notes.take(EXCERPT))
+                                }
+                                val meta = listOfNotNull(
+                                    if (TodoViews.isOpen(t)) "未完成" else "已完成",
+                                    t.planDate?.let { "计划 $it" },
+                                    t.deadline?.let { "截止 $it" },
+                                    if (t.important) "重要" else null,
+                                ).joinToString("，")
+                                val notePart = t.notes.take(300).ifBlank { "无备注" }
+                                pinDetails += "- [待办 id=${t.id}] 「${t.title}」（$meta）：$notePart"
+                            }
+                        }
+                    }
+                    "diary" -> if ("diary" in allowed) {
+                        runCatching {
+                            val d = LocalDate.parse(pin.id)
+                            val entry = diary.entryOn(d)
+                            val body = entry?.body.orEmpty()
+                            synchronized(sourceRecords) {
+                                sourceRecords["diary" to pin.id] = AssistantSource("diary", pin.id, "${pin.id} 日记", body.take(EXCERPT))
+                            }
+                            val preview = if (body.isBlank()) {
+                                "（当日日记空白）"
+                            } else {
+                                body.take(300) + if (body.length > 300) "…（共 ${body.length} 字，修改前仍须先调 read_diary 读取全文）" else "（共 ${body.length} 字；若需修改仍须先调 read_diary）"
+                            }
+                            pinDetails += "- [日记 date=${pin.id}]：$preview"
+                        }
+                    }
+                    "account", "assets" -> if ("assets" in allowed && !hideAmounts) {
+                        runCatching {
+                            val data = ledger.loadOnce()
+                            val acc = data.accountById[pin.id]
+                            if (acc != null) {
+                                val disp = data.toDisplay(acc.id, data.currentBalance(acc.id))
+                                synchronized(sourceRecords) {
+                                    sourceRecords["account" to acc.id] = AssistantSource("account", acc.id, acc.name, "$sym${Money.format(disp)}")
+                                }
+                                pinDetails += "- [账户 id=${acc.id}] 「${acc.name}」：当前${if (data.isLiability(acc.id)) "欠款" else "余额"} $sym${Money.format(disp)}"
+                            }
+                        }
+                    }
+                }
+            }
+            if (pinDetails.isNotEmpty()) {
+                lines += "用户通过 @ 显式引用的记录摘要（若摘要已足以回答可直接作答，无需重复检索）：\n" + pinDetails.joinToString("\n")
+            } else {
+                val safePins = if (hideAmounts) contextPins.filterNot { it.kind == "account" || it.kind == "assets" } else contextPins
+                if (safePins.isNotEmpty()) {
+                    lines += "用户通过 @ 显式引用的记录：" + safePins.joinToString("；") { "${it.kind}:${it.title}(id=${it.id})" }
+                }
+            }
         }
         return lines.joinToString("\n")
     }
@@ -391,7 +476,7 @@ class AssistantTools internal constructor(
      */
     internal suspend fun dispatchWrite(
         scope: String?,
-        domain: UndoDomain,
+        domain: UndoDomain?,
         riskTier: ToolRiskTier,
         kind: String,
         title: String,
@@ -400,6 +485,8 @@ class AssistantTools internal constructor(
         itemCount: Int = 1,
         diffBefore: String? = null,
         diffAfter: String? = null,
+        directNotice: String? = null,
+        confirmNotice: String? = null,
         execute: suspend () -> ActionApplyResult,
     ): String {
         if (autonomyMode == AssistantAutonomyMode.READ_ONLY) {
@@ -413,8 +500,8 @@ class AssistantTools internal constructor(
         if (autoExecute) {
             return try {
                 val (outcome, cp) = withContext(epoch) {
-                    val engine = rollback
-                    if (engine != null) {
+                    val engine = if (domain != null) rollback else null
+                    if (engine != null && domain != null) {
                         engine.record(turnId, conversationId, messageId, kind, title, summary, domain, itemCount) {
                             execute()
                         }
@@ -447,7 +534,14 @@ class AssistantTools internal constructor(
                             put("undoable", cp != null)
                             cp?.let { put("checkpointId", it.id) }
                             put("summary", outcome.summary)
-                            put("notice", "已直接落库执行，用户可随时点击底部「撤回」或在时光机中回退。")
+                            put(
+                                "notice",
+                                directNotice ?: if (cp != null) {
+                                    "已直接落库执行，用户可随时点击底部「撤回」或在时光机中回退。"
+                                } else {
+                                    "已直接执行完成。"
+                                },
+                            )
                         }.toString()
                     }
                     is ActionApplyResult.Conflict -> actionableError("CONFLICT", outcome.reason)
@@ -474,9 +568,10 @@ class AssistantTools internal constructor(
             registerAction(proposal, scope = scope ?: "core", domain = domain, apply = execute)
             return proposalReply(
                 proposal.id,
-                when (riskTier) {
-                    ToolRiskTier.DESTRUCTIVE -> "涉及删除或高危变更，已生成影响预览卡，等待用户确认后执行（执行后仍可撤回）。"
-                    ToolRiskTier.MEDIUM_WRITE -> "已生成预览确认卡，等待用户确认后执行（执行后可随时撤回）。"
+                confirmNotice ?: when {
+                    domain == null -> "已生成确认卡，等待用户确认后执行。"
+                    riskTier == ToolRiskTier.DESTRUCTIVE -> "涉及删除或高危变更，已生成影响预览卡，等待用户确认后执行（执行后仍可撤回）。"
+                    riskTier == ToolRiskTier.MEDIUM_WRITE -> "已生成预览确认卡，等待用户确认后执行（执行后可随时撤回）。"
                     else -> "已生成操作确认卡，等待用户确认后写入。"
                 },
             )
@@ -553,8 +648,8 @@ class AssistantTools internal constructor(
         }
         val outcome = try {
             val (raw, cp) = withContext(epoch) {
-                val engine = rollback
-                if (engine != null) {
+                val engine = if (pending.domain != null) rollback else null
+                if (engine != null && pending.domain != null) {
                     engine.record(
                         turnId = turnId,
                         conversationId = conversationId,
@@ -659,33 +754,39 @@ class AssistantTools internal constructor(
         }
         val netWorthGoal = goal?.observe()?.first()
         val series = data.netWorthSeries()
+        val sym = currencySymbol()
         val recentPoints = series.takeLast(8).mapIndexed { i, p ->
             val prevIdx = series.size - minOf(series.size, 8) + i - 1
             val prev = series.getOrNull(prevIdx)
+            val snapDate = localDate(p.snapshot.at)
+            val priorDay = snapDate?.let { NetWorthTrend.priorDayBaseline(series.subList(0, prevIdx + 1), it) }
             buildJsonObject {
                 put("snapshotId", p.snapshot.id)
-                put("date", localDate(p.snapshot.at)?.toString())
+                put("date", snapDate?.toString())
                 put("netWorthYuan", Money.format(p.netWorth))
                 if (prev != null) put("changeFromPrevYuan", Money.format(p.netWorth - prev.netWorth, signed = true))
+                if (priorDay != null) put("changeFromPriorDayYuan", Money.format(p.netWorth - priorDay.netWorth, signed = true))
             }
         }
+        val primaryCompare = NetWorthTrend.liveComparisons(data, now).firstOrNull()
         if (superAgent && offset == 0) {
-            val delta = if (series.size >= 2) series.last().netWorth - series[series.size - 2].netWorth else null
             emitCard(
                 AssistantGenerativeCard(
                     id = "card-assets",
                     kind = "asset_snapshot",
-                    title = "净资产 ¥${Money.format(totals.netWorth)}",
+                    title = "净资产 $sym${Money.format(totals.netWorth)}",
                     subtitle = "${accounts.size} 个活跃账户 · 本地记录",
                     metrics = buildList {
-                        add(GenerativeCardMetric("总资产", "¥${Money.format(totals.assets)}"))
-                        add(GenerativeCardMetric("总负债", "¥${Money.format(-totals.liabilities)}"))
-                        add(GenerativeCardMetric("可用现金", "¥${Money.format(liquidity.cash)}"))
-                        delta?.let { d ->
+                        add(GenerativeCardMetric("总资产", "$sym${Money.format(totals.assets)}"))
+                        add(GenerativeCardMetric("总负债", "$sym${Money.format(-totals.liabilities)}"))
+                        add(GenerativeCardMetric("可用现金", "$sym${Money.format(liquidity.cash)}"))
+                        primaryCompare?.let { cmp ->
+                            val d = cmp.effect
+                            val label = if (cmp.exactAnchor) cmp.period.label else "较前日收盘"
                             add(
                                 GenerativeCardMetric(
-                                    "较上次盘点",
-                                    "${Money.format(d, signed = true)}",
+                                    label,
+                                    Money.format(d, signed = true),
                                     tone = when { d > 0 -> "gain"; d < 0 -> "loss"; else -> "neutral" },
                                 ),
                             )
@@ -697,7 +798,7 @@ class AssistantTools internal constructor(
                             id = acc.id,
                             title = acc.name,
                             subtitle = data.groupById[acc.groupId]?.name.orEmpty(),
-                            trailing = "¥${Money.format(disp)}",
+                            trailing = "$sym${Money.format(disp)}",
                             kind = "account",
                             tone = if (data.isLiability(acc.id)) "loss" else "neutral",
                         )
@@ -710,6 +811,8 @@ class AssistantTools internal constructor(
             put("asOf", Instant.ofEpochMilli(now).toString())
             put("asOfLocalDate", localNow.toLocalDate().toString())
             put("timeZone", localNow.zone.id)
+            put("currencySymbol", sym)
+            put("currencyCode", settings?.currency?.value?.code ?: "CNY")
             put("recordFreshness", buildJsonObject {
                 put("queryLocalDate", localNow.toLocalDate().toString())
                 put("activeAccountCount", accounts.size)
@@ -761,6 +864,7 @@ class AssistantTools internal constructor(
         require(query.length <= 100) { "query 不能超过 100 字符" }
         val offset = offset(args)
         val data = ledger.loadOnce()
+        val customCats = customBillCategories()
         val zone = AppClock.clock.zone
         val matched = data.flows.filter { f ->
             if (!f.kind.isBill) return@filter false
@@ -770,15 +874,37 @@ class AssistantTools internal constructor(
             if (d.isBefore(from) || d.isAfter(to)) return@filter false
             if (query.isEmpty()) true else {
                 f.note.orEmpty().contains(query, ignoreCase = true) ||
-                    Bills.category(f).label.contains(query, ignoreCase = true) ||
+                    Bills.category(f, customCats).label.contains(query, ignoreCase = true) ||
+                    Bills.offsetTargetCategory(f, customCats)?.label.orEmpty().contains(query, ignoreCase = true) ||
                     data.accountById[Bills.accountOf(f)]?.name.orEmpty().contains(query, ignoreCase = true)
             }
         }.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt })
 
-        val totalExpense = matched.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
-        val totalIncome = matched.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount }
-        fun categoryShares(targetKind: FlowKind) = matched.filter { it.kind == targetKind }
-            .groupBy { Bills.category(it) }
+        val expenses = matched.filter { it.kind == FlowKind.EXPENSE }
+        val normalIncomes = matched.filter { it.kind == FlowKind.INCOME && Bills.offsetTargetKey(it) == null }
+        val offsets = matched.filter { it.kind == FlowKind.INCOME && Bills.offsetTargetKey(it) != null }
+        val grossExpense = expenses.sumOf { it.amount }
+        val totalOffset = offsets.sumOf { it.amount }
+        val appliedOffset = minOf(grossExpense, totalOffset)
+        val totalExpense = grossExpense - appliedOffset
+        val totalIncome = normalIncomes.sumOf { it.amount } + (totalOffset - appliedOffset)
+        val offsetByTarget = offsets.groupBy { Bills.category(Bills.offsetTargetKey(it), income = false, custom = customCats) }
+            .mapValues { (_, fs) -> fs.sumOf { it.amount } }
+        val expenseShares = expenses.groupBy { Bills.category(it, customCats) }
+            .mapNotNull { (cat, list) ->
+                val net = (list.sumOf { it.amount } - (offsetByTarget[cat] ?: 0L)).coerceAtLeast(0L)
+                if (net > 0L) Triple(cat.label, net, list.size) else null
+            }
+            .sortedByDescending { it.second }
+            .take(10)
+            .map { (label, sum, count) ->
+                buildJsonObject {
+                    put("category", label)
+                    put("totalYuan", Money.format(sum))
+                    put("count", count)
+                }
+            }
+        val incomeShares = normalIncomes.groupBy { Bills.category(it, customCats) }
             .map { (cat, list) -> Triple(cat.label, list.sumOf { it.amount }, list.size) }
             .sortedByDescending { it.second }
             .take(10)
@@ -795,11 +921,13 @@ class AssistantTools internal constructor(
             val d = Instant.ofEpochMilli(flow.at).atZone(zone).toLocalDate()
             val acctId = Bills.accountOf(flow)
             val acctName = acctId?.let { data.accountById[it]?.name }.orEmpty()
+            val offsetTarget = Bills.offsetTargetCategory(flow, customCats)
             buildJsonObject {
                 put("id", flow.id)
                 put("date", d.toString())
                 put("kind", if (flow.kind == FlowKind.INCOME) "income" else "expense")
-                put("category", Bills.category(flow).label)
+                put("category", Bills.category(flow, customCats).label)
+                offsetTarget?.let { put("offsetCategory", it.label) }
                 put("amountYuan", Money.format(flow.amount))
                 put("accountId", acctId)
                 put("account", acctName)
@@ -815,8 +943,8 @@ class AssistantTools internal constructor(
             put("totalExpenseYuan", Money.format(totalExpense))
             put("totalIncomeYuan", Money.format(totalIncome))
             put("netBalanceYuan", Money.format(totalIncome - totalExpense, signed = true))
-            put("expenseByCategory", JsonArray(categoryShares(FlowKind.EXPENSE)))
-            put("incomeByCategory", JsonArray(categoryShares(FlowKind.INCOME)))
+            put("expenseByCategory", JsonArray(expenseShares))
+            put("incomeByCategory", JsonArray(incomeShares))
             listPage(offset, matched.size, page, maxRowCharacters = 6_500)
         }.toString()
     }
@@ -858,6 +986,7 @@ class AssistantTools internal constructor(
                 put("listArchived", data.listById[todo.listId]?.archivedAt != null)
                 put("notes", todo.notes.take(NOTE_LIMIT)); put("notesTruncated", todo.notes.length > NOTE_LIMIT)
                 put("completedAt", todo.completedAt?.let { Instant.ofEpochMilli(it).toString() })
+                put("updatedAt", todo.updatedAt?.let { Instant.ofEpochMilli(it).toString() })
                 put("overdue", TodoViews.isOpen(todo) && TodoViews.isOverdue(todo, date ?: AppClock.today()))
                 val checklist = data.checklistByTodo[todo.id].orEmpty().sortedBy { it.sortOrder }
                 put("checklistCount", checklist.size)
@@ -867,6 +996,8 @@ class AssistantTools internal constructor(
                     buildJsonObject {
                         if (superAgent) put("id", it.id)
                         put("text", it.text.take(80)); put("done", it.done)
+                        put("completedAt", it.completedAt?.let { ts -> Instant.ofEpochMilli(ts).toString() })
+                        put("updatedAt", it.updatedAt?.let { ts -> Instant.ofEpochMilli(ts).toString() })
                     }
                 }))
             }
@@ -1037,16 +1168,22 @@ class AssistantTools internal constructor(
             days.mapNotNull { d ->
                 val list = food.onDate(d)
                 if (list.isEmpty()) null else buildJsonObject {
-                    val kcal = list.sumOf { Energy.energyOf(it) } / 1000.0
+                    val totals = Energy.totals(list)
                     put("date", d.toString())
-                    put("totalKcal", "%.0f".format(kcal))
+                    put("totalKcal", if (!totals.hasRecordedEnergy) "未记热量" else "%.0f".format(totals.energyCal / 1000.0))
+                    if (totals.unrecordedEnergyCount > 0) put("unrecordedCount", totals.unrecordedEnergyCount)
                     put("entries", list.take(6).mapNotNull { it.name?.takeIf(String::isNotBlank) }.joinToString("、").take(160))
                     if (superAgent) {
                         put("items", JsonArray(list.take(12).map { fe ->
                             buildJsonObject {
                                 put("id", fe.id)
                                 put("name", fe.name.orEmpty())
-                                put("kcal", "%.0f".format(Energy.energyOf(fe) / 1000.0))
+                                if (Energy.isUnrecordedEnergy(fe)) {
+                                    put("kcal", "未记热量")
+                                    put("energyUnrecorded", true)
+                                } else {
+                                    put("kcal", "%.0f".format(Energy.energyOf(fe) / 1000.0))
+                                }
                                 fe.proteinMg?.let { put("proteinG", "%.1f".format(it / 1000.0)) }
                                 fe.fatMg?.let { put("fatG", "%.1f".format(it / 1000.0)) }
                                 fe.carbMg?.let { put("carbG", "%.1f".format(it / 1000.0)) }
@@ -1058,17 +1195,17 @@ class AssistantTools internal constructor(
         } else emptyList()
 
         val countdownItems = if (countdowns != null) {
-            countdowns.all().take(20).map { c ->
-                val target = LocalDate.parse(c.date)
-                val next = if (c.yearly) Countdowns.nextOccurrence(target, today) else target
-                val left = ChronoUnit.DAYS.between(today, next)
+            countdowns.all().take(20).mapNotNull { c ->
+                val state = Countdowns.state(c, today) ?: return@mapNotNull null
                 buildJsonObject {
                     if (superAgent) put("id", c.id)
                     put("title", c.title.take(100))
                     put("date", c.date)
+                    put("targetDate", state.target.toString())
                     put("yearly", c.yearly)
+                    if (c.yearly && c.lunar) put("lunar", true)
                     put("pinned", c.pinned)
-                    put("daysRemaining", left)
+                    put("daysRemaining", state.days)
                 }
             }
         } else emptyList()
@@ -1077,7 +1214,7 @@ class AssistantTools internal constructor(
             val todayHabits = habits?.observeDay(today)?.first()
             val latestWeight = health?.onDate(today) ?: days.reversed().firstNotNullOfOrNull { health?.onDate(it) }
             val todayFood = food?.onDate(today).orEmpty()
-            val todayKcal = todayFood.sumOf { Energy.energyOf(it) } / 1000.0
+            val todayTotals = Energy.totals(todayFood)
             emitCard(
                 AssistantGenerativeCard(
                     id = "card-life-pulse",
@@ -1092,7 +1229,12 @@ class AssistantTools internal constructor(
                             add(GenerativeCardMetric("最近体重", "${"%.1f".format(it.weightG / 1000.0)} kg"))
                         }
                         if (todayFood.isNotEmpty()) {
-                            add(GenerativeCardMetric("今日饮食", "${"%.0f".format(todayKcal)} kcal"))
+                            val foodMetric = when {
+                                !todayTotals.hasRecordedEnergy -> "已记 ${todayFood.size} 笔（未记热量）"
+                                todayTotals.partialEnergy -> "${"%.0f".format(todayTotals.energyCal / 1000.0)} kcal（另 ${todayTotals.unrecordedEnergyCount} 笔未记热量）"
+                                else -> "${"%.0f".format(todayTotals.energyCal / 1000.0)} kcal"
+                            }
+                            add(GenerativeCardMetric("今日饮食", foodMetric))
                         }
                     },
                     source = AssistantSource("diary", today.toString(), "$today 日记"),
@@ -1135,8 +1277,13 @@ class AssistantTools internal constructor(
             ).joinToString("，"))
         }
         food?.onDate(date)?.takeIf { it.isNotEmpty() }?.let { items ->
-            val kcal = items.sumOf { Energy.energyOf(it) } / 1000.0
-            put("food", "${items.size} 笔，共 ${"%.0f".format(kcal)} kcal")
+            val totals = Energy.totals(items)
+            val foodDesc = when {
+                !totals.hasRecordedEnergy -> "已记 ${items.size} 笔（未记热量）"
+                totals.partialEnergy -> "${items.size} 笔，共 ${"%.0f".format(totals.energyCal / 1000.0)} kcal（另 ${totals.unrecordedEnergyCount} 笔未记热量）"
+                else -> "${items.size} 笔，共 ${"%.0f".format(totals.energyCal / 1000.0)} kcal"
+            }
+            put("food", foodDesc)
         }
     }
 
@@ -1457,6 +1604,7 @@ class AssistantTools internal constructor(
                 title = "新建笔记",
                 summary = title + (matchedTopic?.let { " · ${it.name}" } ?: ""),
                 fields = fields,
+                diffAfter = content,
             )
             registerAction(proposal, scope = "notes", domain = UndoDomain.NOTES) {
                 val id = notes.create(content, source = null, topicId = matchedTopic?.id)
@@ -1475,6 +1623,8 @@ class AssistantTools internal constructor(
                 title = "追加到笔记",
                 summary = "追加到「${note.title}」",
                 fields = fields,
+                diffBefore = note.body,
+                diffAfter = content,
             )
             registerAction(proposal, scope = "notes", domain = UndoDomain.NOTES) {
                 val latest = notes.note(noteId)?.takeIf { it.deletedAt == null }
@@ -1504,7 +1654,7 @@ class AssistantTools internal constructor(
     internal fun registerAction(
         proposal: AssistantActionProposal,
         scope: String,
-        domain: UndoDomain = UndoDomain.ALL,
+        domain: UndoDomain? = UndoDomain.ALL,
         apply: suspend () -> ActionApplyResult,
     ) {
         synchronized(actionRecords) {
@@ -1652,7 +1802,7 @@ class AssistantTools internal constructor(
     internal data class PendingAction(
         val proposal: AssistantActionProposal,
         val scope: String,
-        val domain: UndoDomain,
+        val domain: UndoDomain?,
         val apply: suspend () -> ActionApplyResult,
     )
     private data class AccountRecordDates(val valuationAt: Long?, val flowAt: Long?, val hasRecordOnQueryDate: Boolean) {
@@ -1692,6 +1842,7 @@ class AssistantTools internal constructor(
             messageId: String = "",
             initialPrompt: String = "",
             contextPins: List<AssistantContextPin> = emptyList(),
+            priorToolsets: Set<AssistantToolset> = emptySet(),
         ): AssistantTools = AssistantTools(
             ledger = container.repository,
             todos = container.todos,
@@ -1717,6 +1868,9 @@ class AssistantTools internal constructor(
             messageId = messageId,
             initialPrompt = initialPrompt,
             contextPins = contextPins,
+            settings = container.settings,
+            customBillCategories = { runCatching { container.db.dao().billCategories() }.getOrDefault(emptyList()) },
+            priorToolsets = priorToolsets,
         )
 
         /** Heuristic zero-round toolset pre-activator inspired by Vercel AI SDK `prepareStep`. */
@@ -1724,8 +1878,12 @@ class AssistantTools internal constructor(
             prompt: String,
             allowed: Set<String>,
             pins: List<AssistantContextPin> = emptyList(),
+            priorToolsets: Set<AssistantToolset> = emptySet(),
         ): Set<AssistantToolset> {
             val selected = linkedSetOf<AssistantToolset>()
+            for (ts in priorToolsets) {
+                if (ts.scope == null || ts.scope in allowed) selected += ts
+            }
             for (pin in pins) {
                 when (pin.kind) {
                     "account", "assets" -> if ("assets" in allowed) selected += AssistantToolset.ASSETS
@@ -1735,16 +1893,16 @@ class AssistantTools internal constructor(
                 }
             }
             val q = prompt.lowercase()
-            if ("assets" in allowed && Regex("资产|账单|记账|花销|花费|消费|支出|收入|盘点|余额|账户|存款|信用卡|负债|还债|还款|转账|投资|基金|股票|收益|盈亏|净值|目标|元|块|工资|小票|截图").containsMatchIn(q)) {
+            if ("assets" in allowed && Regex("资产|净资产|账单|记账|花销|花费|消费|支出|收入|刷了|付了|买了|付款|收款|退款|报销|充值|提现|盘点|余额|账户|存款|信用卡|花呗|白条|房贷|车贷|负债|还债|还款|借款|借了|转账|投资|定投|赎回|分红|基金|股票|收益|盈亏|净值|目标|元|块|工资|发薪|薪资|奖金|红包|小票|截图").containsMatchIn(q)) {
                 selected += AssistantToolset.ASSETS
             }
-            if ("todos" in allowed && Regex("待办|任务|清单|计划|日程|提醒|截止|逾期|优先级|完成|子项|子清单|重复|闹钟|todo|安排").containsMatchIn(q)) {
+            if ("todos" in allowed && Regex("待办|任务|清单|计划|日程|提醒|截止|逾期|优先级|完成|做完|勾掉|子项|子清单|重复|闹钟|todo|安排|要做|得做|别忘|记得").containsMatchIn(q)) {
                 selected += AssistantToolset.TODOS
             }
-            if ("diary" in allowed && Regex("日记|心情|天气|打卡|习惯|运动|健身|喝水|早睡|补剂|体重|体脂|身高|健康|饮食|热量|卡路里|kcal|吃了|午饭|晚饭|早饭|倒数日|纪念日|生日|复盘|总结").containsMatchIn(q)) {
+            if ("diary" in allowed && Regex("日记|心情|天气|打卡|补卡|连签|习惯|运动|健身|喝水|早睡|补剂|称重|体重|体脂|身高|斤|公斤|kg|bmi|健康|饮食|热量|卡路里|大卡|千卡|kcal|吃了|喝了|咖啡|奶茶|美式|拿铁|早餐|午餐|晚餐|午饭|晚饭|早饭|夜宵|宵夜|加餐|零食|牛奶|鸡蛋|倒数日|纪念日|生日|农历|复盘|总结").containsMatchIn(q)) {
                 selected += AssistantToolset.LIFE
             }
-            if ("notes" in allowed && Regex("笔记|摘录|主题|文章|文档|收藏|灵感|资料|备忘|写一篇|整理|note").containsMatchIn(q)) {
+            if ("notes" in allowed && Regex("笔记|摘录|摘抄|提炼|主题|文章|文档|收藏|灵感|资料|备忘|读书笔记|会议纪要|记下来|存成笔记|写一篇|整理|note").containsMatchIn(q)) {
                 selected += AssistantToolset.NOTES
             }
             // If prompt is generic/open-ended (e.g. "你能帮我做什么" or multi-module without exact keyword),

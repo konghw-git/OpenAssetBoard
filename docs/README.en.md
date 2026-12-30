@@ -6,9 +6,9 @@
 
 *Act every day, gain every day.*
 
-**A local-first personal dashboard for assets, expenses, todos, diary and notes, on Android and the web.**
+**A local-first personal life & asset dashboard — Assets (with Bookkeeping & Health), Todos, AI Super Agent, Diary, and Notes — on Android and the web.**
 
-Open it and see what you're worth, what you have to do and what happened today. Android needs no account and has no ads; sign in to a self-hosted sync service to sync across Android devices and view your read-only asset dashboard on the web.
+Open it to see what you're worth, plan what to do today, delegate cross-module tasks to a local-first AI Super Agent, and record what happened. Android needs no account, has no ads, and backs up automatically out of the box; sign in to a self-hosted sync service for seamless incremental sync across Android devices and a read-only asset dashboard on the web.
 
 [![Release](https://img.shields.io/github/v/release/konghw-git/OpenAssetBoard?style=flat-square&color=1E5B4F)](https://github.com/konghw-git/OpenAssetBoard/releases/latest)
 [![License](https://img.shields.io/github/license/konghw-git/OpenAssetBoard?style=flat-square)](../LICENSE)
@@ -34,74 +34,73 @@ This app is built for it. One stocktake walks every account, you change the thre
 
 | It is | It is not |
 |---|---|
-| Net worth at a glance and allocation one tap away | Useless until you log every transaction |
-| Batch stocktakes, edit balances inline; pull down to log a bill when you want | Budgets, imported bank statements |
-| Investment flows, net invested, cumulative P&L | Market data feeds, auto valuation, rates of return |
-| Things-3-style todos with reminders that actually fire | Tags, teams, pomodoro timers |
-| One plain-text diary a day, with lunar date, weather and the day's achievements | Images, rich text |
+| Net worth at a glance with prior-day closing comparisons & allocation one tap away | Useless until you log every transaction |
+| Batch stocktakes, inline balance edits; pull down to log a bill (with refund offsets & custom categories) | Rigid budgets or bank-credential scraping |
+| Investment flows, net invested, cumulative P&L | Live market feeds, auto valuation, return promises |
+| Things-3-style todos with a dual-track progress bar and punctual reminders | Deep tag trees, team boards, pomodoro timers |
+| A 5-module local AI Super Agent with risk-tiered autonomy & sync-safe Time-Machine Undo | Cloud-hosted personal data or irreversible black-box edits |
+| Plain-text daily diary (lunar date, weather, habits, countdowns) & GFM Markdown topic notes | A bloated rich-text word processor |
 
 ## Features
 
 ### Assets
 
-- **Net worth**: net worth on entry, with total assets, liabilities, debt ratio and allocation in an expandable breakdown that remembers your preference; groups fold to their subtotal and open to show each account.
+- **Net worth & multi-period prior-day comparisons**: a macOS-inspired clear frosted-glass hero card (cool translucent white in light mode, smoky obsidian glass in dark mode) shows net worth and changes anchored to prior-day closing stocktakes (so multiple same-day stocktakes never wash out daily gains/losses), with one-tap switching across Yesterday / Last Week / Last Month / 3M / 1Y / First Stocktake, account-level delta breakdowns, and multi-currency display units (`¥` / `$` / `JP¥` / `€` / `HK$` / `£`). Tap Asset Breakdown for total assets, liabilities, debt ratio, and allocation; each account group sits in its own card with recessed sub-account slots.
 - **Savings goal**: set a target net worth on the net worth card; it shows a progress bar, what is left, and roughly how long at the pace of the last half year's stocktakes.
-- **Stocktake**: edit every account inline, touch only the ones that moved, backfill historical dates; each stocktake becomes a point on the net worth line.
+- **Stocktake**: a clear frosted summary bar compares live totals against pre-stocktake balances while you edit accounts inline on single-line rows, touching only the ones that moved; supports historical backfill.
 - **Trend**: 3 months / 6 months / 1 year / all time, with period high, low, change and change ratio; a bar-and-line chart of assets vs liabilities.
 - **Investment accounts**: buy, redeem, dividend, transfer, repay, borrow, external in/out. Fees have a payer, so the P&L arithmetic stays honest. Market value and net invested drawn as two lines.
-- **Account management**: groups, icons (automatic marks for common banks, payment apps and funds, or pick your own from wallets, cards, homes, insurance and more), an include-in-net-worth switch, suspend, "locked until" dates, moving the baseline earlier. In an open group, swipe an account left to dissolve it (an account with records is suspended instead; both undo), right to change its balance right in the row.
-- **Bookkeeping**: pull the assets page down to record a bill: spending or income, the amount on keys of its own (+ and − add a receipt up), a category in a tap, the account and day guessed from the last one; "again" saves and stays open for the next. Each bill moves its account's balance, and a later stocktake still has the last word. A card on the assets page shows the month's spending, the last seven days and the latest bills; the bills page shows a month by category and by day, tap to edit, swipe left to delete, both with undo.
-- **Cash at hand**: the counted accounts minus investments and locked balances, shown in the net worth card with a bar splitting assets into cash / locked / invested; tapping it lists every cash account.
-- **Health as an asset**: weigh in once a day, record weight (body fat optional), and follow weight, body fat and BMI with a 7-day average; BMI and body-fat grades, fat and lean mass, progress to a target and a nine-cell body type. A day without a weigh-in simply stays empty — no interpolation, no streaks.
-- **Food and energy**: most food needs only a guessed kcal, with every nutrient optional; with a label, copy it (energy and the rest per 100 g/ml, then how much you had) and kJ turns into kcal by itself. Anything eaten before refills in one tap. The daily view compares logged intake with the basal metabolic rate estimated from the profile and weight. The weekly chart shows intake for the last seven days.
-- **Home-screen widgets**: four glass widgets that follow the system light/dark theme and resize freely. The asset board shows net worth, the change since the last stocktake, its line and the groups behind it, with a one-tap stocktake and an eye that hides amounts; Today ticks a todo off in place (tap again to undo) and opens a sheet over the home screen to rename, flag, push to tomorrow or delete; Notes edits a note right there, saved as you type; Countdown shows the days to the days that matter, birthdays repeating yearly. Settings → 桌面小组件 places any of them in one tap.
+- **Account management**: groups, icons (automatic marks for common banks, payment apps and funds, or pick your own), include-in-net-worth switch, suspend, "locked until" dates, moving the baseline earlier. Swipe left to delete (including full cascade deletion that preserves counterparty balances, undoable), swipe right to edit balance in place.
+- **Bookkeeping, refund offsets & custom categories**: pull the assets page down to record spending or income with a built-in `+`/`−` receipt keypad and local draft autosave; customize expense and income categories (create, rename, reorder, hide), and **link refunds or reimbursements to offset specific expense categories** so monthly and daily net spending stay accurate.
+- **Cash at hand**: counted accounts minus investments and locked balances, shown in the net worth card with a segmented cash / locked / invested bar.
+- **Health as an asset**: weigh in once a day (kg or jin, body fat optional) and track weight, body fat, and BMI with a 7-day average, nine-cell body type, and target progress. Missed days stay empty — no fake interpolation.
+- **Food & calorie-optional fast logging**: log guessed kcal, copy a per-100 g/ml nutrition label (kJ converts to kcal automatically), or **log food by name alone with calories left blank** (marked as "unrecorded calories" to fill in anytime without fabricating a full-BMR deficit).
+- **Four Bento glass home-screen widgets**: follow system light/dark themes and resize freely. Net Worth mirrors the clear glass hero card with trend sparkline, one-tap stocktake, and privacy eye; Today Todo features a dual-track progress bar (tasks + checklist sub-items), inline checkbox completion, and quick sheet actions; Notes renders journal-paper cards with brass pin bars and direct home-screen editing; Countdown pairs a warm-jade hero card and high-DPI progress ring with solar & lunar yearly recurring anniversaries.
 
 <img src="images/01-overview.webp" width="24%" alt="Asset overview"> <img src="images/28-health.webp" width="24%" alt="Health"> <img src="images/04-trend.webp" width="24%" alt="Net worth trend"> <img src="images/07-account-investment.webp" width="24%" alt="Investment account">
 
 ### Todo
 
-- **Things 3 structure**: inbox → today → upcoming → someday, plus lists with sections. Items carry deadlines, an important flag, notes and checklists; checklist items hang like nodes on a thread under the todo's card and tick with one tap.
-- **Drag todos**: hold the title and drag to reorder. Today is in your own order alone, so overdue and important todos can go anywhere; near an edge the list scrolls, faster the nearer and longer you wait, without ever losing the row; in a list, dragging across a section title moves the todo into that section. Up and down only reorders; to merge into another todo's checklist, drag below it and slide right (the badge names the target), with undo. A stationary long press selects; selected companions move together.
-- **Drag checklist items**: hold an item's text to reorder it or place it between another todo's items. The other items make room as it moves, so the gap shows where it lands; dragging near the list edge scrolls automatically. Moves preserve the item's text and checked state and can be undone. Drop it on the 变成独立待办 target at the top and it becomes a todo right after its parent, carrying the list, section, day, deadline and important flag (a ticked item arrives done), also undoable. In the detail page, hold the drag handle to reorder while the text remains editable.
-- **List deck**: every list lives behind one compact 清单 pill instead of taking a tall card each. It opens a deck of cards that swing in and lean away in 3D as they are swiped; tap the front card to open that list. A new list is named right in the deck, and a list's own edit / move up / move down / archive / delete stay in its page menu.
-- **Write into the phone calendar**: a todo with a plan day gets 写入系统日历 in its detail page, and 今天's header has a calendar button that writes every todo planned for the day at once. The first use asks for the calendar permission and which writable calendar to use; a timed todo becomes a 30-minute block and the rest all-day entries. Writing again updates the same event instead of duplicating it, and the event can be removed from the detail page.
-- **Tidy a selection**: reschedule, move or delete it, make it the checklist of a new todo (named in place, undoable), or add it to an existing todo's checklist; a todo with a checklist can be dissolved back into separate todos.
-- **A radial dial**: the home screen puts views on a wheel with live counts, one tap to switch; today's daily habits sit beside it.
-- **Daily habits**: the defaults cover supplements, exercise, diet, water and sleep. Tap 每日 to rename, restyle, set criteria, reorder, add (up to seven) or remove habits. Tap a habit on the todo page to check it off, or hold to see its criteria. In the compact todo layout, tap 打卡. In today's diary, expand 每日指标 and tap 去打卡. Both open today's checklist. Past diary entries show the habits and check-ins for that date.
-- **Reminders that fire**: normal notifications, a strong reminder (full screen, ring, vibrate — still on time in deep doze), per-occurrence reminders for repeating todos, catch-up after reboot, and recovery after the permission is revoked. Choose an on-time reminder or 5, 15 or 30 minutes, 1 or 2 hours, or a day early in the todo details.
-- **Quick capture**: tap `+` on the widget, type, save — target under 5 seconds.
-- **Swipe actions**: swipe left to delete (the card breaks into dust; a small capsule at the bottom offers undo), right for complete, reschedule and the important flag; checklist items swipe away on their own. A swipe on a row works the row; the tabs turn from anywhere off the rows, or by sliding along the bottom bar. Pull the list down for a new todo, the assets page for a new bill.
-- **Trash and logbook**: deleted todos, lists, diary entries and notes stay for 30 days; completed occurrences of repeating todos stay in the logbook.
+- **Things 3 structure & dual-track progress bar**: inbox → today → upcoming → someday, plus custom lists and sections. Items carry deadlines, an important flag (starring automatically floats to top), notes, threaded checklists, and exact **edit & completion timestamps**. When today's todos contain checklist items, the top bar expands into a pixel-aligned **dual-track crystal progress bar** (upper track for top-level tasks, lower track for granular sub-items).
+- **Dedicated reorder handle & direct drag-to-merge**: each sortable todo has a dedicated drag handle on the right for smooth vertical reordering, cross-section moves, and edge auto-scrolling without colliding with long-press multi-select; to merge one or more todos into another todo's checklist, **long-press the card body and drop it directly onto the target todo** (undoable).
+- **Cross-card checklist drag & free drag-out extraction**: hold a checklist item to reorder within its parent or drag across into another todo's checklist; **drag a checklist item out into any gap between cards or blank space outside its card to extract it in place as an independent todo** at that exact position (inheriting list, section, plan date, deadline, important flag, and completion state; undoable).
+- **Direct list selector**: tapping the compact `清单` pill opens a clean, direct list picker supporting one-tap navigation, inline list creation, swipe edit/delete, and drag reordering.
+- **Write into the phone calendar**: export an individual planned todo or all of today's planned todos into a chosen system calendar (30-minute blocks for timed todos, all-day events otherwise; re-exporting updates in place).
+- **Tidy a selection**: batch-reschedule, move, delete, gather into a new todo with checklist, merge into an existing todo, or dissolve a checklist back into standalone todos.
+- **Daily habits, historical backfill & streaks**: customize up to 7 active daily habits (name, icon, color, rubric); check off or mark rest days from Todo or Diary, **backfill missed check-ins on past dates**, and track **streak counts alongside four-petal cumulative growth badges**.
+- **Reminders that fire**: normal notifications, strong full-screen ringing alarms (on time even in deep doze), solar & lunar recurring rules, advance reminders (on time, 5 / 15 / 30 min, 1 / 2 hr, 1 day), boot catch-up, and permission-revocation recovery.
+- **Quick capture, swipes, trash & logbook**: tap `+` on widgets for <5s capture; pull down to add; swipe left to dissolve into particles (with undo capsule), swipe right into a damped dock for complete / reschedule / star; deleted items stay in Trash for 30 days.
 
 <img src="images/11-todo-home.webp" width="24%" alt="Todo"> <img src="images/12-todo-composer.webp" width="24%" alt="Quick capture"> <img src="images/25-todo-unfold.webp" width="24%" alt="Todo on a foldable"> <img src="images/15-todo-detail.webp" width="24%" alt="Todo detail">
 
 ### Diary
 
-- **One plain-text entry per day**, automatically annotated with the lunar date, solar term, public holidays and make-up workdays, the day's weather, and the todos and stocktake you completed. You write straight on the page, with no box around the text.
-- **Nothing gets lost**: a save lands one second after you stop typing, and at least every 4.5 seconds while you type without pausing. A failed save says so and keeps your text in the editor.
-- **Calendar and search**: browse by month, search every entry, and revisit the same day in past years.
+- **One plain-text entry per day**, annotated with lunar date, solar term, public holidays/workdays, and weather. Mood, two-column daily habit micro-cards, an integrated **countdown summary strip** (supporting both solar and **lunar yearly recurring anniversaries**, advance reminders, and one-tap widget pinning), prior-day-anchored stocktake summary, and completed todos sit in a collapsible overview card above borderless writing space.
+- **Nothing gets lost**: autosaves 1 second after typing pauses and at least every 4.5 seconds during continuous typing; sync conflicts and pre-AI versions are preserved as diary drafts.
+- **Calendar and search**: browse by month, search across date ranges with in-entry match jumping, and revisit "On This Day" across past years.
 
 <img src="images/18-diary.webp" width="24%" alt="Diary"> <img src="images/19-diary-calendar.webp" width="24%" alt="Calendar"> <img src="images/20-diary-dark.webp" width="24%" alt="Diary, dark"> <img src="images/23-reminder-guide.webp" width="24%" alt="Reminder setup check">
 
 ### Notes
 
-- **The diary goes by day, notes go by topic**: one idea per note, revised and grown over time. The first line is the title; `#tags` are highlighted.
-- **Extract from the diary**: tap the light bulb on a diary day and tick paragraphs, or select some text and pick 提炼到笔记 from the selection menu; save it as a new note (titled after the day unless you type one) or append it to one. The original is untouched; the note remembers where it came from and takes you back there.
-- **Today's review**: each day one note left alone the longest comes back to the top of the list.
-- **One level of topics**: a single 主题 pill opens the topics as the same 3D deck — swipe, then tap to filter; a new topic is named in the deck and its management lives one tap away. Search covers every note.
-- **Order and swipes**: long-press a note to drag it (or sort by last updated or created); swipe left to delete, right to pin or move to a topic. Each note is a clear glass card, its topic and time at the end of the title line over two lines of text, as on the home screen widget; the glass is clear or deep (a setting). Pull the list down to start a new note.
-- **Never loses text either**: the diary's autosave and conflict-to-draft rules; unsaved notes are committed before a restore.
+- **Diary by day, notes by topic**: one idea per note, with list/grid toggle, `#tag` highlighting & autocomplete, and native **GFM Markdown table rendering** (styled headers, zebra rows, horizontal scroll for wide tables).
+- **Extract from the diary**: tap the light bulb to pick paragraphs or select text and choose `提炼到笔记` to create or append to a note while preserving a clickable link back to that diary day.
+- **Today's review**: surfaces one long-untouched note in a compact top banner each day.
+- **Horizontal topic bar & management sheet**: filter notes in one tap from the top horizontal topic/tag bar and manage topics (create, rename, reorder, delete) from a clean bottom sheet, paired with full-text search and in-note find.
+- **Read/edit split & batch organization**: dedicated reading mode (interactive task checkboxes, one-tap convert-to-todo, copy/share) and editing mode with live formatting toolbar and inline AI actions; drag-reorder, multi-select batch filing/deletion, swipe left to delete, right to pin or re-file.
+- **Zero lost text**: same autosave and conflict-to-draft guarantees as the diary, flushed before any restore or profile switch.
 
 <img src="images/32-notes.webp" width="32%" alt="Notes"> <img src="images/33-note.webp" width="32%" alt="A note"> <img src="images/34-extract.webp" width="32%" alt="Extract from the diary">
 
-### AI assistant (Android)
+### AI Super Agent (Android)
 
-- The **AI** tab in the middle of the bottom bar reuses the existing API key, endpoint URL, and model settings. It supports multi-turn chat, native parallel function calling, reasoning/thinking model streams (`reasoning_content` in a collapsible progress pill), streaming replies, stopping generation, retrying failed replies, and device-local chat history.
-- Registers local tools according to your allowed data scopes (assets, bills, todos, diary, habits/health, and notes); source cards open the original local records directly. Expanding scopes applies to the current conversation, while narrowing starts a new conversation to protect privacy.
-- Every write requires **explicit confirmation**: diary drafts and edits show a line-level diff and editable full-text preview before saving (checking entry revisions and keeping previous text as a diary draft); bills, new/completed todos, and new/appended notes produce action proposal cards that only write through `WriteGate` after you tap confirm. Does not provide live market quotes.
-- Questions and retrieved excerpts are sent to your configured AI endpoint. History is isolated per local profile, excluded from sync and backups, keeps the latest 20 conversations (60 messages each), and supports search, renaming, and deletion.
+- **Full-app local Super Agent (5 dynamic Toolsets, 32+ tools)**: the center **AI** tab reuses your account-bound encrypted API key, OpenAI-compatible base URL, and model presets (Bailian Qwen / Vision, DeepSeek Chat / Reasoner, SiliconFlow, OpenAI). Supports up to 16 autonomous tool rounds, parallel read-only calls, reasoning streams (Full / Compact / Off modes), `/` workflow commands, `@` record mentions with **zero-round 300-char excerpt pre-injection**, local EXIF-stripped image recognition, opt-in SSRF-guarded read-only Web Fetch, transparent local Core Memory (up to 50 items), and a live context-window usage ring.
+- **Native Generative UI cards**: deterministically renders clear-glass asset snapshot cards, **interactive todo checklist cards you can tick directly in chat**, bill summary cards, and life/health pulse cards, plus clickable source cards back to original records.
+- **3 autonomy modes × 4 risk tiers**: in default **⚡ Smart Execution**, low-risk reversible writes (creating 1–3 todos, logging a bill, toggling habits, logging weight/food, creating/appending notes) **execute immediately with an instant one-tap Undo receipt card**; content rewrites, multi-account stocktakes, large batches, and all deletions present line-level Diffs, full-text preview sheets, or per-item checkboxes for confirmation (also undoable after applying). Switch anytime to **👁 Read-Only** or **🛡 Confirm All**.
+- **LWW sync-safe Time-Machine Rollback Engine**: records exact row-level before/after snapshots bound to the active ledger replacement epoch, supporting single undo/redo, full-turn undo, and rollback-to-checkpoint in a single `WriteGate` transaction with fresh `ChangeStamps`, tombstones, manual-edit conflict detection, alarm rescheduling, and automatic refresh across all 4 home-screen widgets.
+- **Privacy masking, archiving & offline HTML export**: honors global Hidden Amounts (locking asset chats against blind sends/exports and masking figures across Time Machine, proposals, receipts, and finance memories); keeps local-only history per profile (20 active + 30 archived conversations) with one-tap offline HTML export and sharing.
 
-[Implementation and open-source references](ai-assistant.md)
+[AI architecture and implementation details](ai-assistant.md)
 
 ### Web client (Read-only Asset Dashboard)
 
@@ -120,15 +119,14 @@ Open <http://127.0.0.1:4173> and sign in with a sync account. The client uses th
 
 ### Shared
 
-- **Local first**: everything lives in SQLite on the phone by default. The backup is one JSON file written to a folder you pick and overwritten each time.
-- **Optional account and sync**: an administrator creates the account on your own server. Before signing in, the app checks that the server is reachable and shows the round trip, so a blocked network gets a "change networks" message instead of a long wait. Once you sign in, the whole backup is synced over HTTPS to that server; the account page can change the password with the old one, which signs other devices out and keeps this one signed in. One phone can switch between accounts, each with its own local database; without signing in, everything stays local. When both sides changed, records are merged automatically: the newer edit wins, and the losing text of a diary entry or note is kept as a draft. There is no "keep this copy or the cloud" question. See [`server/README.md`](../server/README.md).
-- **Versioned backup and restore**: format v18, reads v1–v17. Older clients must upgrade before syncing v18 data. Restore is still a deliberate whole-database replace: its rows take a fresh stamp, rows the file no longer has become tombstones, and the intent propagates through sync. It copies the current data aside first and runs behind a write gate so an in-flight old operation can't land in the restored data.
+- **Local-first with zero-config real-time backup**: data lives in on-device SQLite by default, and automatic backup works out of the box — **writing atomically to `Documents/日盈/asset-board-backup.json` without requiring manual folder setup** (falling back to `Download/日盈` or an optional custom SAF folder, surviving app uninstall). Debounced 3 seconds after every edit, flushed on app background, and backed up daily via WorkManager, always overwriting a single file.
+- **Optional account & seamless incremental sync**: accounts are created by your server administrator; login probes server reachability and latency up front. Once signed in, edits upload automatically after a 2.5s debounce (plus foreground/network-recovery catch-up), AI credentials sync with your account, and multiple accounts stay isolated in separate local databases. Concurrent edits across devices **merge automatically at the record level (LWW)**: newer changes win, while losing diary/note versions are archived as drafts. See [`server/README.md`](../server/README.md).
+- **Versioned backup and safe restore**: **format v20 (reads v1–v19), Room schema v18**. Older clients refuse newer snapshots cleanly instead of overwriting them. Restore is a deliberate whole-database replace that re-stamps imported rows, writes tombstones for removed rows, saves a pre-restore copy, and advances the data epoch behind `WriteGate` so stale operations can never write into restored data.
 - **Networking is optional and one switch away**: turn it off and the app makes no request at all — holidays come from built-in data and no weather is shown.
-- **Glass throughout**: every page sits on a few fields of colour that bloom in as it opens; cards, chips and buttons are translucent panes with a lit rim, and the tab bar is frosted glass floating over the pages. The net worth card is warm glass, amber, coral and persimmon drifting slowly under it and a spark of light running round its edge. The glass is clear or deep (a setting).
-- **Motion**: cards arrive one after another and tilt toward a holding finger, a ticked box spreads a ring of the theme colour, the net worth rolls up from zero as the overview opens, pages rise in from the right, and the tab bar's highlight glides with the pager.
+- **Two-layer glass aesthetic & clear hero card**: separates crisp, high-legibility content cards (0.5–0.75 dp hairline borders and subtle top rim light) from frosted floating chrome (bottom bar, header chips, and soft Scroll Edge fade), paired with hand-drawn editorial headers across all five tabs and a macOS-inspired clear frosted-glass net worth card (Clear or Deep glass preference).
+- **Critically damped spring motion**: instant press-scale feedback, overshoot-free spring transitions, theme-colored check ripples, and smooth pager tab highlights; respects system reduced-motion settings.
 - **Ink green, mineral neutrals and champagne accents**, with dark mode, system theme, adjustable up/down colours and a two-pane layout on foldables.
-- **A clearer asset overview**: allocation available in the net worth card’s expandable breakdown, account details kept separate, with less repeated information and adaptive layouts for narrow screens, large text and large amounts.
-- **In-app updates**: Settings › 应用更新 downloads the latest GitHub release (with built-in direct and domestic mirror speed testing), checks its signature and hands it to the system installer, keeping your data; checks once a day by default, can be turned off.
+- **In-app updates**: Settings › 应用更新 downloads the latest GitHub release (with built-in direct and domestic mirror speed testing), verifies its certificate fingerprint, and hands it to the system installer.
 - **Launcher shortcuts** open a new bill, stocktake, quick todo or today's diary.
 
 <details>
@@ -170,7 +168,7 @@ Download the latest `OpenAssetBoard-x.y.z.apk` from [Releases](https://github.co
   - From November each year, a weekly check for next year's public holidays: one public JSON from [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn).
   - Update checks: at most once a day, the latest release's details from this repository; the APK is downloaded only when you ask. Nothing is uploaded.
   - Syncing after you sign in: only to the server address you enter on the login page. No such request exists while signed out.
-- The backup file is plain JSON in a folder you choose, **unencrypted**. Snapshots on the server are unencrypted too; keep the VPS and its backups safe.
+- The backup file is plain JSON in `Documents/日盈` by default (or a folder you choose), **unencrypted**. Snapshots on the server are unencrypted too; keep the VPS and its backups safe.
 
 ## Build from source
 
@@ -194,16 +192,17 @@ scripts/create-keystore.sh    # first key for your own distribution; restore the
 
 > The debug build uses `com.assetboard.debug`, so it never replaces — or wipes — a release install. Android refuses a release upgrade signed with a different key, and uninstalling clears the local database: back up first.
 
-### Screenshots and baselines
+### Automated gate & on-demand screenshot comparison
 
-The screenshots are rendered on the JVM by Roborazzi against the real Compose UI; no device needed:
+Delivery runs through one unified automated gate, while core-screen pixel baselines are rendered and compared on demand on the JVM by Roborazzi (no device or emulator needed):
 
 ```bash
-scripts/dev-test.sh --all      # every test, the screenshots against app/screenshots/ pixel by pixel, then lint
-scripts/dev-test.sh --accept   # after an intended UI change: what this run drew becomes the baselines
+scripts/dev-test.sh --all      # unified delivery gate: Android logic/repo/UI behavior & layout tests + AppClock guard + lintRelease + Web + Go
+scripts/dev-test.sh --shots    # on-demand pixel comparison of 5 core screens against app/screenshots/
+scripts/dev-test.sh --accept   # accept newly rendered core-screen screenshots after an intentional UI change
 ```
 
-"Today" in the screenshots is one fixed day, so the baselines do not go stale overnight. On a new machine, restore the existing `app/screenshots/` directory if available. For a fresh clone without baselines, run `--all`, inspect the new images, then run `--accept` and verify with `--all`. `scripts/publish-release.sh` runs the same `--all` before a release. The images in `docs/images/` are those PNGs scaled down and converted to WebP; `scripts/dev-test.sh --brand` redraws the banner.
+`--all` is decoupled from slow pixel-by-pixel screenshot comparison so a clean clone passes the full gate without needing local `app/screenshots/`. "Today" in tests and screenshots is pinned to a fixed timestamp so baselines never go stale overnight. `scripts/publish-release.sh` runs the same `--all` before a release, and `scripts/dev-test.sh --brand` redraws the README banner and icon assets.
 
 ## Stack
 
@@ -211,13 +210,13 @@ scripts/dev-test.sh --accept   # after an intended UI change: what this run drew
 |---|---|
 | Language / UI | Kotlin 2.4, Jetpack Compose, Material 3 |
 | Architecture | MVVM with `StateFlow`, a hand-written `AppContainer` (no DI framework) |
-| Storage | Room, with exported schemas committed and explicit migrations through version 16 |
-| Web / sync | Vanilla JavaScript + Node.js; optional Go sync server |
+| Storage | Room, with exported schemas committed and explicit migrations through version 18 |
+| Web / sync | Vanilla JavaScript + Node.js 24+; optional Go sync server (Go 1.24+ / `go.mod` 1.27) |
 | Background | WorkManager, AlarmManager, a foreground service |
-| Home screen | Jetpack Glance widgets |
+| Home screen | Jetpack Glance widgets (4 Bento glass widgets) |
 | Charts | Hand-drawn on Canvas, no chart library |
 | Lunar calendar | [cn.6tail:lunar](https://github.com/6tail/lunar-java) plus built-in official holiday tables |
-| Tests | JUnit and Robolectric, including Roborazzi screenshot tests |
+| Tests | JUnit, Robolectric & Compose UI behavior tests, plus on-demand Roborazzi core-screen shots |
 | Minimum | Android 10 (API 29) |
 
 ## Layout
@@ -238,8 +237,9 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 | `domain/Ledger.kt` | Balance, net invested, P&L, stocktake totals |
 | `domain/health/` | BMI, body-fat grades, body type, health trend and moving average |
 | `domain/todo/` | View membership and ordering, recurrence, reminder state, invariants |
-| `data/WriteGate.kt` | The read-write gate and the data epoch |
-| `data/backup/BackupManager.kt` | JSON export (v18, reads v1–v17), validation, restore coordinator |
+| `data/WriteGate.kt` | The read-write gate and data/replacement epochs |
+| `data/backup/BackupManager.kt` | JSON export (v20, reads v1–v19), real-time auto-backup, validation, restore coordinator |
+| `data/ai/RollbackEngine.kt` | Sync-safe Time-Machine undo/redo engine for the AI Super Agent |
 | `domain/calendar/` | Lunar calendar, solar terms, festivals, the official workday table |
 
 ## Roadmap
@@ -250,8 +250,9 @@ The rule is **calculation out of the UI**: every number on screen comes from a p
 - [x] Health as an asset (weight, body fat, BMI), cash at hand
 - [x] Food energy log (label conversion, intake compared with estimated basal metabolic rate)
 - [x] Notes: one level of topics, extracted from the diary, traced back to their day, searchable
-- [x] Today's note review, extracting a selection
-- [ ] One search across diary and notes; `[[links]]`
+- [x] Today's note review, extracting a selection, GFM table rendering
+- [x] Central AI Super Agent (32+ cross-module tools, risk-tiered autonomy, sync-safe Time-Machine Undo)
+- [ ] `[[links]]` note graph
 - [ ] Rates of return (XIRR, money-weighted annualised)
 - [ ] Target allocation comparison
 - [ ] Credit-card statement and due-date reminders
@@ -265,15 +266,16 @@ Rules written down can be argued with. These are the answers to "why is it calcu
 - [Calculation rules](calculations.md) — balances, net invested, cumulative P&L, net worth trend, and why a fee is counted once
 - [The write gate and the data epoch](write-gate.md) — why an operation from before a restore cannot land in restored data
 - [How reminders stay on time](reminders.md) — exact alarms, strong reminders, recovery after a permission is revoked, tokens
-- [Backup and restore](backup-format.md) — the file format (v18 / schema v16), atomic replacement, whole-database restore
+- [Backup and restore](backup-format.md) — the file format (v20 / schema v18), zero-config real-time backup, atomic replacement, whole-database restore
 - [Sync merge semantics](sync-merge-semantics.md) — record-level LWW merge, tombstones, invariant repair, and canonical hashing
+- [Central AI assistant](ai-assistant.md) — 5 dynamic Toolsets, risk-tiered autonomy, generative UI cards, and Time-Machine rollback
 - [Health](health.md) — one record a day, missed days, anchored periods, where the grade tables come from
 
 ## Contributing
 
 Issues and pull requests are welcome, and so is a note in [Discussions](https://github.com/konghw-git/OpenAssetBoard/discussions) about how you actually use the app. See [CONTRIBUTING.md](../.github/CONTRIBUTING.md) first:
 
-- `scripts/dev-test.sh --all` passes (Android unit/UI tests, screenshot comparison, `lintRelease`, Web checks/tests, and Go server tests).
+- `scripts/dev-test.sh --all` passes (Android unit/repo/UI behavior tests, `AppClock` guard, `lintRelease`, Web checks/tests, and Go server tests; run `--shots` on demand for visual changes).
 - Rule changes belong in the pure functions under `domain/` with a test, not in the UI layer.
 - Changes to the data model or the backup format also update `app/schemas/` and the migration tests.
 - UI copy is hard-coded Chinese for now; multi-language UI is not planned. The two READMEs are the exception.

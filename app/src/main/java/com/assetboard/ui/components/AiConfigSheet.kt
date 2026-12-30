@@ -76,11 +76,30 @@ data class AiProviderPreset(
 
 val AI_PROVIDER_PRESETS = listOf(
     AiProviderPreset("百炼 · Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    AiProviderPreset("百炼 · 视觉", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-plus"),
     AiProviderPreset("DeepSeek 对话", "https://api.deepseek.com/v1", "deepseek-chat"),
     AiProviderPreset("DeepSeek 思考", "https://api.deepseek.com/v1", "deepseek-reasoner"),
     AiProviderPreset("硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
     AiProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
 )
+
+/** Heuristic check for common text-only chat/reasoning models that reject `image_url` vision payloads. */
+fun isTextOnlyAiModel(raw: String): Boolean {
+    val m = raw.trim().lowercase()
+    if (m.isEmpty()) return false
+    val visionTokens = listOf(
+        "-vl", "_vl", "vl-", "vision", "omni", "qvq", "janus",
+        "gpt-4o", "gpt-4.1", "gpt-5", "gemini", "claude-3", "claude-4", "claude-sonnet", "claude-opus",
+        "pixtral", "internvl", "minicpm-v", "glm-4v",
+    )
+    if (visionTokens.any { it in m }) return false
+    val textOnlyTokens = listOf(
+        "deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1", "deepseek-coder",
+        "qwen-plus", "qwen-turbo", "qwen-max", "qwen-long", "qwq",
+        "glm-4-air", "glm-4-flash", "moonshot-v1",
+    )
+    return textOnlyTokens.any { it in m }
+}
 
 private data class ProbeState(
     val running: Boolean = false,
@@ -97,6 +116,7 @@ private data class ProbeState(
 fun AiConfigSheet(
     onDismiss: () -> Unit,
     onSaved: () -> Unit = {},
+    preferVision: Boolean = false,
 ) {
     val container = LocalContainer.current
     val settings = container.settings
@@ -245,6 +265,37 @@ fun AiConfigSheet(
                 shape = FieldShape,
                 colors = glassFieldColors(),
             )
+
+            if (isTextOnlyAiModel(model)) {
+                val canOneTapBailianVl = trimmedUrl.contains("dashscope.aliyuncs.com", ignoreCase = true)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (preferVision) cs.secondaryContainer.copy(alpha = 0.72f)
+                            else cs.onSurface.copy(alpha = 0.045f),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "当前为纯文本模型；如需使用「识图」识别账单或截图，建议切换至支持视觉的模型（如 qwen-vl-plus、gpt-4o-mini）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canOneTapBailianVl) {
+                        TextButton(
+                            onClick = { model = "qwen-vl-plus" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("切至视觉", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
 
             // Each draft owns its request and result. Editing a field disposes both.
             key(apiKey, baseUrl, model, networkOn) {

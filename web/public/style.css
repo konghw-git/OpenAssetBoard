@@ -548,10 +548,28 @@ summary:focus-visible {
 .aurora-label {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 14px;
   font-weight: 600;
   color: var(--aurora-muted);
+}
+
+.aurora-currency-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--aurora-pane);
+  border: 1px solid var(--aurora-pane-rim);
+  color: var(--aurora-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.aurora-currency-badge:hover {
+  background: var(--aurora-pane-hover);
+  color: var(--aurora-ink);
 }
 
 .aurora-sub {
@@ -559,6 +577,13 @@ summary:focus-visible {
   font-size: 12.5px;
   color: var(--aurora-muted);
   opacity: 0.88;
+}
+
+.aurora-compare-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
 }
 
 .aurora-change-pill {
@@ -582,6 +607,46 @@ summary:focus-visible {
 .aurora-change-pill .pill-muted {
   color: var(--aurora-muted);
   font-weight: 500;
+}
+
+.aurora-change-pill .pill-pct {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.aurora-period-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.aurora-period-chip {
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: var(--aurora-pane);
+  border: 1px solid var(--aurora-pane-rim);
+  color: var(--aurora-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.aurora-period-chip:hover {
+  background: var(--aurora-pane-hover);
+  color: var(--aurora-ink);
+}
+
+.aurora-period-chip.active {
+  background: var(--aurora-ink);
+  border-color: var(--aurora-ink);
+  color: #fff8f3;
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .aurora-period-chip.active {
+  color: #241316;
 }
 
 .aurora-figure {
@@ -930,6 +995,52 @@ summary:focus-visible {
 
 .donut-seg.active {
   stroke-width: 26;
+}
+
+.donut-placeholder {
+  fill: none;
+  stroke: var(--track);
+  stroke-width: 22;
+}
+
+/* Privacy glass placeholder for trend & account charts */
+.chart-hidden-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 184px;
+  padding: 24px 16px;
+  border-radius: 18px;
+  background: var(--card-subtle);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  text-align: center;
+}
+
+.chart-hidden-placeholder.compact {
+  min-height: 92px;
+  padding: 16px 12px;
+}
+
+.chart-hidden-placeholder p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+.hidden-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  background: var(--glass-bg);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .donut-center {
@@ -1501,6 +1612,94 @@ details[open] > .group-summary .chev {
   margin-top: 2px;
 }
 
+.detail-row-btn {
+  width: 100%;
+  text-align: left;
+}
+
+.detail-row-btn:hover {
+  background: var(--row-hover);
+}
+
+.detail-row-title {
+  font-weight: 500;
+}
+
+.detail-row-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sheet-period-tabs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.sheet-period-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 82px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  flex-shrink: 0;
+}
+
+.sheet-period-tab:hover {
+  background: var(--card-subtle);
+}
+
+.sheet-period-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.sheet-tab-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.sheet-period-tab.active .sheet-tab-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sheet-tab-val {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dialog-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+}
+
+.dialog-delta-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mini-tag.pct {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+}
+
 /* --- Toast Capsule --- */
 
 #toast {
@@ -1603,6 +1802,12 @@ details[open] > .group-summary .chev {
   .aurora-hero {
     padding: 22px 20px;
     border-radius: 24px;
+  }
+  .aurora-compare-group {
+    align-items: flex-start;
+  }
+  .aurora-period-pills {
+    justify-content: flex-start;
   }
   .aurora-metrics {
     grid-template-columns: 1fr 1fr;

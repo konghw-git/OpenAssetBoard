@@ -185,7 +185,7 @@ fun CardDeckDialog(
     emptyText: String = "还没有内容",
     rememberedMode: DeckMode? = null,
     onModeChange: ((DeckMode) -> Unit)? = null,
-    listOnly: Boolean = false,
+    listOnly: Boolean = true,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -257,12 +257,18 @@ fun CardDeckContent(
     // dissolves and undo messages are hosted in here, over the deck's own glass.
     val deckDust = remember { DustState() }
     val undoHost = remember { SnackbarHostState() }
+    val reducedMotion = rememberReducedMotion()
     // One burst as the deck is laid out; it is a reveal, not a loop, so the page stays quiet.
-    val burst = remember { Animatable(0f) }
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        launch { burst.animateTo(1f, tween(1_250, easing = FastOutSlowInEasing)) }
-        reveal.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+    val burst = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    val reveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            burst.snapTo(1f)
+            reveal.snapTo(1f)
+        } else {
+            launch { burst.animateTo(1f, tween(1_250, easing = FastOutSlowInEasing)) }
+            reveal.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+        }
     }
     LaunchedEffect(naming) { if (naming) runCatching { createFocus.requestFocus() } }
     fun createNow() {
@@ -1165,7 +1171,12 @@ private fun DeckListRow(
                 if (selected) Modifier.border(1.25.dp, cs.primary.copy(alpha = 0.50f), outer) else Modifier,
             )
             .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(start = 13.dp, end = if (onEdit != null) 6.dp else 13.dp, top = 11.dp, bottom = 11.dp),
+            .padding(
+                start = 13.dp,
+                end = if (onEdit != null) 2.dp else 13.dp,
+                top = if (onEdit != null) 5.dp else 11.dp,
+                bottom = if (onEdit != null) 5.dp else 11.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DeckFolderBadge(accent = card.accent, selected = selected, dark = dark)
@@ -1264,7 +1275,7 @@ private fun DeckListRow(
                     Icon(Icons.Filled.Check, "已选", tint = cs.primary, modifier = Modifier.size(18.dp))
                 }
                 if (onEdit != null) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = "$renameLabel ${card.title}",
@@ -1534,103 +1545,4 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDiamond(center:
         close()
     }
     drawPath(path, color)
-}
-
-/**
- * The compact way into a deck: a small glass bar with a fan of cards, the deck's name, how many
- * there are and what is showing now. It takes one row where the cards took one row each, and is
- * as wide as the notes or todos under it.
- */
-@Composable
-fun DeckButton(
-    label: String,
-    current: String?,
-    count: Int,
-    accents: List<Color>,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val g = AppTheme.extra.gilded
-    val source = remember { MutableInteractionSource() }
-    val outer = RoundedCornerShape(17.dp)
-    val sweep = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { sweep.animateTo(1f, tween(1_150, delayMillis = 220, easing = FastOutSlowInEasing)) }
-    Box(
-        modifier
-            .fillMaxWidth()
-            .pressScale(source, 0.985f)
-            .glass(outer, glass, elevation = 10.dp)
-            .clip(outer)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .height(58.dp),
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(start = 12.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DeckStack(accents, g)
-            Spacer(Modifier.width(11.dp))
-            Text(label, style = MaterialTheme.typography.titleSmall, color = cs.onSurface, letterSpacing = 0.8.sp)
-            Spacer(Modifier.width(8.dp))
-            CountGemSmall(count, g)
-            Spacer(Modifier.weight(1f))
-            if (current != null) {
-                Text(
-                    current, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-            }
-            Icon(Icons.Default.KeyboardArrowRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        }
-        Canvas(Modifier.matchParentSize()) { drawFoilSweep(sweep.value) }
-    }
-}
-
-/** The count in a small glass badge on the bar. */
-@Composable
-private fun CountGemSmall(count: Int, g: Gilded) {
-    val cs = MaterialTheme.colorScheme
-    Box(
-        Modifier.size(23.dp)
-            .clip(CircleShape)
-            .background(cs.surface.copy(alpha = 0.88f))
-            .border(1.dp, g.rim[1].copy(alpha = 0.6f), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            count.toString(),
-            style = MaterialTheme.typography.labelSmall.merge(com.assetboard.ui.theme.NumberStyle),
-            color = cs.onSurface, fontWeight = FontWeight.Bold,
-        )
-    }
-}
-
-/** Three little glass cards fanned out: the deck seen edge-on. */
-@Composable
-private fun DeckStack(accents: List<Color>, g: Gilded) {
-    val colors = accents.takeLast(3).ifEmpty { listOf(g.rim[1]) }
-    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-        colors.forEachIndexed { i, color ->
-            val back = colors.lastIndex - i
-            Box(
-                Modifier
-                    .size(18.dp, 25.dp)
-                    .graphicsLayer {
-                        translationX = (back - (colors.size - 1) / 2f) * 7.5.dp.toPx()
-                        translationY = back * 1.5.dp.toPx()
-                        rotationZ = (back - (colors.size - 1) / 2f) * -9f
-                    }
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Brush.verticalGradient(listOf(color.copy(alpha = 0.45f), color.copy(alpha = 0.18f))))
-                    .border(0.8.dp, g.rim[1].copy(alpha = 0.55f), RoundedCornerShape(5.dp)),
-            ) {
-                // A struck diamond makes even one card read as a card, not a chip.
-                Canvas(Modifier.fillMaxSize()) {
-                    drawDiamond(Offset(size.width / 2f, size.height * 0.70f), 1.6.dp.toPx(), Color.White.copy(alpha = 0.85f))
-                }
-            }
-        }
-    }
 }

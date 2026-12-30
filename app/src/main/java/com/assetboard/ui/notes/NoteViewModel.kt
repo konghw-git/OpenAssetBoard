@@ -12,8 +12,10 @@ import com.assetboard.data.ai.AiException
 import com.assetboard.domain.AiAction
 import com.assetboard.domain.AiEdit
 import com.assetboard.domain.DocKind
+import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdownEdit
 import com.assetboard.domain.notes.NoteTags
+import com.assetboard.domain.todo.TodoViews
 import com.assetboard.ui.ActionViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -60,7 +63,10 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
     val unsavedLeave = MutableStateFlow<Leave?>(null)
 
     /** The topic of a note that has no row yet; its first write puts it there. */
-    val pendingTopic = MutableStateFlow(handle.get<String>(ARG_TOPIC)?.takeIf { it.isNotEmpty() })
+    val pendingTopic = MutableStateFlow(
+        if (handle.contains(KEY_TOPIC)) handle.get<String>(KEY_TOPIC)?.takeIf { it.isNotEmpty() }
+        else handle.get<String>(ARG_TOPIC)?.takeIf { it.isNotEmpty() },
+    )
 
     val note: StateFlow<Note?> = _noteId.flatMapLatest { id -> if (id == null) flowOf(null) else notes.observe(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -73,8 +79,8 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
         .map { list -> NoteTags.collectCounts(list.map { it.body }).map { it.first } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** Saves outlive the screen: the app scope plus the epoch bound for this screen. */
-    private val saveScope: CoroutineScope = container.appScope + epoch
+    /** Saves outlive the screen: the app scope plus the current epoch bound for this screen. */
+    private val saveScope: CoroutineScope get() = container.appScope + epoch
     private var statusJob: Job? = null
     private var leaving: Job? = null
 
@@ -108,9 +114,28 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
         }
     }
 
-    /** The session's messages and status together: both end with the status job, on reload or on leaving. */
+    /** The session's messages, external DB changes, and status together: all end with the status job. */
     private suspend fun watch(s: NoteSession): Unit = coroutineScope {
         launch { s.messages.collect { messages.emit(it) } }
+        launch {
+            val observedNote = _noteId.flatMapLatest { id -> if (id == null) flowOf(null) else notes.observe(id) }
+            combine(observedNote, _noteId, s.text, s.status) { dbNote, currentId, _, status ->
+                Triple(dbNote, currentId, status)
+            }.collect { (dbNote, currentId, status) ->
+                if (_session.value !== s || status != NoteSession.Status.READY || s.dirty || container.gate.frozen.value) {
+                    return@collect
+                }
+                if (currentId != null && (dbNote == null || dbNote.deletedAt != null)) {
+                    s.close()
+                    open()
+                } else if (currentId != null && dbNote != null &&
+                    !s.matchesPersistedBody(dbNote.id, dbNote.bodyRev, dbNote.body)
+                ) {
+                    s.close()
+                    open()
+                }
+            }
+        }
         s.status.collect { st ->
             // The text went into a draft; reload the note from the database.
             if (st == NoteSession.Status.ENDED && _session.value === s) {
@@ -243,6 +268,7 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
     }
 
     fun setTopic(topicId: String?) {
+        handle[KEY_TOPIC] = topicId.orEmpty()
         val id = _session.value?.noteId ?: note.value?.id
         if (id == null) {
             pendingTopic.value = topicId
@@ -264,15 +290,30 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
 
     /** Copies unchecked checklist items from this note into the default todo inbox via [TodoRepository]. */
     fun exportTasksToTodos(tasks: List<String>, noteTitle: String) = action {
-        val clean = tasks.map { it.trim() }.filter { it.isNotEmpty() }
+        val clean = tasks.map { NoteMarkdown.stripInline(it).trim() }.filter { it.isNotEmpty() }.distinct()
         if (clean.isEmpty()) return@action
+        val existingOpenTitles = container.todos.loadOnce().todos
+            .asSequence()
+            .filter(TodoViews::isOpen)
+            .map { it.title.trim() }
+            .toHashSet()
         val origin = noteTitle.trim().takeIf { it.isNotEmpty() }?.let { "来自笔记《$it》" }.orEmpty()
         var created = 0
+        var skipped = 0
         for (title in clean) {
+            if (!existingOpenTitles.add(title)) {
+                skipped++
+                continue
+            }
             container.todos.create(TodoDraft(title = title, notes = origin))
             created++
         }
-        messages.tryEmit("已添加 $created 条到待办")
+        val msg = when {
+            created > 0 && skipped == 0 -> "已添加 $created 条到待办"
+            created > 0 -> "已添加 $created 条到待办（跳过 $skipped 条重复项）"
+            else -> "待办里已有这 $skipped 条未完成事项"
+        }
+        messages.tryEmit(msg)
     }
 
     /** Saves first, so what is in the trash is what was on screen. */
@@ -297,5 +338,7 @@ class NoteViewModel(private val container: AppContainer, private val handle: Sav
         const val ARG_TOPIC = "topic"
         /** The id a new note got on its first write, surviving process death with the page. */
         const val KEY_ID = "noteId"
+        /** Selected topic of an unsaved new note, surviving process death. */
+        const val KEY_TOPIC = "pendingTopic"
     }
 }

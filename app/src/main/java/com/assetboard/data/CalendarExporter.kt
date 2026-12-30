@@ -8,10 +8,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
+import com.assetboard.domain.todo.TodoViews
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
 
 /** One calendar the app may write into, as the picker shows it. */
 data class CalendarChoice(val id: Long, val name: String, val account: String, val color: Int)
@@ -36,6 +38,7 @@ data class CalendarEvent(
  */
 @SuppressLint("MissingPermission") // Every entry below checks [hasPermission] before touching the provider.
 class CalendarExporter(private val context: Context, private val settings: SettingsStore) {
+    private val lastSynced = ConcurrentHashMap<String, CalendarEvent>()
 
     fun hasPermission(): Boolean = required.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 
@@ -115,33 +118,125 @@ class CalendarExporter(private val context: Context, private val settings: Setti
             if (old != null && old.calendarId != calendarId) {
                 resolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, old.eventId), null, null)
                 settings.putString(linkKey(todoId), null)
+                untrackLinkedId(todoId)
             }
             val update = old?.takeIf { it.calendarId == calendarId }
             if (update != null) {
                 val rows = resolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, update.eventId), values, null, null)
-                if (rows > 0) return@runCatching update.eventId
+                if (rows > 0) {
+                    trackLinkedId(todoId)
+                    lastSynced[todoId] = event
+                    return@runCatching update.eventId
+                }
             }
             val uri = resolver.insert(CalendarContract.Events.CONTENT_URI, values) ?: return@runCatching null
             val id = uri.lastPathSegment?.toLongOrNull() ?: return@runCatching null
             settings.putString(linkKey(todoId), "$calendarId|$id")
+            trackLinkedId(todoId)
+            lastSynced[todoId] = event
             id
         }.getOrNull()
     }
 
     /** Takes the todo's event out of the calendar; says whether there was one to take out. */
     fun remove(todoId: String): Boolean {
-        val old = link(todoId) ?: return false
+        val old = link(todoId) ?: run {
+            untrackLinkedId(todoId)
+            lastSynced.remove(todoId)
+            return false
+        }
         settings.putString(linkKey(todoId), null)
+        untrackLinkedId(todoId)
+        lastSynced.remove(todoId)
         if (!hasPermission()) return false
         return runCatching {
             context.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, old.eventId), null, null) > 0
         }.getOrDefault(false)
     }
 
+    /**
+     * Silently keeps any todo that already has a [CalendarLink] in sync with the phone calendar:
+     * updates its event when title, date, time or description changed, and removes the event when
+     * the todo is completed, moved to Someday, cleared of its date, or deleted.
+     */
+    fun syncWith(data: TodoData) {
+        if (!hasPermission()) return
+        val candidateIds = LinkedHashSet<String>()
+        candidateIds.addAll(linkedIds())
+        for (t in data.todos) {
+            if (settings.string(linkKey(t.id)) != null) candidateIds.add(t.id)
+        }
+        if (candidateIds.isEmpty()) return
+        for (id in candidateIds) {
+            val existing = link(id) ?: run {
+                untrackLinkedId(id)
+                lastSynced.remove(id)
+                continue
+            }
+            val t = data.todoById[id]
+            if (t == null || t.deletedAt != null || !TodoViews.isOpen(t) || t.someday) {
+                remove(id)
+                continue
+            }
+            val date = TodoViews.parse(t.planDate) ?: TodoViews.parse(t.deadline)
+            if (date == null) {
+                remove(id)
+                continue
+            }
+            val desc = buildDescription(
+                t = t,
+                listName = t.listId?.let { data.listById[it]?.name },
+                checklist = data.checklistByTodo[t.id].orEmpty(),
+            )
+            val event = CalendarEvent(
+                title = t.title,
+                description = desc,
+                date = date,
+                time = t.remindTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+            )
+            if (lastSynced[id] != event) {
+                write(id, existing.calendarId, event)
+            }
+        }
+    }
+
+    private fun linkedIds(): Set<String> =
+        settings.string(KEY_LINKED_IDS)
+            ?.split('|')
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
+
+    @Synchronized
+    private fun trackLinkedId(todoId: String) {
+        val next = linkedIds() + todoId
+        settings.putString(KEY_LINKED_IDS, next.joinToString("|"))
+    }
+
+    @Synchronized
+    private fun untrackLinkedId(todoId: String) {
+        val cur = linkedIds()
+        if (todoId !in cur) return
+        val next = cur - todoId
+        settings.putString(KEY_LINKED_IDS, next.takeIf { it.isNotEmpty() }?.joinToString("|"))
+    }
+
     companion object {
         val required = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
         private const val KEY_CALENDAR = "calendar_id"
         private const val KEY_CALENDAR_NAME = "calendar_name"
+        private const val KEY_LINKED_IDS = "calendar_linked_ids"
         private fun linkKey(todoId: String) = "calendar_event:$todoId"
+
+        fun buildDescription(t: Todo, listName: String?, checklist: List<ChecklistItem>): String = buildString {
+            if (t.notes.isNotBlank()) append(t.notes.trim()).append("\n\n")
+            if (!listName.isNullOrBlank()) append("清单：").append(listName).append('\n')
+            val open = checklist.sortedBy { it.sortOrder }.filterNot { it.done }
+            if (open.isNotEmpty()) {
+                append("检查项：\n")
+                open.forEach { append("· ").append(it.text).append('\n') }
+            }
+            if (isEmpty()) append("来自日盈")
+        }
     }
 }

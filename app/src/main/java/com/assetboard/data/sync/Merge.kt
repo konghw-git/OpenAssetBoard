@@ -34,7 +34,7 @@ object Merge {
         "diaryEntries" to listOf("weatherCode", "tempMin", "tempMax", "city", "lat", "lon", "weatherAt", "weatherRev"),
         "notes" to listOf("reviewedAt", "pinned"),
         "todos" to listOf("remindedPeriod", "snoozeAt"),
-        "countdowns" to listOf("pinned"),
+        "countdowns" to listOf("pinned", "remindedTarget"),
     )
 
     /** Losers of these tables keep their text in the matching draft table (§2.1). */
@@ -266,17 +266,23 @@ object Merge {
     }
 
     private class Run(private val a: JsonObject, private val b: JsonObject) {
+        private var outFormat: Int = 16
         private val adjustments = mutableListOf<Adjustment>()
         private val tombs = LinkedHashMap<String, Row>()
         private val out = LinkedHashMap<String, MutableList<Row>>()
         private val pool = LinkedHashMap<String, Row>()
 
         fun execute(): Result {
+            val outFormat = maxOf(int(a, "formatVersion") ?: 16, int(b, "formatVersion") ?: 16)
+            this.outFormat = outFormat
+            val hasBillCategories = outFormat >= 20 || "billCategories" in a || "billCategories" in b
+            val hasCurrency = outFormat >= 20 || "currencyCode" in a || "currencyCode" in b || "currencyAt" in a || "currencyAt" in b
             val header = LinkedHashMap<String, JsonElement>()
-            header["formatVersion"] = JsonPrimitive(maxOf(int(a, "formatVersion") ?: 16, int(b, "formatVersion") ?: 16))
+            header["formatVersion"] = JsonPrimitive(outFormat)
             header["schemaVersion"] = JsonPrimitive(maxOf(int(a, "schemaVersion") ?: 15, int(b, "schemaVersion") ?: 15))
             header["exportedAt"] = JsonPrimitive(maxOf(long(a, "exportedAt") ?: 0, long(b, "exportedAt") ?: 0))
             header.putAll(mergeGoal())
+            if (hasCurrency) header.putAll(mergeCurrency())
             for (table in CanonicalJson.rowKeyFields.keys) out[table] = mutableListOf()
 
             // Tombstones, indexed by row key, keeping the strongest when both sides have one.
@@ -363,6 +369,7 @@ object Merge {
 
             val data = LinkedHashMap<String, JsonElement>(header)
             for (table in CanonicalJson.rowKeyFields.keys) {
+                if (table == "billCategories" && !hasBillCategories) continue
                 data[table] = JsonArray(out.getValue(table).map { it.toJson() })
             }
             data["tombstones"] = JsonArray(
@@ -610,6 +617,16 @@ object Merge {
         /** R6: a flow or valuation may not sit at or before the account's baseline; move the baseline down. */
         private fun repairBaselines(): Boolean {
             var changed = false
+            val snapshotAtById = out.getValue("snapshots").mapNotNull { s ->
+                val sid = s.string("id") ?: return@mapNotNull null
+                val sat = s.long("at") ?: return@mapNotNull null
+                sid to sat
+            }.toMap()
+            val adoptedValuations = out.getValue("snapshotItems").mapNotNullTo(hashSetOf()) { item ->
+                val vid = item.string("valuationId") ?: return@mapNotNullTo null
+                val sid = item.string("snapshotId") ?: return@mapNotNullTo null
+                vid to snapshotAtById[sid]
+            }
             for (account in out.getValue("accounts")) {
                 val id = account.string("id")
                 val flows = out.getValue("flows").filter {
@@ -629,11 +646,39 @@ object Merge {
                 if (baselineRow != null) {
                     var at = baseline
                     while (valuations.any { it !== baselineRow && it.long("at") == at }) at -= 1
-                    baselineRow.putLong("at", at)
-                    setContent(
-                        baselineRow,
-                        repairStamp("R6", "valuations", baselineRow, listOf(contentVersion(account))),
-                    )
+                    val adoptedByStocktake = outFormat >= 20 && (baselineRow.string("id") to original) in adoptedValuations
+                    if (!adoptedByStocktake) {
+                        baselineRow.putLong("at", at)
+                        setContent(
+                            baselineRow,
+                            repairStamp("R6", "valuations", baselineRow, listOf(contentVersion(account))),
+                        )
+                    } else {
+                        // Never move a standalone valuation adopted by a stocktake (otherwise snapshotItems'
+                        // v.at == snapshot.at invariant breaks). Keep it at [original] and insert a new baseline valuation at [at].
+                        val newId = derivedId("r6base:", listOf(id.orEmpty(), at.toString()))
+                        if (out.getValue("valuations").none { it.string("id") == newId }) {
+                            val newBase = Row(
+                                linkedMapOf(
+                                    "id" to JsonPrimitive(newId),
+                                    "accountId" to JsonPrimitive(id.orEmpty()),
+                                    "at" to JsonPrimitive(at),
+                                    "value" to JsonPrimitive(baselineRow.long("value") ?: 0L),
+                                    "shares" to JsonNull,
+                                    "snapshotId" to JsonNull,
+                                    "note" to JsonPrimitive("期初"),
+                                    "createdAt" to JsonPrimitive(at),
+                                    "changedAt" to JsonPrimitive(0L),
+                                    "changeId" to JsonPrimitive(""),
+                                ),
+                            )
+                            setContent(
+                                newBase,
+                                repairStamp("R6", "valuations", newBase, listOf(contentVersion(account), contentVersion(baselineRow))),
+                            )
+                            out.getValue("valuations").add(newBase)
+                        }
+                    }
                     // A collision moved it below the target instant; the account's baseline follows
                     // it, or the next pass would see a valuation before the baseline.
                     baseline = at
@@ -954,6 +999,24 @@ object Merge {
                 ),
             ),
         )
+
+        private fun mergeCurrency(): Map<String, JsonElement> {
+            val va = Version(long(a, "currencyAt") ?: 0, string(a, "currencyChangeId") ?: "")
+            val vb = Version(long(b, "currencyAt") ?: 0, string(b, "currencyChangeId") ?: "")
+            val c = compareVersion(va, vb)
+            val win = if (c != 0) {
+                if (c > 0) a else b
+            } else {
+                val ta = canonicalValue(JsonArray(listOf(a["currencyCode"] ?: JsonNull, JsonPrimitive(raw(a, "currencyAt") ?: "0"), JsonPrimitive(raw(a, "currencyChangeId") ?: ""))))
+                val tb = canonicalValue(JsonArray(listOf(b["currencyCode"] ?: JsonNull, JsonPrimitive(raw(b, "currencyAt") ?: "0"), JsonPrimitive(raw(b, "currencyChangeId") ?: ""))))
+                if (ta >= tb) a else b
+            }
+            return linkedMapOf(
+                "currencyCode" to (win["currencyCode"] ?: JsonNull),
+                "currencyAt" to JsonPrimitive(long(win, "currencyAt") ?: 0),
+                "currencyChangeId" to JsonPrimitive(string(win, "currencyChangeId") ?: ""),
+            )
+        }
 
         private fun mergeHealthProfile(): JsonObject? {
             val pa = a["healthProfile"] as? JsonObject

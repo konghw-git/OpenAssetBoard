@@ -3,6 +3,7 @@ package com.assetboard.domain
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.assetboard.data.HabitCheck
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 
@@ -64,6 +65,39 @@ data class Habit(
          */
         fun shownOn(date: LocalDate, all: List<Habit>, checked: Set<String>): List<Habit> =
             all.filter { it.on(date) || it.key in checked }.sortedBy { it.position }
+
+        /**
+         * Consecutive check-in days for [habit] up to [today]. Days marked `skipped == true`
+         * (rest / leave days) neither increment nor interrupt the streak; if [today] itself has
+         * not been checked yet, any active streak ending yesterday (or across rest days) stands.
+         */
+        fun streakUpTo(habit: Habit, today: LocalDate, checks: List<HabitCheck>): Int {
+            val byDate = HashMap<LocalDate, HabitCheck>()
+            var earliest: LocalDate? = null
+            for (c in checks) {
+                if (c.habit != habit.key) continue
+                val d = runCatching { LocalDate.parse(c.date) }.getOrNull() ?: continue
+                if (d.isAfter(today)) continue
+                byDate[d] = c
+                if (earliest == null || d.isBefore(earliest)) earliest = d
+            }
+            val minDate = earliest ?: return 0
+            var streak = 0
+            var d = today
+            if (byDate[today] == null) {
+                d = today.minusDays(1)
+            }
+            while (!d.isBefore(minDate)) {
+                val row = byDate[d]
+                when {
+                    row != null && !row.skipped -> streak++
+                    row != null && row.skipped -> Unit
+                    else -> break
+                }
+                d = d.minusDays(1)
+            }
+            return streak
+        }
     }
 }
 

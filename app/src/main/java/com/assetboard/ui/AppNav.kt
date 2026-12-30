@@ -27,12 +27,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -66,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,7 +91,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -151,6 +152,7 @@ import com.assetboard.ui.trend.TrendScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -166,10 +168,19 @@ val LocalContainer = staticCompositionLocalOf<AppContainer> { error("AppContaine
  * bound when the ViewModel is created and travels with every write it launches, so a screen
  * opened before a restore cannot write into the restored data.
  */
-open class ActionViewModel(container: AppContainer) : ViewModel() {
+open class ActionViewModel(private val appContainer: AppContainer) : ViewModel() {
     val error = MutableStateFlow<String?>(null)
 
-    protected val epoch: Epoch = container.gate.bound()
+    protected var epoch: Epoch = appContainer.gate.bound()
+        private set
+
+    init {
+        viewModelScope.launch {
+            appContainer.mergeGeneration.drop(1).collect {
+                epoch = appContainer.gate.bound()
+            }
+        }
+    }
 
     /** viewModelScope plus the bound epoch; launch every write from here. */
     protected fun launchBound(block: suspend CoroutineScope.() -> Unit) = viewModelScope.launch(epoch, block = block)
@@ -186,10 +197,18 @@ open class ActionViewModel(container: AppContainer) : ViewModel() {
                 error.value = e.message
             } catch (e: Exception) {
                 onFailure()
-                error.value = e.message ?: e.toString()
+                error.value = friendlyActionError(e)
             }
         }
     }
+}
+
+private val rawJavaClassPrefix = Regex("""^(?:[a-z_][a-z0-9_]*\.)+[A-Z][A-Za-z0-9_$]*(?:Exception|Error):\s*""")
+private val bareJavaClassName = Regex("""^(?:[a-z_][a-z0-9_]*\.)+[A-Z][A-Za-z0-9_$]*$""")
+
+private fun friendlyActionError(e: Throwable): String {
+    val clean = e.message?.trim()?.replace(rawJavaClassPrefix, "")?.trim()
+    return if (!clean.isNullOrEmpty() && !bareJavaClassName.matches(clean)) clean else "操作未能完成，请稍后重试"
 }
 
 object Routes {
@@ -305,6 +324,7 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backdrop, snackbar: SnackbarHostState) {
     val nav = rememberNavController()
@@ -358,8 +378,15 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
             }
         }
     }
-    val assistantKeyboard = pager.currentPage == Tab.AI.ordinal && WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val showBar = entry?.destination?.route == Routes.HOME && !assistantKeyboard
+    val imeVisible = WindowInsets.isImeVisible
+    val isHomeRoute = entry?.destination?.route == Routes.HOME
+    val showBar by remember(isHomeRoute, pager, imeVisible) {
+        derivedStateOf { isHomeRoute && !(pager.currentPage == Tab.AI.ordinal && imeVisible) }
+    }
+    val hasSnackbar by remember(snackbar) {
+        derivedStateOf { snackbar.currentSnackbarData != null }
+    }
+    val recordBackdrop = showBar || hasSnackbar
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     // A finger sliding along the bar drags the pages with it, a tab's width per page, the
@@ -375,9 +402,10 @@ private fun Shell(open: OpenRequest?, onOpenHandled: () -> Unit, backdrop: Backd
 
     Box(Modifier.fillMaxSize()) {
         // The bar floats over the pages and frosts what scrolls under it, so it stays outside the
-        // backdrop it blurs; the pages reserve a little less than its height and run on beneath.
+        // backdrop it blurs; bypass full-screen offscreen layer recording on secondary pages when
+        // neither the floating bar nor a snackbar is visible.
         Scaffold(
-            modifier = Modifier.backdropSource(backdrop),
+            modifier = if (recordBackdrop) Modifier.backdropSource(backdrop) else Modifier,
             containerColor = cs.background,
             bottomBar = {
                 if (showBar) Spacer(Modifier.fillMaxWidth().navigationBarsPadding().height(BarHeight + BarMargin - BarOverlap))

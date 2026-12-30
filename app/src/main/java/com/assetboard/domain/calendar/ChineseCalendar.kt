@@ -78,6 +78,12 @@ object ChineseCalendar {
 
     fun lunarYearOf(date: LocalDate): Int = Solar.fromYmd(date.year, date.monthValue, date.dayOfMonth).lunar.year
 
+    /** Returns `(lunarYear, absLunarMonth, lunarDay)` of solar [date] so lunar anniversaries can repeat yearly. */
+    fun lunarYmdOf(date: LocalDate): Triple<Int, Int, Int> {
+        val lunar = Solar.fromYmd(date.year, date.monthValue, date.dayOfMonth).lunar
+        return Triple(lunar.year, kotlin.math.abs(lunar.month), lunar.day)
+    }
+
     /**
      * The solar date of lunar [month]/[day] in lunar [year], ignoring leap months. Day 30 falls
      * on day 29 in a short month.

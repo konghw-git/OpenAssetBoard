@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.SettingsStore
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.GlassMode
+import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalGlassMode
 import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.theme.AssetBoardTheme
@@ -47,17 +48,25 @@ class WidgetSheetActivity : ComponentActivity() {
         setContent {
             val session by app.sessionGeneration.collectAsStateWithLifecycle()
             val container = remember(session) { app.container }
+            val restoreGen by container.restoreGeneration.collectAsStateWithLifecycle()
+            val mergeGen by container.mergeGeneration.collectAsStateWithLifecycle()
             val theme by container.settings.themeMode.collectAsStateWithLifecycle()
             val upIsRed by container.settings.upIsRed.collectAsStateWithLifecycle()
             val glass by container.settings.glass.collectAsStateWithLifecycle()
             val hideAmounts by container.settings.hideAmounts.collectAsStateWithLifecycle()
+            val currency by container.settings.currency.collectAsStateWithLifecycle()
             CompositionLocalProvider(
                 LocalContainer provides container,
                 LocalGlassMode provides if (glass == SettingsStore.GLASS_DEEP) GlassMode.DEEP else GlassMode.CLEAR,
                 LocalHideAmounts provides hideAmounts,
+                LocalCurrency provides currency,
             ) {
                 AssetBoardTheme(theme, upIsRed) {
-                    request?.let { r -> key(session, generation) { WidgetSheets(r, onClose = ::close) } }
+                    request?.let { r ->
+                        key(session, restoreGen, generation) {
+                            WidgetSheets(r, mergeGeneration = mergeGen, onClose = ::close)
+                        }
+                    }
                 }
             }
         }
@@ -65,6 +74,7 @@ class WidgetSheetActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         requestOf(intent)?.let {
             request = it
             generation++

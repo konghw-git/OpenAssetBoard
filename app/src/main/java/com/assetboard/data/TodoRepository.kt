@@ -1,5 +1,6 @@
 package com.assetboard.data
 
+import androidx.room.withTransaction
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.LedgerException
 import com.assetboard.domain.calendar.WorkdayCalendar
@@ -111,6 +112,8 @@ data class ExtractPlacement(
     val afterTodoId: String? = null,
     val overrideSection: Boolean = false,
     val sectionId: String? = null,
+    val overridePlanDate: Boolean = false,
+    val planDate: LocalDate? = null,
 )
 
 /** What a reschedule does to the time of day: keeps it, clears it or sets it. */
@@ -276,7 +279,7 @@ class TodoRepository(
         val t = live(id)
         if (t.important != important) {
             val next = if (important) t.copy(important = true, sortOrder = dao.minTodoOrder() - 1) else t.copy(important = false)
-            save(next.bump(seq = false))
+            save(next.bump(seq = false), touchUpdated = false)
         }
     }
 
@@ -386,7 +389,7 @@ class TodoRepository(
             if (t.listId == null || t.sectionId == sectionId) continue
             val section = sectionId?.let { dao.section(it) }?.takeIf { it.deletedAt == null && it.listId == t.listId }
             ensure(sectionId == null || section != null) { "分区不存在" }
-            save(t.copy(sectionId = section?.id).bump(seq = false))
+            save(t.copy(sectionId = section?.id).bump(seq = false), touchUpdated = false)
         }
         reorderIn(idsInOrder)
     }
@@ -652,7 +655,17 @@ class TodoRepository(
     suspend fun snooze(id: String, expectedSeq: Long?, minutes: Long) = tx {
         val t = token(id, expectedSeq)
         if (!TodoViews.isOpen(t)) throw StaleAction()
-        save(t.copy(snoozeAt = now + minutes * 60_000).bump(), touchUpdated = false)
+        // Snooze is a state field (§1.2): only stateAt/stateId and stateSeq advance so it never steals content version.
+        val stamp = state()
+        dao.updateTodo(
+            t.copy(
+                snoozeAt = now + minutes * 60_000,
+                stateSeq = t.stateSeq + 1,
+                stateAt = stamp.at,
+                stateId = stamp.id,
+            ),
+        )
+        changed += id
     }
 
     suspend fun snoozeTomorrow(id: String, expectedSeq: Long?) = tx {
@@ -676,6 +689,21 @@ class TodoRepository(
         }
     }
 
+    /**
+     * Coordinator-only channel used during [com.assetboard.data.backup.RestoreEffects.afterRestore]
+     * while [WriteGate] is intentionally held frozen against external writes (R13).
+     */
+    suspend fun markRemindedDuringRestore(id: String, expectedSeq: Long) {
+        db.withTransaction {
+            val t = dao.todo(id)?.takeIf { it.deletedAt == null && it.stateSeq == expectedSeq } ?: return@withTransaction
+            val next = ReminderState.delivered(t)
+            if (next != t) {
+                val stamp = ChangeStamps.stamp(clock())
+                dao.updateTodo(next.copy(stateAt = stamp.at, stateId = stamp.id))
+            }
+        }
+    }
+
     // ------------------------------------------------------------ checklist
 
     /**
@@ -691,11 +719,13 @@ class TodoRepository(
         val existing = dao.checklistOf(id).associateBy { it.id }
         val kept = items.map { it.copy(text = it.text.trim()) }.filter { it.text.isNotEmpty() }
         var changed = false
+        var textEdited = false
         val stamp = content()
         for (gone in existing.keys - kept.mapNotNull { it.id }.toSet()) {
             tombstoned("checklistItems", RowKey.of("checklistItems", gone))
             dao.deleteChecklistItem(gone)
             changed = true
+            textEdited = true
         }
         kept.forEachIndexed { i, item ->
             val old = item.id?.let(existing::get)
@@ -708,8 +738,10 @@ class TodoRepository(
                     ),
                 )
                 changed = true
+                textEdited = true
             } else if (old.text != item.text || old.sortOrder != i) {
                 val textChanged = old.text != item.text
+                if (textChanged) textEdited = true
                 dao.updateChecklistItem(
                     old.copy(
                         text = item.text,
@@ -723,7 +755,8 @@ class TodoRepository(
             }
         }
         val name = title.trim().ifEmpty { t.title }
-        if (changed || name != t.title) save(t.copy(title = name).bump(seq = false))
+        if (name != t.title) textEdited = true
+        if (changed || name != t.title) save(t.copy(title = name).bump(seq = false), touchUpdated = textEdited)
     }
 
     /**
@@ -742,9 +775,13 @@ class TodoRepository(
         val list = todos.map { it.listId }.distinct().singleOrNull()
         val section = todos.map { it.sectionId }.distinct().singleOrNull().takeIf { list != null }
         val someday = todos.all { it.someday }
+        val combinedNotes = todos.mapNotNull { x ->
+            x.notes.trim().takeIf { it.isNotEmpty() }?.let { if (todos.size > 1) "【${x.title}】\n$it" else it }
+        }.joinToString("\n\n")
         val t = Todo(
             id = newId(),
             title = title.trim(),
+            notes = combinedNotes,
             listId = list,
             sectionId = section,
             planDate = if (someday) null else todos.mapNotNull { it.planDate }.minOrNull(),
@@ -794,21 +831,45 @@ class TodoRepository(
         ensure(todos.none { it.kind != TodoKind.ORDINARY || it.completedAt != null }) { "重复待办和已完成的待办不能变成检查项" }
         var order = dao.maxChecklistOrder(targetId) + 1
         val stamp = content()
-        val made = todos.map { x ->
-            newId().also {
+        val made = mutableListOf<String>()
+        val extraNotes = mutableListOf<String>()
+        for (x in todos) {
+            val mainItemId = newId()
+            dao.insertChecklistItem(
+                ChecklistItem(
+                    mainItemId, targetId, x.title, sortOrder = order++,
+                    changedAt = stamp.at, changeId = stamp.id,
+                    createdAt = x.createdAt, updatedAt = x.updatedAt ?: x.createdAt,
+                ),
+            )
+            made += mainItemId
+            for (sub in dao.checklistOf(x.id).sortedBy { it.sortOrder }) {
+                val subId = newId()
                 dao.insertChecklistItem(
                     ChecklistItem(
-                        it, targetId, x.title, sortOrder = order++,
+                        subId, targetId, sub.text, done = sub.done, sortOrder = order++,
                         changedAt = stamp.at, changeId = stamp.id,
-                        createdAt = x.createdAt, updatedAt = x.updatedAt ?: x.createdAt,
+                        createdAt = sub.createdAt ?: x.createdAt,
+                        updatedAt = sub.updatedAt ?: sub.createdAt ?: x.createdAt,
+                        completedAt = sub.completedAt,
                     ),
                 )
+                made += subId
+            }
+            val noteText = x.notes.trim()
+            if (noteText.isNotEmpty()) {
+                extraNotes += "【${x.title}】$noteText"
             }
         }
-        save(target.bump(seq = false))
+        val mergedNotes = listOfNotNull(
+            target.notes.trim().takeIf { it.isNotEmpty() },
+            extraNotes.takeIf { it.isNotEmpty() }?.joinToString("\n"),
+        ).joinToString("\n\n")
+        val notesChanged = mergedNotes != target.notes
+        save(target.copy(notes = if (notesChanged) mergedNotes else target.notes).bump(seq = false), touchUpdated = notesChanged)
         val batch = newId()
         todos.forEach { trashTodo(it, batch) }
-        made to batch
+        made.toList() to batch
     }
 
     /** Undoes [mergeInto]: the items made go and the todos of [batch] come back. */
@@ -817,8 +878,18 @@ class TodoRepository(
             tombstoned("checklistItems", RowKey.of("checklistItems", id))
             dao.deleteChecklistItem(id)
         }
-        dao.todo(targetId)?.takeIf { it.deletedAt == null }?.let { save(it.bump(seq = false)) }
-        for (t in dao.todosInBatch(batch)) if (t.deletedAt != null) reviveTodo(t)
+        val revived = dao.todosInBatch(batch).filter { it.deletedAt != null }
+        val appendedSnippets = revived.mapNotNull { x ->
+            x.notes.trim().takeIf { it.isNotEmpty() }?.let { "【${x.title}】$it" }
+        }
+        dao.todo(targetId)?.takeIf { it.deletedAt == null }?.let { cur ->
+            var restoredNotes = cur.notes
+            for (snippet in appendedSnippets.asReversed()) {
+                restoredNotes = restoredNotes.removeSuffix("\n\n$snippet").removeSuffix("\n$snippet").removeSuffix(snippet)
+            }
+            save(cur.copy(notes = restoredNotes).bump(seq = false), touchUpdated = false)
+        }
+        for (t in revived) reviveTodo(t)
     }
 
     /**
@@ -851,6 +922,10 @@ class TodoRepository(
                 }
             }
             items.forEachIndexed { i, item ->
+                val created = item.createdAt?.let { c -> item.updatedAt?.let { minOf(c, it) } ?: c }
+                    ?: item.updatedAt ?: t.createdAt
+                val updated = item.updatedAt?.let { maxOf(it, created) }
+                val completed = if (item.done) (item.completedAt ?: item.updatedAt ?: t.completedAt ?: t.createdAt) else null
                 val n = Todo(
                     id = newId(),
                     title = item.text.trim().ifEmpty { "检查项" },
@@ -861,9 +936,9 @@ class TodoRepository(
                     deadline = t.deadline,
                     important = t.important,
                     sortOrder = base + i,
-                    createdAt = item.createdAt ?: now,
-                    completedAt = if (item.done) (item.completedAt ?: now) else null,
-                    updatedAt = item.updatedAt ?: item.createdAt ?: now,
+                    createdAt = created,
+                    completedAt = completed,
+                    updatedAt = updated,
                 )
                 insert(ReminderState.afterManualEdit(n, now, zone()))
                 made += n.id
@@ -946,7 +1021,7 @@ class TodoRepository(
         val stamp = content()
         dao.updateChecklistItems(changed.map { it.copy(changedAt = stamp.at, changeId = stamp.id) })
         val after = parents.map { it.bump(seq = false) }
-        after.forEach { save(it) }
+        after.forEach { save(it, touchUpdated = false) }
         ChecklistMoveUndo(before, after.associate { it.id to it.revision })
     }
 
@@ -957,7 +1032,7 @@ class TodoRepository(
         }
         val stamp = content()
         dao.updateChecklistItems(undo.before.map { it.copy(changedAt = stamp.at, changeId = stamp.id) })
-        parents.forEach { save(it.bump(seq = false)) }
+        parents.forEach { save(it.bump(seq = false), touchUpdated = false) }
     }
 
     /**
@@ -1011,25 +1086,35 @@ class TodoRepository(
         } else {
             parentBeforeShift.sectionId
         }
+        val targetPlanDate = if (placement?.overridePlanDate == true) {
+            placement.planDate?.toString()
+        } else {
+            parentBeforeShift.planDate
+        }
+        val targetSomeday = if (placement?.overridePlanDate == true && placement.planDate != null) false else parentBeforeShift.someday
+        val created = item.createdAt?.let { c -> item.updatedAt?.let { minOf(c, it) } ?: c }
+            ?: item.updatedAt ?: parentBeforeShift.createdAt
+        val updated = item.updatedAt?.let { maxOf(it, created) }
+        val completed = if (item.done) (item.completedAt ?: item.updatedAt ?: parentBeforeShift.completedAt ?: parentBeforeShift.createdAt) else null
         val n = Todo(
             id = newId(),
             title = item.text.trim().ifEmpty { "检查项" },
             listId = parentBeforeShift.listId,
             sectionId = targetSectionId,
-            planDate = parentBeforeShift.planDate,
-            someday = parentBeforeShift.someday,
+            planDate = targetPlanDate,
+            someday = targetSomeday,
             deadline = parentBeforeShift.deadline,
             important = parentBeforeShift.important,
             sortOrder = targetOrder,
-            createdAt = item.createdAt ?: now,
-            completedAt = if (item.done) (item.completedAt ?: now) else null,
-            updatedAt = item.updatedAt ?: item.createdAt ?: now,
+            createdAt = created,
+            completedAt = completed,
+            updatedAt = updated,
         )
         insert(ReminderState.afterManualEdit(n, now, zone()))
         tombstoned("checklistItems", RowKey.of("checklistItems", itemId))
         dao.deleteChecklistItem(itemId)
         val latestParent = dao.todo(item.todoId) ?: parentBeforeShift
-        save(latestParent.bump(seq = false))
+        save(latestParent.bump(seq = false), touchUpdated = false)
         ChecklistExtract(n.id, item)
     }
 
@@ -1039,11 +1124,12 @@ class TodoRepository(
         dao.todo(extract.todoId)?.takeIf { it.deletedAt == null }?.let { trashTodo(it, gone) }
         purge(gone)
         val parent = dao.todo(extract.item.todoId)?.takeIf { it.deletedAt == null } ?: return@tx
+        dao.deleteTombstoneCompat("checklistItems", RowKey.of("checklistItems", extract.item.id))
         if (dao.checklistItem(extract.item.id) == null) {
             val stamp = content()
             dao.insertChecklistItem(extract.item.copy(changedAt = stamp.at, changeId = stamp.id))
         }
-        save(parent.bump(seq = false))
+        save(parent.bump(seq = false), touchUpdated = false)
     }
 
     /** Returns the item as it was, for [restoreChecklistItem]; null if it was already gone. */
@@ -1059,10 +1145,15 @@ class TodoRepository(
     /** Undoes [deleteChecklistItem]: the item comes back in its place, as a new change (§5.4). */
     suspend fun restoreChecklistItem(item: ChecklistItem) = tx {
         val t = live(item.todoId)
+        dao.deleteTombstoneCompat("checklistItems", RowKey.of("checklistItems", item.id))
         if (dao.checklistItem(item.id) != null) return@tx
         val stamp = content()
         dao.insertChecklistItem(item.copy(changedAt = stamp.at, changeId = stamp.id))
-        save(t.bump(seq = false))
+        save(t.bump(seq = false), touchUpdated = false)
+    }
+
+    private suspend fun TodoDao.deleteTombstoneCompat(table: String, rowKey: String) {
+        db.dao().deleteTombstone(table, rowKey)
     }
 
     // ------------------------------------------------------------ lists & sections

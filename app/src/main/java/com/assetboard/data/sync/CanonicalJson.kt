@@ -24,6 +24,7 @@ object CanonicalJson {
     /** The column(s) that name a row across devices (§1.1), by backup field name. */
     val rowKeyFields: Map<String, List<String>> = linkedMapOf(
         "groups" to listOf("id"),
+        "billCategories" to listOf("key"),
         "accounts" to listOf("id"),
         "snapshots" to listOf("id"),
         "valuations" to listOf("id"),

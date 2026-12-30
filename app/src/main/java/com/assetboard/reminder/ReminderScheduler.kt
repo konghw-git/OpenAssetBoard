@@ -15,6 +15,7 @@ import com.assetboard.data.backup.RestoreEffects
 import com.assetboard.data.StaleAction
 import com.assetboard.data.Todo
 import com.assetboard.data.WriteRejected
+import com.assetboard.domain.Countdowns
 import com.assetboard.domain.todo.ReminderPlan
 import com.assetboard.domain.todo.ReminderState
 import com.assetboard.domain.todo.TodoViews
@@ -94,14 +95,33 @@ class ReminderScheduler(private val context: Context, private val container: App
     }
 
     /** Boot, time change, exact-alarm grant, app start, after a restore. */
-    suspend fun syncAll(fromBoot: Boolean) {
+    suspend fun syncAll(fromBoot: Boolean, duringRestore: Boolean = false) {
         val ids = container.todos.loadOnce().todos.map { it.id }.toSet()
-        sync(ids, fromBoot)
+        sync(ids, fromBoot, duringRestore)
+        runCatching { syncCountdowns(duringRestore) }
+    }
+
+    /** Delivers due countdown notifications for today once per target occurrence. */
+    suspend fun syncCountdowns(duringRestore: Boolean = false) {
+        if (!channelEnabled(Notifier.CH_REMINDER)) return
+        val today = AppClock.today()
+        val epoch = container.gate.bound()
+        withContext(epoch) {
+            for (c in container.countdowns.all()) {
+                val s = Countdowns.dueReminderTarget(c, today) ?: continue
+                val lead = if (s.isToday) "就是今天" else "还有 ${s.days} 天"
+                val subtitle = "$lead · ${Countdowns.subtitle(s, today)}"
+                nm.notify(Notifier.countdownNotificationId(c.id), Notifier.countdown(context, c.title, subtitle))
+                runCatching { container.countdowns.markReminded(c.id, s.target, duringRestore = duringRestore) }
+            }
+        }
     }
 
     override suspend fun afterRestore(oldTodoIds: List<String>) {
         cancelEverything(oldTodoIds)
-        syncAll(fromBoot = false)
+        // Do not mutate synced SQLite rows during afterRestore (preserving exact downloaded snapshot contentHash);
+        // any Late/Missed reminder handled while the gate is frozen is recorded device-locally in [markReminded].
+        syncAll(fromBoot = false, duringRestore = false)
         scheduleDiaryReminder()
         TodoWidget.refresh(context)
     }
@@ -115,29 +135,53 @@ class ReminderScheduler(private val context: Context, private val container: App
         cancelTestAlarms()
     }
 
-    private suspend fun sync(ids: Set<String>, fromBoot: Boolean) = lock.withLock {
+    private suspend fun sync(ids: Set<String>, fromBoot: Boolean, duringRestore: Boolean = false) = lock.withLock {
         // A background task binds the epoch when it starts.
         val epoch = container.gate.bound()
         withContext(epoch) {
             val now = AppClock.millis()
             for (id in ids) {
                 val t = container.todos.todo(id)
-                syncOne(id, t, now, epoch.value, fromBoot)
+                syncOne(id, t, now, epoch.value, fromBoot, duringRestore)
             }
         }
     }
 
-    private suspend fun syncOne(id: String, t: Todo?, now: Long, epoch: Long, fromBoot: Boolean) {
+    private fun localDeliveryKey(t: Todo): String = "${t.id}:${t.stateSeq}:${t.occurrenceCount}"
+
+    internal fun wasDeliveredLocallyDuringFreeze(t: Todo): Boolean {
+        val raw = container.settings.string(KEY_FROZEN_DELIVERED).orEmpty()
+        return raw.isNotEmpty() && localDeliveryKey(t) in raw.lineSequence().toSet()
+    }
+
+    private fun recordDeliveredLocallyDuringFreeze(t: Todo) {
+        val existing = container.settings.string(KEY_FROZEN_DELIVERED).orEmpty()
+            .lineSequence().filter { it.isNotBlank() }.toList()
+        val next = (existing + localDeliveryKey(t)).distinct().takeLast(200)
+        container.settings.putString(KEY_FROZEN_DELIVERED, next.joinToString("\n"))
+    }
+
+    private suspend fun syncOne(id: String, t: Todo?, now: Long, epoch: Long, fromBoot: Boolean, duringRestore: Boolean = false) {
         cancelAlarm(id)
         withdrawIfStale(id, t)
         if (t == null || !TodoViews.isOpen(t)) return
         when (val plan = ReminderState.plan(t, now)) {
             ReminderPlan.None -> Unit
             is ReminderPlan.At -> setAlarm(t, plan.at, ReminderToken(t.id, t.stateSeq, epoch, container.profile.id))
-            is ReminderPlan.Late -> deliver(t, ReminderToken(t.id, t.stateSeq, epoch, container.profile.id), plan.lateMinutes, fromBoot)
+            is ReminderPlan.Late -> {
+                if (wasDeliveredLocallyDuringFreeze(t)) {
+                    markReminded(t, duringRestore = false)
+                } else {
+                    deliver(t, ReminderToken(t.id, t.stateSeq, epoch, container.profile.id), plan.lateMinutes, fromBoot, duringRestore)
+                }
+            }
             is ReminderPlan.Missed -> {
-                addMissed(MissedReminder(t.id, t.title, plan.at, notificationsOff = false))
-                markReminded(t)
+                if (wasDeliveredLocallyDuringFreeze(t)) {
+                    markReminded(t, duringRestore = false)
+                } else {
+                    addMissed(MissedReminder(t.id, t.title, plan.at, notificationsOff = false))
+                    markReminded(t, duringRestore)
+                }
             }
         }
     }
@@ -176,7 +220,7 @@ class ReminderScheduler(private val context: Context, private val container: App
         }
     }
 
-    private suspend fun deliver(t: Todo, token: ReminderToken, lateMinutes: Long, fromBoot: Boolean) {
+    private suspend fun deliver(t: Todo, token: ReminderToken, lateMinutes: Long, fromBoot: Boolean, duringRestore: Boolean = false) {
         // A blocked channel drops the notification, so the period would be lost; it goes missed instead.
         val canPost = if (!t.strongRemind) channelEnabled(Notifier.CH_REMINDER) else fromBoot && channelEnabled(Notifier.CH_STRONG_BOOT)
         if (!canPost && !(t.strongRemind && !fromBoot && notificationsEnabled())) {
@@ -186,22 +230,28 @@ class ReminderScheduler(private val context: Context, private val container: App
                 nm.notify(Notifier.notificationId(t.id), Notifier.bootStrong(context, t, token, lateMinutes))
                 scheduleUnhandled(token, t.title)
             } else {
-                RingService.start(context, token, t.title)
+                RingService.start(context, token, t.title, lateMinutes)
             }
         } else {
             val listName = t.listId?.let { container.todos.loadOnce().listById[it]?.name }
             nm.notify(Notifier.notificationId(t.id), Notifier.reminder(context, t, listName, token, lateMinutes))
         }
-        markReminded(t)
+        markReminded(t, duringRestore)
     }
 
-    private suspend fun markReminded(t: Todo) {
+    private suspend fun markReminded(t: Todo, duringRestore: Boolean = false) {
         try {
-            container.todos.markReminded(t.id, t.stateSeq)
+            if (duringRestore) {
+                container.todos.markRemindedDuringRestore(t.id, t.stateSeq)
+            } else {
+                container.todos.markReminded(t.id, t.stateSeq)
+            }
         } catch (e: StaleAction) {
             // The todo moved on meanwhile; its own change rescheduled it.
         } catch (e: WriteRejected) {
-            // A restore is running; it reschedules everything after committing.
+            // A restore/sync holds the gate frozen (preserving exact downloaded snapshot hash);
+            // record delivery device-locally so subsequent syncAll calls never re-ring the same period.
+            recordDeliveredLocallyDuringFreeze(t)
         }
     }
 
@@ -270,7 +320,7 @@ class ReminderScheduler(private val context: Context, private val container: App
         )
 
     /** Five minutes after a boot-time strong reminder: swap it for a silent "unhandled" note. */
-    private fun scheduleUnhandled(token: ReminderToken, title: String) {
+    internal fun scheduleUnhandled(token: ReminderToken, title: String) {
         val pi = unhandledIntent(token, title) ?: return
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, AppClock.millis() + RingService.MAX_RING_MS, pi)
     }
@@ -385,6 +435,7 @@ class ReminderScheduler(private val context: Context, private val container: App
 
     companion object {
         private const val KEY_MISSED = "missed_reminders"
+        private const val KEY_FROZEN_DELIVERED = "reminded_locally_during_freeze"
         const val TEST_ID = "__reminder_test__"
 
         fun container(context: Context): AppContainer = (context.applicationContext as com.assetboard.AssetBoardApp).container

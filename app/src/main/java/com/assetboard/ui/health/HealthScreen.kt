@@ -166,8 +166,7 @@ class HealthViewModel(private val container: AppContainer) : ActionViewModel(con
 
     fun deleteWithUndo(m: BodyMeasurement) = action {
         repo.delete(m.id)
-        val draft = MeasurementDraft(null, LocalDate.parse(m.date), m.weightG, m.bodyFatBp, m.note)
-        _events.tryEmit(UndoEvent("已删除 ${dayLabel(m.date)} 的记录") { repo.save(draft, overwrite = false) })
+        _events.tryEmit(UndoEvent("已删除 ${dayLabel(m.date)} 的记录") { repo.restore(m) })
     }
 
     fun undo(e: UndoEvent) {
@@ -292,7 +291,7 @@ fun HealthScreen(onBack: () -> Unit, startRecording: Boolean = false) {
         val cell = with(LocalDensity.current) { 3.dp.toPx() }
         ConfirmDialog(
             title = "删除${dayLabel(m.date)}的记录？",
-            text = "${Health.kg(m.weightG)} kg" + (m.bodyFatBp?.let { " · 体脂 ${Health.percent(it)}%" } ?: "") + "。删除后这一天就是空的，不会补点。",
+            text = "${amount(Health.kg(m.weightG))} kg" + (m.bodyFatBp?.let { " · 体脂 ${amount(Health.percent(it))}%" } ?: "") + "。删除后这一天就是空的，不会补点。",
             confirmLabel = "删除",
             destructive = true,
             // The dialog goes first, so the row is seen turning to dust before it is gone.
@@ -686,6 +685,7 @@ private fun HeroMetricTile(label: String, value: String, badge: Pair<String, Col
 private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
     val accent = metric.accentColor()
     val avgColor = metric.averageColor()
     val period = remember(s.records, range) { HealthTrend.period(s.records, range.days, AppClock.millis()) } ?: return
@@ -703,7 +703,7 @@ private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) 
                 val h = s.profile?.heightMm
                 val d = metric.value(last, h)!! - metric.value(first, h)!!
                 Column(horizontalAlignment = Alignment.End) {
-                    SwapText(metric.deltaWithUnit(d), style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = accent, textAlign = TextAlign.End)
+                    SwapText(amount(metric.deltaWithUnit(d)), style = MaterialTheme.typography.titleMedium.merge(NumberStyle), color = if (hidden) cs.onSurfaceVariant else accent, textAlign = TextAlign.End)
                     SwapText("自 ${dayLabel(first.date)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, textAlign = TextAlign.End)
                 }
             }
@@ -715,41 +715,48 @@ private fun TrendCard(s: HealthState, metric: HealthMetric, range: HealthRange) 
             val labelText = if (r == null) {
                 if (chart.records.size < 2) "新记录不足，无法比较" else "按住曲线查看每一次记录"
             } else {
-                dayLabel(r.date) + " · " + metric.withUnit(metric.format(metric.value(r, h)!!))
+                val valText = if (hidden) MASKED else metric.withUnit(metric.format(metric.value(r, h)!!))
+                dayLabel(r.date) + " · " + valText
             }
             Text(
                 labelText,
                 style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
-                color = if (r == null) cs.onSurfaceVariant else accent,
+                color = if (r == null || hidden) cs.onSurfaceVariant else accent,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (r == null) cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f) else accent.copy(alpha = if (dark) 0.18f else 0.10f))
+                    .background(if (r == null || hidden) cs.onSurface.copy(alpha = if (dark) 0.06f else 0.04f) else accent.copy(alpha = if (dark) 0.18f else 0.10f))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
         Spacer(Modifier.height(8.dp))
-        // An empty period fades in place of the chart; the chart itself morphs between views.
-        // Keyed on empty-or-not, so the outgoing side keeps the data it had.
-        AnimatedContent(
-            chart.takeIf { it.records.isNotEmpty() },
-            contentKey = { it == null },
-            transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) },
-            label = "chart",
-        ) { shown ->
-            if (shown == null) {
-                Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
-                    Text(if (metric == HealthMetric.FAT) "这段时间没有记录体脂率" else "这段时间没有记录", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        if (hidden) {
+            Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                Text("数值已隐藏", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else {
+            // An empty period fades in place of the chart; the chart itself morphs between views.
+            // Keyed on empty-or-not, so the outgoing side keeps the data it had.
+            AnimatedContent(
+                chart.takeIf { it.records.isNotEmpty() },
+                contentKey = { it == null },
+                transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) },
+                label = "chart",
+            ) { shown ->
+                if (shown == null) {
+                    Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Text(if (metric == HealthMetric.FAT) "这段时间没有记录体脂率" else "这段时间没有记录", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else {
+                    LineChart(
+                        series = shown.series,
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        formatY = metric::format,
+                        onSelect = { selected = it },
+                        target = shown.target,
+                        targetLabel = shown.targetLabel,
+                        band = shown.band,
+                    )
                 }
-            } else {
-                LineChart(
-                    series = shown.series,
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
-                    formatY = metric::format,
-                    onSelect = { selected = it },
-                    target = shown.target,
-                    targetLabel = shown.targetLabel,
-                    band = shown.band,
-                )
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -800,6 +807,12 @@ private fun LegendBand(label: String) {
 private fun FiguresCard(r: Reading, hasProfile: Boolean) {
     val space = AppTheme.spacing
     val cs = MaterialTheme.colorScheme
+    val hidden = LocalHideAmounts.current
+    fun maskFigure(raw: String?): String = when {
+        raw == null -> "—"
+        hidden -> MASKED
+        else -> raw
+    }
     SectionCard(contentPadding = PaddingValues(space.lg)) {
         Text("身体成分", style = MaterialTheme.typography.titleMedium)
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = space.md)) {
@@ -816,13 +829,13 @@ private fun FiguresCard(r: Reading, hasProfile: Boolean) {
             ) {
                 val cell = Modifier.weight(1f).fillMaxRowHeight()
                 FigureCell(
-                    "BMI", r.bmi?.let(Health::bmiText) ?: "—", "",
-                    r.bmiGrade?.let { it.label to gradeColor(it) }, cs.primary, cell,
+                    "BMI", maskFigure(r.bmi?.let(Health::bmiText)), "",
+                    if (hidden) null else r.bmiGrade?.let { it.label to gradeColor(it) }, cs.primary, cell,
                     hint = if (!hasProfile) "需要身高" else null,
                 )
-                FigureCell("体脂率", r.m.bodyFatBp?.let(Health::percent) ?: "—", "%", r.fatGrade?.let { it.label to fatGradeColor(it) }, cs.secondary, cell)
-                FigureCell("脂肪量", r.fatMass?.let(Health::kg) ?: "—", "kg", null, cs.secondary, cell)
-                FigureCell("去脂体重", r.leanMass?.let(Health::kg) ?: "—", "kg", null, cs.tertiary, cell)
+                FigureCell("体脂率", maskFigure(r.m.bodyFatBp?.let(Health::percent)), "%", if (hidden) null else r.fatGrade?.let { it.label to fatGradeColor(it) }, cs.secondary, cell)
+                FigureCell("脂肪量", maskFigure(r.fatMass?.let(Health::kg)), "kg", null, cs.secondary, cell)
+                FigureCell("去脂体重", maskFigure(r.leanMass?.let(Health::kg)), "kg", null, cs.tertiary, cell)
             }
         }
     }
@@ -884,6 +897,7 @@ private fun FigureCell(
 @Composable
 private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRange) {
     val cs = MaterialTheme.colorScheme
+    val hidden = LocalHideAmounts.current
     val latest = s.latest ?: return
     val target = Health.targetWeightG(profile.heightMm, profile.targetWeightG)
     val healthy = Health.healthyRangeG(profile.heightMm)
@@ -901,11 +915,15 @@ private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRang
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("${Health.kg(target)} kg", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                Text("${amount(Health.kg(target))} kg", style = MaterialTheme.typography.titleMedium.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (gap == 0L) "已经到达" else "还差 ${Health.kg(kotlin.math.abs(gap))} kg",
+                    when {
+                        hidden -> "距离目标 $MASKED"
+                        gap == 0L -> "已经到达"
+                        else -> "还差 ${Health.kg(kotlin.math.abs(gap))} kg"
+                    },
                     style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
-                    color = if (gap == 0L) cs.primary else cs.onSurfaceVariant,
+                    color = if (!hidden && gap == 0L) cs.primary else cs.onSurfaceVariant,
                 )
             }
         }
@@ -918,23 +936,26 @@ private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRang
             }
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(cs.tertiary.copy(alpha = 0.12f))) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(shown.value)
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Brush.horizontalGradient(listOf(cs.tertiary, cs.primary))),
-                )
+                if (!hidden) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(shown.value)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Brush.horizontalGradient(listOf(cs.tertiary, cs.primary))),
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
+            val pctText = if (hidden) MASKED else "${(progress * 100).roundToLong()}%"
             SwapText(
-                "自 ${dayLabel(start.date)}（${Health.kg(start.weightG)} kg）走完 ${(progress * 100).roundToLong()}%",
+                "自 ${dayLabel(start.date)}（${amount(Health.kg(start.weightG))} kg）走完 $pctText",
                 style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                 color = cs.onSurfaceVariant,
             )
         }
         Text(
-            "健康区间 ${Health.kg(healthy.first)}–${Health.kg(healthy.last + 1)} kg（BMI 18.5–24）",
+            "健康区间 ${amount(Health.kg(healthy.first))}–${amount(Health.kg(healthy.last + 1))} kg（BMI 18.5–24）",
             style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
             color = cs.outline,
             modifier = Modifier.padding(top = 6.dp),
@@ -949,6 +970,7 @@ private fun TargetCard(s: HealthState, profile: HealthProfile, range: HealthRang
 private fun BodyTypeCard(r: Reading) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
     val type = r.bodyType
     val rows = listOf(
         "BMI ≥ 24" to listOf(Health.BodyType.STRONG, Health.BodyType.PLUMP, Health.BodyType.OBESE),
@@ -963,8 +985,9 @@ private fun BodyTypeCard(r: Reading) {
     SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)) {
         Row(Modifier.padding(start = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("身体类型", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            AnimatedContent(type?.label, label = "type") { t ->
-                if (t != null) Pill(t, cs.primary)
+            val pillLabel = if (type == null) null else if (hidden) MASKED else type.label
+            AnimatedContent(pillLabel, label = "type") { t ->
+                if (t != null) Pill(t, if (hidden) cs.onSurfaceVariant else cs.primary)
             }
         }
         if (type == null) {
@@ -980,7 +1003,7 @@ private fun BodyTypeCard(r: Reading) {
             Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant, modifier = Modifier.width(56.dp))
                 cells.forEach { cell ->
-                    val on = cell == type
+                    val on = !hidden && cell == type
                     val bg by animateColorAsState(if (on) activeBg else idleBg, tween(300), label = "cell")
                     val pop by animateFloatAsState(if (on) 1f else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow), label = "dot")
                     val cellShape = RoundedCornerShape(10.dp)
@@ -1105,12 +1128,12 @@ private fun RecordRow(m: BodyMeasurement, prev: BodyMeasurement?, profile: Healt
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(Health.kg(m.weightG), style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
+                Text(amount(Health.kg(m.weightG)), style = MaterialTheme.typography.bodyLarge.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
                 Text(" kg", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
             }
             val sub = listOfNotNull(
-                m.bodyFatBp?.let { "体脂 ${Health.percent(it)}%" },
-                profile?.let { Health.bmi(m.weightG, it.heightMm) }?.let { "BMI ${Health.bmiText(it)}" },
+                m.bodyFatBp?.let { "体脂 ${amount(Health.percent(it))}%" },
+                profile?.let { Health.bmi(m.weightG, it.heightMm) }?.let { "BMI ${amount(Health.bmiText(it))}" },
                 m.note,
             ).joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall.merge(NumberStyle), color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1118,7 +1141,7 @@ private fun RecordRow(m: BodyMeasurement, prev: BodyMeasurement?, profile: Healt
         if (prev != null) {
             val delta = m.weightG - prev.weightG
             Column(horizontalAlignment = Alignment.End) {
-                Text(Health.kgDelta(delta), style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.onSurface)
+                Text(amount(Health.kgDelta(delta)), style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = cs.onSurface)
                 Text(dayLabel(prev.date).let { "较 $it" }, style = MaterialTheme.typography.labelSmall, color = cs.outline)
             }
         }

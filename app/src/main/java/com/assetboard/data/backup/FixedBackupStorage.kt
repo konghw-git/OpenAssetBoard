@@ -34,6 +34,7 @@ object FixedBackupStorage {
     private val DOWNLOAD_DISPLAY = "内部存储/Download/$subdirectory"
     const val PRIVATE_DISPLAY = "应用专属目录"
     const val PRIVATE_WARNING = "副本仅保存在应用专属目录，卸载会删除。请另选文件夹保存。"
+    const val REINSTALL_CONFLICT_WARNING = "检测到目录中已有重装前的旧备份，请先恢复备份或重新授权备份目录"
 
     private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private val INITIAL_DOC_ID = "primary:Documents/$subdirectory"
@@ -147,35 +148,53 @@ object FixedBackupStorage {
         }
     }.getOrNull()
 
-    private fun insertAndWrite(context: Context, target: MediaTarget, fileName: String, text: String): Uri? = runCatching {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, target.relativePath)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+    private fun insertAndWrite(context: Context, target: MediaTarget, fileName: String, text: String): Uri? {
+        try {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, target.relativePath)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
             }
-        }
-        val uri = resolver.insert(target.collection, values) ?: return null
-        // Guard against shadow ContentResolvers in unit tests that return synthetic URIs with null streams.
-        val stream = resolver.openOutputStream(uri, "wt")
-        if (stream == null) {
-            runCatching { resolver.delete(uri, null, null) }
+            val uri = resolver.insert(target.collection, values) ?: return null
+            // If an earlier install left a same-named backup under a different UID, MediaStore
+            // silently renames the new row to "asset-board-backup (1).json". Delete it immediately
+            // and warn the user to restore or re-authorize the folder instead of splitting backups.
+            val actualName = runCatching {
+                resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+                }
+            }.getOrNull()
+            if (actualName != null && actualName != fileName) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw LedgerException(REINSTALL_CONFLICT_WARNING)
+            }
+            // Guard against shadow ContentResolvers in unit tests that return synthetic URIs with null streams.
+            val stream = resolver.openOutputStream(uri, "wt")
+            if (stream == null) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            try {
+                stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    resolver.update(uri, publish, null, null)
+                }
+                return uri
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } catch (e: LedgerException) {
+            throw e
+        } catch (_: Exception) {
             return null
         }
-        try {
-            stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                resolver.update(uri, publish, null, null)
-            }
-            uri
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw e
-        }
-    }.getOrNull()
+    }
 
     private fun tryWriteUri(context: Context, uri: Uri, text: String): Boolean = runCatching {
         val stream = context.contentResolver.openOutputStream(uri, "wt") ?: return false

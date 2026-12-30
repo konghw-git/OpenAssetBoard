@@ -105,8 +105,10 @@ import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.theme.OnAurora
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -148,6 +150,8 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -252,6 +256,7 @@ data class AccountRowUi(
     val pnl: Long?,
     /** Holds nothing but its baseline, so a left swipe deletes it; otherwise it is disabled. */
     val deletable: Boolean = false,
+    val stocktakeCount: Int = 0,
 )
 
 data class GroupUi(val group: AccountGroup, val subtotal: Long, val rows: List<AccountRowUi>)
@@ -271,9 +276,10 @@ data class OverviewState(
 )
 
 fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
-    val accountsWithSnapshots = l.snapshotItems.mapTo(HashSet()) { it.accountId }
+    val stocktakeCounts = l.snapshotItems.groupingBy { it.accountId }.eachCount()
     fun row(a: Account): AccountRowUi {
         val g = l.groupById[a.groupId]
+        val snapCount = stocktakeCounts[a.id] ?: 0
         return AccountRowUi(
             account = a,
             colorIndex = g?.colorIndex ?: 0,
@@ -281,7 +287,8 @@ fun buildOverview(l: LedgerData, now: Long = AppClock.millis()): OverviewState {
             counted = a.includeInTotal && !a.isDisabled,
             lockDays = a.lockedUntil?.let { Dates.daysBetween(now, it) }?.takeIf { it > 0 },
             pnl = if (a.isInvestment) l.pnl(a) else null,
-            deletable = l.flowsOf(a.id).isEmpty() && l.valuationsOf(a.id).size <= 1 && a.id !in accountsWithSnapshots,
+            deletable = l.flowsOf(a.id).isEmpty() && l.valuationsOf(a.id).size <= 1 && snapCount == 0,
+            stocktakeCount = snapCount,
         )
     }
     val activeByGroup = l.accounts.filterNot { it.isDisabled }.groupBy { it.groupId }
@@ -330,6 +337,14 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
     val goal: StateFlow<Long?> = container.goal.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun setGoal(cents: Long?) = action { container.goal.set(cents) }
+
+    fun setCurrencyCode(code: String) = action { container.goal.setCurrencyCode(code) }
+
+    fun moveAccountInGroup(accountId: String, delta: Int) = action { container.repository.moveAccountInGroup(accountId, delta) }
+
+    fun emitDeletedSnapshotUndo(deleted: com.assetboard.data.DeletedSnapshot) {
+        _events.tryEmit(UndoEvent("已删除 ${Dates.date(deleted.snapshot.at)} 的盘点") { container.repository.restoreSnapshot(deleted) })
+    }
 
     private val _events = MutableSharedFlow<UndoEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<UndoEvent> = _events
@@ -380,7 +395,7 @@ class OverviewViewModel(private val container: AppContainer) : ActionViewModel(c
         val totalCal = Energy.scaled(draft.energyCal, draft.per, draft.amount)
         val trimmedName = draft.name?.trim()?.takeIf { it.isNotEmpty() }?.take(12)
         val summary = when {
-            totalCal == 0L && trimmedName != null -> "「$trimmedName」"
+            draft.energyUnrecorded && trimmedName != null -> "「$trimmedName」"
             else -> {
                 val shown = if (container.settings.hideAmounts.value) MASKED else "${Energy.kcal(totalCal)} kcal"
                 val label = trimmedName?.let { "「$it」 " }.orEmpty()
@@ -430,6 +445,8 @@ fun OverviewScreen(
     onBills: () -> Unit = {},
     onGroups: () -> Unit = {},
     onRestoreBackup: () -> Unit = onSettings,
+    onOpenSyncAccount: () -> Unit = onSettings,
+    onOpenAccountPeriod: ((String, LongRange) -> Unit)? = null,
     billRequested: Boolean = false,
     onBillHandled: () -> Unit = {},
 ) {
@@ -437,6 +454,12 @@ fun OverviewScreen(
     val vm: OverviewViewModel = viewModel { OverviewViewModel(container) }
     val billVm = billViewModel("overview")
     val ledger by vm.ledger.collectAsStateWithLifecycle()
+    val pendingSnapshotUndo by container.repository.pendingSnapshotUndo.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSnapshotUndo?.snapshot?.id) {
+        val deleted = pendingSnapshotUndo ?: return@LaunchedEffect
+        container.repository.consumeSnapshotUndo(deleted.snapshot.id) ?: return@LaunchedEffect
+        vm.emitDeletedSnapshotUndo(deleted)
+    }
     val state by vm.state.collectAsStateWithLifecycle()
     val foodState by vm.food.collectAsStateWithLifecycle()
     val healthState by vm.health.collectAsStateWithLifecycle()
@@ -477,6 +500,7 @@ fun OverviewScreen(
             recent = foodState?.recent.orEmpty(),
             onDismiss = { quickFoodOpen = false },
             onSave = { draft -> vm.saveFood(draft) { quickFoodOpen = false } },
+            onSaveAgain = { draft, reset -> vm.saveFood(draft) { reset() } },
             onDelete = {},
         )
     }
@@ -501,6 +525,7 @@ fun OverviewScreen(
         onEdit = { id -> swipe.closeAll(); editing = id },
         onRemove = vm::remove,
         onSetBalance = { r, input, noun -> vm.setBalance(r, input, noun) { if (editing == r.account.id) editing = null } },
+        onMove = vm::moveAccountInGroup,
     )
     var cashOpen by rememberSaveable { mutableStateOf(false) }
     state?.takeIf { cashOpen }?.let { s ->
@@ -521,6 +546,15 @@ fun OverviewScreen(
                     changeOpen = false
                     onOpenAccount(id)
                 },
+                onOpenAccountWithPeriod = { id, period ->
+                    changeOpen = false
+                    if (onOpenAccountPeriod != null) {
+                        onOpenAccountPeriod(id, period)
+                    } else {
+                        container.repository.setPendingAccountPeriod(id, period)
+                        onOpenAccount(id)
+                    }
+                },
                 onDismiss = { changeOpen = false },
             )
         }
@@ -533,7 +567,11 @@ fun OverviewScreen(
             items = CurrencyUnit.entries,
             label = { it.displayName },
             subtitle = { if (it == activeCurrency) "当前使用" else it.code },
-            onPick = { container.settings.setCurrency(it); currencyOpen = false },
+            onPick = {
+                container.settings.setCurrency(it)
+                vm.setCurrencyCode(it.code)
+                currencyOpen = false
+            },
             onDismiss = { currencyOpen = false },
         )
     }
@@ -617,6 +655,7 @@ fun OverviewScreen(
                     Modifier.padding(padding),
                     onStart = { vm.startFirstAccount { onAddAccount(null) } },
                     onRestore = onRestoreBackup,
+                    onSyncAccount = onOpenSyncAccount,
                 )
                 else -> BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
                     if (maxWidth >= 600.dp) {
@@ -973,12 +1012,14 @@ private fun HeroContent(
         }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                currency.symbol,
-                style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 6.dp, end = 4.dp),
-            )
+            if (!LocalHideAmounts.current) {
+                Text(
+                    currency.symbol,
+                    style = MaterialTheme.typography.titleLarge, color = extra.onHeroMuted,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 6.dp, end = 4.dp),
+                )
+            }
             Text(
                 amount(Money.format(net)),
                 style = MaterialTheme.typography.displayMedium.merge(NumberStyle), color = extra.onHero,
@@ -1333,7 +1374,9 @@ private fun HeroStatInline(label: String, cents: Long) {
 private fun AllocationStrip(allocation: List<AllocationUi>) {
     val extra = AppTheme.extra
     val hidden = LocalHideAmounts.current
-    val parts = remember(allocation) { allocation.sortedByDescending { it.value } }
+    val parts = remember(allocation, hidden) {
+        if (hidden) allocation.sortedBy { it.group.name } else allocation.sortedByDescending { it.value }
+    }
     val total = parts.sumOf { it.value }
     if (total <= 0) return
     Column(Modifier.fillMaxWidth()) {
@@ -1383,6 +1426,7 @@ private fun monthsText(m: Int): String = when {
 @Composable
 private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave: (Long?) -> Unit) {
     val hidden = LocalHideAmounts.current
+    val currency = LocalCurrency.current
     var text by rememberSaveable { mutableStateOf(current?.let { Money.toInput(it).removeSuffix(".00") } ?: "") }
     val parsed = GoalProgress.parseInput(text)
     val suggestions = remember(net) { GoalProgress.suggestions(net) }
@@ -1396,10 +1440,14 @@ private fun GoalDialog(current: Long?, net: Long, onDismiss: () -> Unit, onSave:
                 OutlinedTextField(
                     text, { text = it.take(20) },
                     singleLine = true,
-                    prefix = { Text(LocalCurrency.current.symbol) },
+                    prefix = { Text(currency.symbol) },
                     placeholder = { Text("如 1000000 或 100万") },
                     isError = text.isNotBlank() && parsed == null,
-                    supportingText = if (hidden) null else parsed?.let { { Text(Money.compact(it) + " 元") } },
+                    supportingText = if (hidden) null else parsed?.let {
+                        {
+                            Text(if (currency == CurrencyUnit.CNY) "${Money.compact(it)} 元" else "${currency.symbol}${Money.compact(it)}")
+                        }
+                    },
                     visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
@@ -1736,6 +1784,8 @@ private fun GroupSection(
                                 baseFill = itemBg,
                                 baseRim = itemRim,
                                 accentColor = color,
+                                canMoveUp = i > 0,
+                                canMoveDown = i < g.rows.lastIndex,
                                 onOpen = { onOpenAccount(r.account.id) },
                             )
                         }
@@ -1756,6 +1806,7 @@ private class RowActions(
     val onEdit: (String?) -> Unit,
     val onRemove: (AccountRowUi) -> Unit,
     val onSetBalance: (AccountRowUi, String, String) -> Unit,
+    val onMove: (String, Int) -> Unit,
 )
 
 /** What a valuation of the account is called: market value, debt or balance. */
@@ -1778,12 +1829,15 @@ private fun SwipeAccountPane(
     baseFill: Color = Color.Transparent,
     baseRim: Color = Color.Transparent,
     accentColor: Color? = null,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
     onOpen: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val id = r.account.id
     val editing = rows.editing == id
     val noun = noun(r, liability)
+    var reorderMenu by remember { mutableStateOf(false) }
     val ring by animateColorAsState(if (editing) cs.primary.copy(alpha = 0.55f) else baseRim, tween(200), label = "editRing")
     val editFill by animateColorAsState(if (editing) accountPane() else baseFill, tween(200), label = "editFill")
     SwipeActionsBox(
@@ -1811,8 +1865,28 @@ private fun SwipeAccountPane(
                 if (on) {
                     AccountRowEditor(r, noun, onSave = { input -> rows.onSetBalance(r, input, noun) }, onCancel = { rows.onEdit(null) })
                 } else {
-                    AccountRow(r, onClick = onOpen, horizontalPadding = 10.dp, leadingRail = accentColor)
+                    AccountRow(
+                        r = r,
+                        onClick = onOpen,
+                        onLongClick = if (canMoveUp || canMoveDown) ({ reorderMenu = true }) else null,
+                        horizontalPadding = 10.dp,
+                        leadingRail = accentColor,
+                    )
                 }
+            }
+            DropdownMenu(expanded = reorderMenu, onDismissRequest = { reorderMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("在组内上移") },
+                    leadingIcon = { Icon(Icons.Default.ArrowUpward, null, modifier = Modifier.size(18.dp)) },
+                    enabled = canMoveUp,
+                    onClick = { reorderMenu = false; rows.onMove(id, -1) },
+                )
+                DropdownMenuItem(
+                    text = { Text("在组内下移") },
+                    leadingIcon = { Icon(Icons.Default.ArrowDownward, null, modifier = Modifier.size(18.dp)) },
+                    enabled = canMoveDown,
+                    onClick = { reorderMenu = false; rows.onMove(id, 1) },
+                )
             }
         }
     }
@@ -1895,10 +1969,12 @@ private fun accountPane(): Color {
 /** Compact account avatar so long groups scan cleanly in a single glance. */
 private val AccountRowAvatar = 26.dp
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AccountRow(
     r: AccountRowUi,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     horizontalPadding: Dp = 14.dp,
     leadingRail: Color? = null,
 ) {
@@ -1908,8 +1984,13 @@ fun AccountRow(
     val tag = r.lockDays?.let { "锁定${it}天" }
         ?: "不计入".takeIf { !r.counted && !r.account.isDisabled }
         ?: r.account.purpose?.takeIf { it.isNotBlank() }
+    val clickMod = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 44.dp)
+        Modifier.fillMaxWidth().then(clickMod).heightIn(min = 44.dp)
             .padding(horizontal = horizontalPadding, vertical = 7.dp),
     ) {
         val narrow = maxWidth / LocalDensity.current.fontScale < 255.dp
@@ -2037,17 +2118,42 @@ private fun DisabledCard(
         }
     }
     confirmDelete?.let { target ->
-        ConfirmDialog(
-            title = "彻底删除「${target.account.name}」？",
-            text = "该账户及其估值、单边流水会一并删除；与其它存活账户之间的转账会保留对方账户的进出记录，支持撤销。",
-            confirmLabel = "彻底删除",
-            destructive = true,
-            onConfirm = {
-                val chosen = target
-                confirmDelete = null
-                onDelete(chosen)
+        val hasStocktakes = target.stocktakeCount > 0
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("彻底删除「${target.account.name}」？") },
+            text = {
+                Text(
+                    buildString {
+                        if (hasStocktakes) {
+                            append("该账户参与过 ${target.stocktakeCount} 次历史盘点，彻底删除将重算历史净值曲线；若仅不再使用，推荐选择「停用账户」以完整保留历史净值点。\n\n")
+                        }
+                        append("该账户及其估值、单边流水会一并删除；与其它存活账户之间的转账会保留对方账户的进出记录，支持撤销。")
+                    },
+                )
             },
-            onDismiss = { confirmDelete = null },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hasStocktakes) {
+                        Button(
+                            onClick = { confirmDelete = null },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Text("改为停用账户")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            val chosen = target
+                            confirmDelete = null
+                            onDelete(chosen)
+                        },
+                    ) {
+                        Text("彻底删除", color = cs.error)
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
         )
     }
 }
@@ -2201,7 +2307,12 @@ private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, m
             return@Tile
         }
         // The eye on the hero hides these figures too.
-        TileNumber(amount(Energy.kcal(animatedCents(day.intakeCal))), sizeFor = Energy.kcal(day.intakeCal), suffix = "kcal")
+        val unrecordedOnly = day.entries.isNotEmpty() && !day.hasRecordedEnergy
+        if (unrecordedOnly) {
+            TileNumber("未记热量", sizeFor = "未记热量", suffix = null)
+        } else {
+            TileNumber(amount(Energy.kcal(animatedCents(day.intakeCal))), sizeFor = Energy.kcal(day.intakeCal), suffix = "kcal")
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -2215,6 +2326,7 @@ private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, m
             Text(
                 when {
                     day.entries.isEmpty() -> "今天还没记"
+                    day.partialEnergy -> "另有 ${day.unrecordedEnergyCount} 笔待补"
                     deficit == null -> "今天 ${day.entries.size} 笔"
                     else -> "今天"
                 },
@@ -2229,26 +2341,43 @@ private fun FoodTile(f: FoodState, onOpen: () -> Unit, onQuickAdd: () -> Unit, m
 /** Seven small bars ending in today's solid one, today's resting rate a dashed level over them; a day without entries is a dot. */
 @Composable
 private fun FoodWeek(week: List<Energy.Day>, color: Color, modifier: Modifier) {
+    val hidden = LocalHideAmounts.current
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 200, easing = FastOutSlowInEasing)) }
     val burn = week.last().burn?.restingCal
     Canvas(modifier) {
-        val top = maxOf(week.maxOf { it.intakeCal }, burn ?: 0).coerceAtLeast(1)
+        val top = maxOf(week.maxOf { if (it.hasRecordedEnergy) it.intakeCal else 0L }, burn ?: 0).coerceAtLeast(1)
         val slot = size.width / week.size
         val w = minOf(slot * 0.5f, 7.dp.toPx())
         week.forEachIndexed { i, d ->
             val cx = slot * i + slot / 2
-            if (d.entries.isEmpty()) {
-                drawCircle(color.copy(alpha = 0.25f), 1.5.dp.toPx(), Offset(cx, size.height - 1.5.dp.toPx()))
-            } else {
-                val h = (size.height * d.intakeCal / top * reveal.value).coerceAtLeast(2.dp.toPx())
-                drawRoundRect(
-                    color.copy(alpha = if (i == week.lastIndex) 1f else 0.45f), Offset(cx - w / 2, size.height - h), Size(w, h),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2),
-                )
+            when {
+                d.entries.isEmpty() -> {
+                    drawCircle(color.copy(alpha = 0.25f), 1.5.dp.toPx(), Offset(cx, size.height - 1.5.dp.toPx()))
+                }
+                !d.hasRecordedEnergy -> {
+                    val r = 2.1.dp.toPx()
+                    drawCircle(
+                        color = color.copy(alpha = if (i == week.lastIndex) 0.85f else 0.50f),
+                        radius = r,
+                        center = Offset(cx, size.height - r - 0.5.dp.toPx()),
+                        style = Stroke(width = 1.1.dp.toPx()),
+                    )
+                }
+                else -> {
+                    val h = if (hidden) {
+                        (size.height * 0.52f * reveal.value).coerceAtLeast(2.dp.toPx())
+                    } else {
+                        (size.height * d.intakeCal / top * reveal.value).coerceAtLeast(2.dp.toPx())
+                    }
+                    drawRoundRect(
+                        color.copy(alpha = if (i == week.lastIndex) 1f else 0.45f), Offset(cx - w / 2, size.height - h), Size(w, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2),
+                    )
+                }
             }
         }
-        if (burn != null) {
+        if (burn != null && !hidden) {
             val y = size.height - size.height * burn / top
             drawLine(
                 color.copy(alpha = 0.6f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx(),
@@ -2265,6 +2394,7 @@ private fun FoodWeek(week: List<Energy.Day>, color: Color, modifier: Modifier) {
 @Composable
 private fun HealthTile(h: HealthState, onOpen: () -> Unit, onQuickAdd: () -> Unit, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
+    val hidden = LocalHideAmounts.current
     val latest = h.latest
     Tile(
         cs.tertiary, Icons.Outlined.MonitorWeight, "健康", onOpen, modifier,
@@ -2287,8 +2417,12 @@ private fun HealthTile(h: HealthState, onOpen: () -> Unit, onQuickAdd: () -> Uni
             modifier = Modifier.padding(top = 3.dp, end = 4.dp),
         ) {
             h.profile?.let { Health.bmi(latest.weightG, it.heightMm) }?.let { bmi ->
-                val g = Health.bmiGrade(bmi)
-                Pill("BMI ${amount(Health.bmiText(bmi))} ${g.label}", gradeColor(g))
+                if (hidden) {
+                    Pill("BMI $MASKED", cs.tertiary)
+                } else {
+                    val g = Health.bmiGrade(bmi)
+                    Pill("BMI ${Health.bmiText(bmi)} ${g.label}", gradeColor(g))
+                }
             }
             Text(
                 com.assetboard.ui.health.dayLabel(latest.date), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
@@ -2298,7 +2432,8 @@ private fun HealthTile(h: HealthState, onOpen: () -> Unit, onQuickAdd: () -> Uni
         Spacer(Modifier.heightIn(min = 6.dp).weight(1f))
         val recent = h.records.takeLast(30).map { it.weightG }
         if (recent.size >= 2) {
-            Sparkline(recent, cs.tertiary, Modifier.fillMaxWidth().padding(end = 4.dp).height(18.dp), animate = true)
+            val plotted = if (hidden) List(recent.size) { 1L } else recent
+            Sparkline(plotted, cs.tertiary, Modifier.fillMaxWidth().padding(end = 4.dp).height(18.dp), animate = true)
         } else {
             // One weigh-in is not a line yet: a dashed level ending in today's dot.
             val line = cs.tertiary
@@ -2345,6 +2480,7 @@ private fun LiquidityBar(l: Liquidity, height: Dp) {
 private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
+    val hidden = LocalHideAmounts.current
     val l = s.liquidity
     val colorOf = remember(s) { s.groups.flatMap { g -> g.rows.map { it.account.id to g.group.colorIndex } }.toMap() }
     GlassSheet(onDismissRequest = onDismiss) {
@@ -2354,13 +2490,15 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
             Spacer(Modifier.height(16.dp))
             val currency = LocalCurrency.current
             Row {
-                Text(currency.symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.alignByBaseline().padding(end = 3.dp))
+                if (!hidden) {
+                    Text(currency.symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.alignByBaseline().padding(end = 3.dp))
+                }
                 Text(amount(Money.format(animatedCents(l.cash))), style = MaterialTheme.typography.headlineMedium.merge(NumberStyle), maxLines = 1,
                     autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 28.sp), modifier = Modifier.weight(1f).alignByBaseline())
             }
             if (l.total > 0) {
                 Spacer(Modifier.height(14.dp))
-                if (!LocalHideAmounts.current) LiquidityBar(l, 10.dp)
+                if (!hidden) LiquidityBar(l, 10.dp)
                 Spacer(Modifier.height(10.dp))
                 liquidityShares(l).filter { it.cents > 0 || it.label == "现金" }.forEach { p ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2375,7 +2513,10 @@ private fun CashSheet(s: OverviewState, onOpenAccount: (String) -> Unit, onDismi
                     }
                 }
             }
-            val accounts = l.accounts.filter { it.second != 0L }
+            val rawAccounts = l.accounts.filter { it.second != 0L }
+            val accounts = remember(rawAccounts, hidden) {
+                if (hidden) rawAccounts.sortedBy { it.first.name } else rawAccounts
+            }
             if (accounts.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
                 Text("现金账户 · ${accounts.size}", style = MaterialTheme.typography.titleSmall, color = cs.onSurfaceVariant)
@@ -2656,7 +2797,7 @@ private fun RecentStocktakes(s: OverviewState, onEditStocktake: (String) -> Unit
 }
 
 @Composable
-private fun Welcome(modifier: Modifier, onStart: () -> Unit, onRestore: () -> Unit) {
+private fun Welcome(modifier: Modifier, onStart: () -> Unit, onRestore: () -> Unit, onSyncAccount: () -> Unit = onRestore) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val compact = maxHeight < 300.dp
         Column(
@@ -2686,9 +2827,11 @@ private fun Welcome(modifier: Modifier, onStart: () -> Unit, onRestore: () -> Un
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Button(onClick = onStart, modifier = if (compact) Modifier else Modifier.fillMaxWidth()) { Text("添加第一个账户") }
                 TextButton(onClick = onRestore) { Text("恢复已有备份") }
+                TextButton(onClick = onSyncAccount) { Text("登录同步账号恢复") }
             }
         }
     }

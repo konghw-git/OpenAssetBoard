@@ -1,6 +1,6 @@
 # OpenAssetBoard 项目级共享记忆（多 Agent 共用）
 
-**最后更新**：2026-12-17
+**最后更新**：2026-12-28
 **收录原则**：只记**跨会话稳定且难以从代码一眼看出**的事实——权威事实源索引、三端代码地图、持久化边界与构建/部署环境真相。易变的测试总数、截图总数、行号与具体版本号以源码及测试输出为准，不在此抄录。
 
 ---
@@ -28,12 +28,12 @@
 - **`domain/`（纯 Kotlin 业务规则，零 Android / DAO 依赖）**：
   - 资产：`Ledger.kt`、`LedgerData.kt`、`NetWorthTrend.kt`、`Money.kt`、`Bills.kt`、`GoalProgress.kt`、`Rules.kt`、`Dates.kt`、`AppClock.kt`、`Countdowns.kt`、`Habit.kt`、`DiaryFormat.kt`
   - 子领域：`domain/health/`（`Health.kt`、`HealthTrend.kt`、`Energy.kt`）、`domain/todo/`（视图、重复规则、提醒状态、不变量）、`domain/notes/`（Markdown 与撤销历史）、`domain/calendar/`（农历/节气/调休）
-  - AI 抽象：`AiEdit.kt` + `AiAgent.kt`（日记/笔记内联 AI）；`AssistantAgent.kt` + `AssistantModels.kt`（中央 AI 助手多轮编排与提案模型）
+  - AI 抽象：`AiEdit.kt` + `AiAgent.kt`（日记/笔记内联 AI）；`AssistantAgent.kt` + `AssistantModels.kt` + `AssistantContextMeter.kt` + `AssistantHtmlExporter.kt`（中央 AI Super Agent 多轮编排、生成式卡片/提案模型、上下文计量与 HTML 导出）
 - **`data/`（SQLite / Room、存储、同步、备份、网络与 AI 网关）**：
-  - 持久化：`AppDatabase.kt`、`Migrations.kt`、`Entities.kt`、`TodoDao.kt` 及各域 Entity/Repository、`WriteGate.kt`、`ChangeStamps.kt`、`SettingsStore.kt`、`ProfileStore.kt`、`SessionStore.kt`、`CrashLog.kt`
-  - 备份：`data/backup/BackupManager.kt`、`FixedBackupStorage.kt`
+  - 持久化：`AppDatabase.kt`（Schema v18）、`Migrations.kt`、`Entities.kt`（含 `BillCategoryRow`）、`TodoEntities.kt`、`FoodEntities.kt`、`TodoDao.kt` 及各域 Entity/Repository、`WriteGate.kt`、`ChangeStamps.kt`、`SettingsStore.kt`、`ProfileStore.kt`、`SessionStore.kt`、`CrashLog.kt`
+  - 备份：`data/backup/BackupManager.kt`（Format v20，可读 v1–v19）、`FixedBackupStorage.kt`
   - 同步：`data/sync/`（`AccountManager.kt`、`SyncApi.kt`、`SyncDecision.kt`、`Merge.kt`、`MergeWriter.kt`、`CanonicalJson.kt`、`ServerClock.kt`、`SyncServer.kt`、`SyncWorker.kt`）
-  - AI 基础设施：`data/ai/AiService.kt`（OpenAI 兼容流式底座与内联 AI 网关）、`AiDayTools.kt`（日记内联工具）、`NativeAssistantGateway.kt` + `AssistantTools.kt` + `AssistantHistory.kt`（中央 AI 助手网关、14 工具与本机历史）
+  - AI 基础设施：`data/ai/AiService.kt`（OpenAI 兼容流式底座与内联 AI 网关）、`AiDayTools.kt`（日记内联工具）、`NativeAssistantGateway.kt` + `AssistantTools.kt` + `AssistantAssetTools.kt` + `AssistantTodoTools.kt` + `AssistantLifeAndNoteTools.kt`（中央 AI Super Agent 五大动态 Toolset 共 32+ 工具）、`RollbackEngine.kt` + `AssistantUndoStore.kt`（账本纪元绑定的同步安全时光机回退引擎）、`AssistantMemoryStore.kt` + `AssistantHistory.kt` + `AssistantImageHelper.kt` + `AssistantWebFetcher.kt`（只读防 SSRF 联网抓取）
   - 网络：`data/net/Http.kt`、`AppUpdater.kt`、`WeatherService.kt`
 - **`reminder/`**：精确闹钟调度、通知投递、强提醒前台响铃与全屏界面（`AlarmActivity` 为非导出组件）。
 - **`ui/` & `widget/`**：按业务模块拆分页面与 ViewModel（`overview`、`stocktake`、`trend`、`account`、`bills`、`health`、`todo`、`assistant`、`diary`、`notes`、`settings`、`components`、`theme`）以及 4 个 Glance 桌面小组件。
@@ -56,11 +56,11 @@
 
 ## 3. 持久化与隔离边界（跨模块容易混淆的事实）
 
-- **Room 数据库（26 张表）** = **22 张同步表** + **1 张 `tombstones` 墓碑表** + **3 张设备本地表**（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。
+- **Room 数据库（27 张表，Schema v18）** = **23 张同步表**（含自定义记账分类 `bill_categories`）+ **1 张 `tombstones` 墓碑表** + **3 张设备本地表**（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 与 `currency_code` 同步键值外的本地键）。
 - **多账号本地隔离**：每个登录账号对应独立的本机 SQLite 数据库；未登录时使用独立本地档案，完全离线可运行。
 - **不进入 Room / 备份 / 同步的数据**：
-  - `SettingsStore` 中的设备偏好（深浅色、涨跌色、玻璃风格、隐藏金额等）与 Keystore 加密存储的本地刷新令牌 / AI Key；
-  - `AssistantHistoryStore` 保存在 `noBackupFilesDir/assistant-history/<profileId SHA-256>.json`（最近 20 会话、每会话 60 条、上限 4 MiB），不随账号同步也不进备份。
+  - `SettingsStore` 中的设备偏好（深浅色、涨跌色、玻璃风格、隐藏金额、AI 自治档位与思考显示模式等）与 Keystore 加密存储的本地刷新令牌 / AI Key；
+  - 本机 AI 三件套（均按 `<profileId SHA-256>.json` 隔离存于 `noBackupFilesDir`，不随账号同步也不进备份）：`AssistantHistoryStore`（`assistant-history/`，活跃 20 条 + 归档 30 条会话、每会话 60 条、上限 4 MiB）、`AssistantMemoryStore`（`assistant-memory/`，最多 50 条透明长期记忆）、`AssistantUndoStore`（`assistant-undo/`，最多 80 个绑定 `replacedAtEpoch` 的时光机检查点）。
 - **同步到自建服务端的明文载荷**：整份 `BackupFile` 快照与（用户启用云端同步时的）`user_ai_configs`（含 AI Endpoint / Model / API Key），服务端均按账号隔离但磁盘明文保存（安全权衡见 [.github/SECURITY.md](../.github/SECURITY.md) 与 [server/README.md](../server/README.md)）。
 - **默认自动备份路径**：v1.5.0 起默认免选目录写入 `Documents/日盈`（回退 `Download/日盈`），并结合 3 秒防抖实时自动备份、切后台落盘与每日 WorkManager 兜底。
 
@@ -73,4 +73,4 @@
 - **正式签名密钥**：仓库外保存在 `~/.config/asset-board/{release.jks,keystore.properties}`；`scripts/publish-release.sh` 用固定 SHA-256 指纹校验成品 APK 证书，防止签名漂移导致覆盖升级失败。
 - **Mira Git 网关兼容**：`scripts/publish-release.sh` 已自动检测 `MIRASIM_GIT_SESSION` 或 `relay.mirasim.ai`，网关下直接走 `git push --atomic origin HEAD:main refs/tags/v<ver>`，常规终端下走 `gh auth git-credential`。
 - **线上部署边界（`gain.magnusk.top`）**：US VPS 由 Docker Caddy 在 443 统一接入并分流（`/v1`、`/v1/*`、`/healthz` → Go 同步服务 `127.0.0.1:18090`；其余路径 → Web 看板 `127.0.0.1:18091` 且覆盖 `X-Gain-Client-IP`）。`us-vps:/opt/assetboard-web/node` 为预置 Node 二进制，更新 Web 时严禁删改。
-- **历史兼容与关键回归资产（勿误删）**：`app/schemas/1.json..16.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..18.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`app/src/test/resources/sync/*.json`（canonical JSON 与 LWW 合并向量），以及核心 UI 布局/行为/渲染护栏（`OverviewPresentationTest`、`WidgetRenderTest`、`CoreScreensShotTest`）。
+- **历史兼容与关键回归资产（勿误删）**：`app/schemas/1.json..18.json`（完整迁移链回归）、`app/src/test/resources/backups/format-10..20.json` 与 `web-roundtrip.json`（跨版本反序列化回归）、`app/src/test/resources/sync/*.json`（canonical JSON 与 LWW 合并向量），以及核心 UI 布局/行为/渲染护栏（`OverviewPresentationTest`、`WidgetRenderTest`、`CoreScreensShotTest`）。

@@ -534,6 +534,57 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrationSeventeenToEighteenAddsFoodFlagLunarCountdownAndBillCategories() = runBlocking {
+        helper.createDatabase(name, 17).use { db ->
+            db.put(
+                "food_entries",
+                "id" to "fe-unrec", "date" to "2026-10-20", "eaten_at" to 1_000L, "name" to "牛肉面",
+                "per" to null, "amount" to null, "unit" to null, "energy_cal" to 0L, "in_kj" to false,
+                "protein_mg" to null, "fat_mg" to null, "carb_mg" to null, "sodium_mg" to null,
+                "created_at" to 1_000L, "updated_at" to 1_000L, "changed_at" to 1_000L, "change_id" to "c1",
+            )
+            db.put(
+                "food_entries",
+                "id" to "fe-rec", "date" to "2026-10-20", "eaten_at" to 2_000L, "name" to "燕麦奶",
+                "per" to 100, "amount" to 250, "unit" to "ML", "energy_cal" to 40_870L, "in_kj" to true,
+                "protein_mg" to 600L, "fat_mg" to 1_600L, "carb_mg" to 6_000L, "sodium_mg" to 40L,
+                "created_at" to 2_000L, "updated_at" to 2_000L, "changed_at" to 2_000L, "change_id" to "c2",
+            )
+            db.put(
+                "countdowns",
+                "id" to "cd1", "title" to "妈妈生日", "date" to "1972-05-12", "yearly" to true, "pinned" to true,
+                "created_at" to 3_000L, "updated_at" to 3_000L, "changed_at" to 3_000L, "change_id" to "c3",
+                "state_at" to 3_000L, "state_id" to "s3",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 18, true, Migrations.MIGRATION_17_18).use { db ->
+            fun List<Any?>.col(name: String) = this[indexOf(name) - size / 2]
+            val foods = db.dump("food_entries").associateBy { it.col("id") as String }
+            assertEquals(1L, foods.getValue("fe-unrec").col("energy_unrecorded"))
+            assertEquals(0L, foods.getValue("fe-rec").col("energy_unrecorded"))
+            val cd = db.dump("countdowns").single()
+            assertEquals(0L, cd.col("lunar"))
+            assertEquals(null, cd.col("remind_days_before"))
+            assertEquals(null, cd.col("reminded_target"))
+        }
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, context.getDatabasePath(name).absolutePath)
+            .addMigrations(*Migrations.ALL)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            assertEquals(true, room.foodDao().entry("fe-unrec")!!.energyUnrecorded)
+            assertEquals(false, room.foodDao().entry("fe-rec")!!.energyUnrecorded)
+            val cd = room.countdownDao().get("cd1")!!
+            assertEquals(false, cd.lunar)
+            assertEquals(null, cd.remindDaysBefore)
+            room.dao().putBillCategories(listOf(BillCategoryRow("pet", "宠物", income = false, sortOrder = 10)))
+            assertEquals(listOf("宠物"), room.dao().billCategories().map { it.label })
+        } finally {
+            room.close()
+        }
+    }
+
     @Test fun databaseAtThreeOpensWithRoomAfterTheHealthMigration() = runBlocking {
         helper.createDatabase(name, 1).use(::seedV1)
         val context = ApplicationProvider.getApplicationContext<Application>()

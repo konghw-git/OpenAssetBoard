@@ -32,6 +32,10 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     var onAiConfigChanged: (() -> Unit)? = null
     /** Only explicit setting changes can resume automatic cloud sync. */
     var onAutomaticSyncEnabled: (() -> Unit)? = null
+    /** Invoked when display preferences that affect home-screen widgets change. */
+    var onDisplayPreferenceChanged: (() -> Unit)? = null
+    /** Invoked when the master networking switch is turned off so in-flight checks can cancel. */
+    var onNetworkDisabled: (() -> Unit)? = null
 
     private val _themeMode = MutableStateFlow(
         runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "") }.getOrDefault(ThemeMode.SYSTEM),
@@ -57,6 +61,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     fun setCurrency(unit: com.assetboard.domain.CurrencyUnit) {
         prefs.edit { putString(KEY_CURRENCY, unit.code) }
         _currency.value = unit
+        onDisplayPreferenceChanged?.invoke()
     }
 
     private val _groupIcons = MutableStateFlow(decodeGroupIcons(prefs.getString(KEY_GROUP_ICONS, null)))
@@ -101,8 +106,8 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     val hideAmounts = bool(KEY_HIDE_AMOUNTS, false)
     val compactTodos = bool(KEY_COMPACT_TODOS, false)
     val compactDiaryCard = bool(KEY_COMPACT_DIARY_CARD, false)
-    val showAssetBreakdown = bool(KEY_ASSET_BREAKDOWN, false)
-    val showHealthTiles = bool(KEY_SHOW_HEALTH_TILES, true)
+    /** Remembers whether the health weigh-in sheet prefers jin (斤) over kg (公斤). */
+    val weightInJin = bool(KEY_WEIGHT_IN_JIN, false)
 
     /** AI Agent autonomy mode ("read_only", "smart", "confirm_all"). Defaults to "smart". */
     private val _assistantAutonomyMode = MutableStateFlow(prefs.getString(KEY_AI_AUTONOMY, null) ?: "smart")
@@ -284,7 +289,9 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
 
     fun setBool(flow: MutableStateFlow<Boolean>, value: Boolean) {
         val resuming = flow === networkEnabled && !flow.value && value && _syncIntervalMinutes.value > 0
+        val disablingNetwork = flow === networkEnabled && flow.value && !value
         val key = when (flow) {
+            autoBackupEnabled -> KEY_AUTO_BACKUP
             networkEnabled -> KEY_NETWORK
             weatherEnabled -> KEY_WEATHER
             holidayUpdateEnabled -> KEY_HOLIDAY_UPDATE
@@ -295,13 +302,14 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
             hideAmounts -> KEY_HIDE_AMOUNTS
             compactTodos -> KEY_COMPACT_TODOS
             compactDiaryCard -> KEY_COMPACT_DIARY_CARD
-            showAssetBreakdown -> KEY_ASSET_BREAKDOWN
-            showHealthTiles -> KEY_SHOW_HEALTH_TILES
+            weightInJin -> KEY_WEIGHT_IN_JIN
             assistantWebEnabled -> KEY_AI_WEB_ENABLED
             else -> error("unknown setting")
         }
         prefs.edit { putBoolean(key, value) }
         flow.value = value
+        if (flow === hideAmounts) onDisplayPreferenceChanged?.invoke()
+        if (disablingNetwork) onNetworkDisabled?.invoke()
         if (resuming) onAutomaticSyncEnabled?.invoke()
     }
 
@@ -319,12 +327,23 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     fun rescheduleNeeded(): Boolean = prefs.getBoolean(KEY_RESCHEDULE, false)
     fun setRescheduleNeeded(value: Boolean) = prefs.edit { putBoolean(KEY_RESCHEDULE, value) }
 
-    /** The way a deck ([DECK_LISTS]) was last opened, or null while never chosen. */
-    fun deckMode(deck: String): DeckMode? =
-        prefs.getString(deck, null)?.let { stored -> DeckMode.entries.firstOrNull { it.stored == stored } }
-
-    fun setDeckMode(deck: String, mode: DeckMode) {
-        prefs.edit { putString(deck, mode.stored) }
+    /** Removes all profile-scoped settings slots when an inactive secondary profile is deleted. */
+    fun clearProfileSlots(targetProfileId: String) {
+        if (targetProfileId.isBlank() || targetProfileId == Profile.LOCAL_ID) return
+        prefs.edit(commit = true) {
+            remove("${KEY_AI_API_KEY}_$targetProfileId")
+            remove("${KEY_AI_BASE_URL}_$targetProfileId")
+            remove("${KEY_AI_MODEL}_$targetProfileId")
+            remove("${KEY_AI_UPDATED_AT}_$targetProfileId")
+            remove("pending_ledger_sync_$targetProfileId")
+        }
+        if (profileId == targetProfileId) {
+            _aiApiKey.value = ""
+            _aiBaseUrl.value = DEFAULT_AI_BASE_URL
+            _aiModel.value = DEFAULT_AI_MODEL
+            _aiUpdatedAt.value = 0L
+            _pendingLedgerSync.value = false
+        }
     }
 
     fun string(key: String): String? = prefs.getString(key, null)
@@ -341,6 +360,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     fun setUpIsRed(value: Boolean) {
         prefs.edit { putBoolean(KEY_UP_RED, value) }
         _upIsRed.value = value
+        onDisplayPreferenceChanged?.invoke()
     }
 
     fun setBackupTreeUri(uri: String?) {
@@ -389,8 +409,6 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
     }
 
     companion object {
-        /** Deck-mode memory key for the todo lists deck. */
-        const val DECK_LISTS = "deck_mode_lists"
         const val GLASS_CLEAR = "clear"
         const val GLASS_DEEP = "deep"
         /** Aliyun Bailian's OpenAI-compatible endpoint, and a DeepSeek model on it. */
@@ -420,8 +438,7 @@ class SettingsStore(context: Context, private val profileId: String = Profile.LO
         private const val KEY_HIDE_AMOUNTS = "hide_amounts"
         private const val KEY_COMPACT_TODOS = "compact_todos"
         private const val KEY_COMPACT_DIARY_CARD = "compact_diary_card"
-        private const val KEY_ASSET_BREAKDOWN = "asset_breakdown"
-        private const val KEY_SHOW_HEALTH_TILES = "show_health_tiles"
+        private const val KEY_WEIGHT_IN_JIN = "weight_in_jin"
         private const val KEY_SYNC_SERVER = "sync_server_url"
         private const val KEY_SYNC_INTERVAL = "sync_interval_minutes"
         private const val KEY_BACKUP_ERROR = "backup_error"

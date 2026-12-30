@@ -57,6 +57,7 @@ class WeatherService(private val context: Context, private val settings: Setting
 
     /** A fresh network fix, else the last successful one if under 6 hours old. */
     suspend fun locate(): Place? = withContext(Dispatchers.IO) {
+        if (!settings.weatherAllowed) return@withContext null
         val fix = if (hasLocationPermission()) runCatching { currentLocation() }.getOrNull() else null
         if (fix != null) {
             val city = cityName(fix.latitude, fix.longitude)
@@ -93,13 +94,14 @@ class WeatherService(private val context: Context, private val settings: Setting
 
     @Suppress("DEPRECATION")
     private fun cityName(lat: Double, lon: Double): String? = runCatching {
-        if (!Geocoder.isPresent()) return null
+        if (!settings.weatherAllowed || !Geocoder.isPresent()) return null
         val a = Geocoder(context, Locale.CHINA).getFromLocation(lat, lon, 1)?.firstOrNull() ?: return null
         a.locality ?: a.subAdminArea ?: a.adminArea
     }.getOrNull()
 
     /** Place search for choosing a city by hand. */
     suspend fun searchCity(name: String): List<Place> = withContext(Dispatchers.IO) {
+        if (!settings.weatherAllowed) return@withContext emptyList()
         val q = URLEncoder.encode(name.trim(), "UTF-8")
         val text = get("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=8&language=zh&format=json")
         json.decodeFromString(GeoResponse.serializer(), text).results.map {
@@ -107,8 +109,9 @@ class WeatherService(private val context: Context, private val settings: Setting
         }
     }
 
-    /** Throws on network failure; null when the service has no data for that day. */
+    /** Throws on network failure; null when the service has no data for that day or weather networking is disabled. */
     suspend fun daily(place: Place, date: LocalDate, today: LocalDate = AppClock.today()): WeatherResult? = withContext(Dispatchers.IO) {
+        if (!settings.weatherAllowed) return@withContext null
         val ago = ChronoUnit.DAYS.between(date, today)
         val daily = "daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto"
         val url = if (ago in 0..92) {
@@ -123,6 +126,7 @@ class WeatherService(private val context: Context, private val settings: Setting
     }
 
     private fun get(url: String): String {
+        check(settings.weatherAllowed) { "天气联网已关闭" }
         val r = Http.call(url)
         check(r.status == 200) { "HTTP ${r.status}" }
         return r.body

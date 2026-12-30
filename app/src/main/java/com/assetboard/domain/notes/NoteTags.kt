@@ -16,34 +16,48 @@ object NoteTags {
         val prefix: String,
     )
 
+    private val BARE_URL = Regex("""https?://[^\s)\]>]+""")
+
     /** Deduplicated tag names (without leading `#`) in first-appearance order. */
     fun extract(body: String): List<String> {
         if ('#' !in body) return emptyList()
         val doc = NoteMarkdown.parse(body)
         val seen = LinkedHashSet<String>()
         for (line in doc.lines) {
-            when (line.kind) {
-                NoteMarkdown.Kind.BLANK,
-                NoteMarkdown.Kind.DIVIDER,
-                NoteMarkdown.Kind.FENCE,
-                NoteMarkdown.Kind.CODE,
-                -> continue
-                else -> Unit
-            }
-            if ('#' !in line.raw) continue
-            val from = line.contentStart.coerceIn(0, body.length)
-            val to = line.end.coerceIn(from, body.length)
-            if (from >= to) continue
-            val excluded = excludedRanges(body, line)
-            for (match in TAG.findAll(body.substring(from, to))) {
-                val absStart = from + match.range.first
-                val absEnd = from + match.range.last + 1
-                if (excluded.any { absStart < it.last + 1 && absEnd > it.first }) continue
-                val name = match.groupValues[1]
-                if (name.isNotEmpty()) seen += name
+            for ((_, name) in validTagsInLine(body, line)) {
+                seen += name
             }
         }
         return seen.toList()
+    }
+
+    /**
+     * Single-source tag matcher for one [line] of [body], returning `(absoluteRange, tagName)`.
+     * Excludes fenced code, dividers, inline code spans, Markdown link targets, and bare HTTP(S) URLs.
+     */
+    fun validTagsInLine(body: String, line: NoteMarkdown.Line): List<Pair<IntRange, String>> {
+        when (line.kind) {
+            NoteMarkdown.Kind.BLANK,
+            NoteMarkdown.Kind.DIVIDER,
+            NoteMarkdown.Kind.FENCE,
+            NoteMarkdown.Kind.CODE,
+            -> return emptyList()
+            else -> Unit
+        }
+        if ('#' !in line.raw) return emptyList()
+        val from = line.contentStart.coerceIn(0, body.length)
+        val to = line.end.coerceIn(from, body.length)
+        if (from >= to) return emptyList()
+        val excluded = excludedRanges(body, line)
+        val result = ArrayList<Pair<IntRange, String>>()
+        for (match in TAG.findAll(body.substring(from, to))) {
+            val absStart = from + match.range.first
+            val absEnd = from + match.range.last + 1
+            if (excluded.any { absStart < it.last + 1 && absEnd > it.first }) continue
+            val name = match.groupValues[1]
+            if (name.isNotEmpty()) result += (absStart until absEnd) to name
+        }
+        return result
     }
 
     /** Counts how many notes contain each tag, sorted by note count descending then tag name. */
@@ -61,12 +75,12 @@ object NoteTags {
 
     /**
      * Detects a `#` or `#prefix` immediately before [cursor] that can be completed with a tag.
-     * Returns null inside fenced code blocks, after `##` (headings), or inside words like `a#b`.
+     * Returns null inside fenced code blocks, inline code, links/URLs, after `##`, or inside `a#b`.
      */
-    fun activeQuery(text: String, cursor: Int): TagQuery? {
+    fun activeQuery(text: String, cursor: Int, parsedDoc: NoteMarkdown.Doc? = null): TagQuery? {
         if (text.isEmpty() || cursor <= 0) return null
         val pos = cursor.coerceIn(0, text.length)
-        val doc = NoteMarkdown.parse(text)
+        val doc = parsedDoc ?: NoteMarkdown.parse(text)
         val line = doc.lineAt(pos)
         if (line.kind == NoteMarkdown.Kind.CODE || line.kind == NoteMarkdown.Kind.FENCE) return null
         if (pos < line.contentStart) return null
@@ -77,6 +91,8 @@ object NoteTags {
         if (hashPos < line.contentStart || text[hashPos] != '#') return null
         val beforeHash = text.getOrNull(hashPos - 1)
         if (beforeHash != null && (isTagChar(beforeHash) || beforeHash == '#')) return null
+        val excluded = excludedRanges(text, line)
+        if (excluded.any { hashPos in it }) return null
 
         var end = pos
         while (end < line.end && isTagChar(text[end])) end++
@@ -116,13 +132,19 @@ object NoteTags {
 
     private fun excludedRanges(body: String, line: NoteMarkdown.Line): List<IntRange> {
         val marks = NoteMarkdown.inlineMarks(body, line)
-        if (marks.isEmpty()) return emptyList()
         val ranges = ArrayList<IntRange>()
         for (mark in marks) {
             when (mark.kind) {
                 NoteMarkdown.Inline.CODE -> ranges += mark.openStart until mark.closeEnd
                 NoteMarkdown.Inline.LINK -> ranges += mark.closeStart until mark.closeEnd
                 else -> Unit
+            }
+        }
+        val from = line.contentStart.coerceIn(0, body.length)
+        val to = line.end.coerceIn(from, body.length)
+        if (from < to) {
+            for (url in BARE_URL.findAll(body.substring(from, to))) {
+                ranges += (from + url.range.first)..(from + url.range.last)
             }
         }
         return ranges

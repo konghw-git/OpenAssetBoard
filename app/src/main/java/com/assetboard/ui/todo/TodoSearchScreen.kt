@@ -56,9 +56,10 @@ import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.Pill
 import com.assetboard.ui.components.SearchEmptyState
 import com.assetboard.ui.components.SectionCard
-import com.assetboard.ui.components.highlight
 import com.assetboard.ui.components.scrollIndicator
-import com.assetboard.ui.components.snippet
+import com.assetboard.ui.notes.multiHighlight
+import com.assetboard.ui.notes.multiSnippet
+import com.assetboard.ui.notes.queryTerms
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import kotlinx.coroutines.Dispatchers
@@ -67,16 +68,23 @@ import kotlinx.coroutines.withContext
 internal data class TodoHit(val todo: Todo, val detail: String?)
 
 internal fun findTodos(data: TodoData, query: String): List<TodoHit> {
-    val term = query.trim()
-    if (term.isEmpty()) return emptyList()
+    val terms = queryTerms(query)
+    if (terms.isEmpty()) return emptyList()
     return data.todos.asSequence()
         .filter { TodoViews.isOpen(it) || TodoViews.isLogged(it) }
         .mapNotNull { todo ->
+            val items = data.checklistByTodo[todo.id].orEmpty()
+            for (t in terms) {
+                val inTitle = todo.title.contains(t, ignoreCase = true)
+                val inNotes = todo.notes.contains(t, ignoreCase = true)
+                val inItems = items.any { it.text.contains(t, ignoreCase = true) }
+                if (!inTitle && !inNotes && !inItems) return@mapNotNull null
+            }
+            val titleCoversAll = terms.all { todo.title.contains(it, ignoreCase = true) }
             val detail = when {
-                todo.title.contains(term, ignoreCase = true) -> null
-                todo.notes.contains(term, ignoreCase = true) -> snippet(todo.notes, term)
-                else -> data.checklistByTodo[todo.id]?.firstOrNull { it.text.contains(term, ignoreCase = true) }?.text
-                    ?: return@mapNotNull null
+                titleCoversAll -> null
+                terms.any { todo.notes.contains(it, ignoreCase = true) } -> multiSnippet(todo.notes, terms)
+                else -> items.firstOrNull { item -> terms.any { item.text.contains(it, ignoreCase = true) } }?.text
             }
             TodoHit(todo, detail)
         }
@@ -97,6 +105,7 @@ fun TodoSearchScreen(onBack: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val state = rememberLazyListState()
     val term = query.trim()
+    val terms = remember(term) { queryTerms(term) }
     val snapshot = data
     val liveLists = remember(snapshot) { snapshot?.lists?.filter { it.archivedAt == null }.orEmpty() }
     val hits by key(snapshot, term) {
@@ -170,7 +179,7 @@ fun TodoSearchScreen(onBack: () -> Unit) {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(
-                                highlight(todo.title, term, cs.primary),
+                                multiHighlight(todo.title, terms, cs.primary),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     textDecoration = if (done) TextDecoration.LineThrough else null,
                                 ),
@@ -180,7 +189,7 @@ fun TodoSearchScreen(onBack: () -> Unit) {
                             )
                             hit.detail?.let {
                                 Text(
-                                    highlight(it, term, cs.primary),
+                                    multiHighlight(it, terms, cs.primary),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = cs.onSurfaceVariant,
                                     maxLines = 2,

@@ -124,7 +124,10 @@ object Notifier {
     /** A reminder set to go off ahead says when the todo itself is: "14:00 开始". */
     private fun aheadText(t: Todo): String? = t.remindTime?.takeIf { t.remindBefore > 0 }?.let { "$it 开始" }
 
-    /** The ordinary reminder: title, list name, and Done / 10 min / 1 h / Tomorrow. */
+    /**
+     * The ordinary reminder: title, list name, and Done / 10 min / Tomorrow (kept within Android's
+     * 3-action notification ceiling so "明天" is never truncated on real devices).
+     */
     fun reminder(context: Context, t: Todo, listName: String?, token: ReminderToken, lateMinutes: Long): Notification {
         val text = listOfNotNull(aheadText(t), listName ?: "收件箱", lateText(lateMinutes)).joinToString(" · ")
         return NotificationCompat.Builder(context, CH_REMINDER)
@@ -138,7 +141,6 @@ object Notifier {
             .addExtras(android.os.Bundle().apply { putLong(EXTRA_SEQ, t.stateSeq) })
             .addAction(0, "完成", action(context, ReminderActionReceiver.COMPLETE, token))
             .addAction(0, "10 分钟后", action(context, ReminderActionReceiver.SNOOZE_10, token))
-            .addAction(0, "1 小时后", action(context, ReminderActionReceiver.SNOOZE_60, token))
             .addAction(0, "明天", action(context, ReminderActionReceiver.TOMORROW, token))
             .build()
     }
@@ -199,6 +201,26 @@ object Notifier {
             .addExtras(android.os.Bundle().apply { putLong(EXTRA_SEQ, token.seq) })
             .addAction(0, "完成", action(context, ReminderActionReceiver.COMPLETE, token))
             .addAction(0, "10 分钟后", action(context, ReminderActionReceiver.SNOOZE_10, token))
+            .build()
+
+    fun countdownNotificationId(countdownId: String) = (countdownId.hashCode() and 0x1fffffff) + 0x20000000
+
+    fun countdown(context: Context, title: String, subtitle: String): Notification =
+        NotificationCompat.Builder(context, CH_REMINDER)
+            .setSmallIcon(R.drawable.ic_stat_todo)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context, DIARY_NOTIFICATION_ID + 1,
+                    Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN, MainActivity.OPEN_DIARY)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            .setAutoCancel(true)
             .build()
 
     fun diary(context: Context): Notification =

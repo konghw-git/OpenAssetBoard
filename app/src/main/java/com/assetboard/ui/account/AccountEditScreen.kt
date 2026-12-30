@@ -1,6 +1,7 @@
 package com.assetboard.ui.account
 
 import com.assetboard.domain.AppClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -53,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -69,8 +73,8 @@ import com.assetboard.domain.Money
 import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.AccountAvatar
+import com.assetboard.ui.components.ConfirmDialog
 import com.assetboard.ui.components.CuratedIconPicker
-import com.assetboard.ui.components.DateField
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.Dot
 import com.assetboard.ui.components.ErrorDialog
@@ -80,6 +84,7 @@ import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.ListPickerDialog
 import com.assetboard.ui.components.ListRow
 import com.assetboard.ui.components.LocalCurrency
+import com.assetboard.ui.components.LocalHideAmounts
 import com.assetboard.ui.components.RowDivider
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.SectionHeader
@@ -128,6 +133,7 @@ class AccountEditViewModel(
 
     fun chooseGroup(group: AccountGroup) {
         groupId = group.id
+        if (group.isLiability) lockedUntil = null
         if (accountId == null && !pickedType) {
             kind = if (group.id == "default-investment" || (!group.isLiability && group.name == "投资账户")) {
                 AccountKind.INVESTMENT
@@ -143,10 +149,15 @@ class AccountEditViewModel(
     var icon by mutableStateOf<String?>(null)
     var note by mutableStateOf("")
 
-    // New accounts only.
-    var baselineAt by mutableStateOf(AppClock.millis())
+    // New accounts only: start of today (00:00:00.000) so same-day flows and bills are legal immediately.
+    var baselineAt by mutableStateOf(Dates.startOfDay(AppClock.today()))
     var baselineInput by mutableStateOf("0")
     var costInput by mutableStateOf("")
+
+    private var initialGroupIdSnapshot: String? = initialGroupId
+    private var initialKindSnapshot: AccountKind = AccountKind.NORMAL
+    private var initialBaselineAtSnapshot: Long = baselineAt
+    private var savedExit by mutableStateOf(false)
 
     init {
         viewModelScope.launch {
@@ -176,12 +187,51 @@ class AccountEditViewModel(
                 groupId = groups.firstOrNull()?.id
             }
             if (accountId == null) group?.let(::chooseGroup)
+            initialGroupIdSnapshot = groupId
+            initialKindSnapshot = kind
+            initialBaselineAtSnapshot = baselineAt
             loaded = true
         }
     }
 
     val group: AccountGroup? get() = groups.firstOrNull { it.id == groupId }
     val isLiability: Boolean get() = group?.isLiability == true
+
+    val isDirty: Boolean
+        get() {
+            if (!loaded || missing || saving || savedExit) return false
+            val a = original
+            return if (a == null) {
+                name.isNotBlank() ||
+                    purpose.isNotBlank() ||
+                    institution.isNotBlank() ||
+                    cardTail.isNotBlank() ||
+                    (kind == AccountKind.INVESTMENT && code.isNotBlank()) ||
+                    (!isLiability && lockedUntil != null) ||
+                    !includeInTotal ||
+                    icon != null ||
+                    note.isNotBlank() ||
+                    baselineInput != "0" ||
+                    (kind == AccountKind.INVESTMENT && costInput.isNotBlank()) ||
+                    groupId != initialGroupIdSnapshot ||
+                    kind != initialKindSnapshot ||
+                    baselineAt != initialBaselineAtSnapshot
+            } else {
+                val effectiveCode = if (kind == AccountKind.INVESTMENT) code.trim().ifEmpty { null } else null
+                val effectiveLock = if (!isLiability) lockedUntil else null
+                name.trim() != a.name ||
+                    purpose.trim().ifEmpty { null } != a.purpose ||
+                    groupId != a.groupId ||
+                    kind != a.kind ||
+                    institution.trim().ifEmpty { null } != a.institution ||
+                    cardTail.trim().ifEmpty { null } != a.cardTail ||
+                    effectiveCode != a.code ||
+                    effectiveLock != a.lockedUntil ||
+                    includeInTotal != a.includeInTotal ||
+                    icon?.trim()?.ifEmpty { null } != a.icon ||
+                    note.trim().ifEmpty { null } != a.note
+            }
+        }
 
     /** Groups this account may move into: never across the asset / liability line. */
     fun selectableGroups(): List<AccountGroup> {
@@ -197,8 +247,8 @@ class AccountEditViewModel(
         kind = kind,
         institution = institution,
         cardTail = cardTail,
-        code = code,
-        lockedUntil = if (kind == AccountKind.INVESTMENT) lockedUntil else null,
+        code = if (kind == AccountKind.INVESTMENT) code else null,
+        lockedUntil = if (!isLiability) lockedUntil else null,
         includeInTotal = includeInTotal,
         icon = icon,
         note = note,
@@ -212,7 +262,11 @@ class AccountEditViewModel(
         if (saving) return
         val id = accountId
         if (id != null) {
-            action(onSaved) { repo.updateAccount(id, draft()) }
+            saving = true
+            action(
+                onSuccess = { saving = false; savedExit = true; onSaved() },
+                onFailure = { saving = false },
+            ) { repo.updateAccount(id, draft()) }
             return
         }
         // The gate is set before the write starts, so a second tap cannot slip in; a failure
@@ -222,19 +276,20 @@ class AccountEditViewModel(
             val base = Money.parse(baselineInput) ?: throw LedgerException("期初金额格式不对")
             val cost = costInput.takeIf { it.isNotBlank() }?.let { Money.parse(it) ?: throw LedgerException("期初成本格式不对") }
             val newId = repo.createAccount(draft(), baselineAt, base, cost)
+            savedExit = true
             onCreated(newId)
         }
     }
 
     fun setDisabled(disabled: Boolean, onDone: () -> Unit) {
         val id = accountId ?: return
-        action(onDone) { repo.setDisabled(id, disabled) }
+        action({ savedExit = true; onDone() }) { repo.setDisabled(id, disabled) }
     }
 
     fun delete(onDone: () -> Unit) {
         val id = accountId ?: return
         val accountName = original?.name ?: name
-        action(onDone) {
+        action({ savedExit = true; onDone() }) {
             if (repo.canDelete(id)) repo.deleteAccount(id) else repo.deleteAccountCascade(id)
             container.announce("已删除账户「${accountName.take(12)}」")
         }
@@ -269,6 +324,7 @@ fun AccountEditScreen(
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     val isNew = accountId == null
     val accountTint = extra.group(vm.group?.colorIndex ?: 0)
 
@@ -279,12 +335,16 @@ fun AccountEditScreen(
     var baselineDialog by rememberSaveable { mutableStateOf(false) }
     var disableDialog by rememberSaveable { mutableStateOf(false) }
     var deleteDialog by rememberSaveable { mutableStateOf(false) }
+    var discardDialog by rememberSaveable { mutableStateOf(false) }
+
+    val requestBack = { if (vm.isDirty) discardDialog = true else onBack() }
+    BackHandler(enabled = vm.isDirty && !discardDialog) { discardDialog = true }
 
     GlassScaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (isNew) "新建账户" else "账户设置") },
-                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack) },
+                navigationIcon = { HeaderAction(Icons.AutoMirrored.Filled.ArrowBack, "返回", requestBack) },
                 actions = {
                     val saveSource = remember { MutableInteractionSource() }
                     Button(
@@ -383,6 +443,7 @@ fun AccountEditScreen(
                         singleLine = true,
                         isError = Money.parse(vm.baselineInput) == null,
                         textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                         shape = FieldShape,
@@ -447,12 +508,12 @@ fun AccountEditScreen(
                 SectionCard(contentPadding = PaddingValues(20.dp)) {
                     Text("期初", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "从这一刻开始记录。期初之前不能补记流水；以后要补更早的数据，可以把期初前移。",
+                        "从这一天的零点开始记录，期初当天即可正常记账与记流水。以后要补更早的数据，可以把期初前移。",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
                     )
-                    DateField("期初时间", vm.baselineAt, { vm.baselineAt = it })
+                    BaselineDateField("期初时间", vm.baselineAt, { vm.baselineAt = it })
                     if (vm.kind == AccountKind.INVESTMENT) {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
@@ -465,6 +526,7 @@ fun AccountEditScreen(
                             singleLine = true,
                             isError = vm.costInput.isNotBlank() && Money.parse(vm.costInput) == null,
                             textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                            visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth(),
                             shape = FieldShape,
@@ -492,7 +554,11 @@ fun AccountEditScreen(
             SectionCard {
                 ListRow(
                     title = "更多信息",
-                    subtitle = "用途、机构、卡号后四位" + if (vm.kind == AccountKind.INVESTMENT) "、代码、锁定日期" else "",
+                    subtitle = "用途、机构、卡号后四位" + when {
+                        vm.kind == AccountKind.INVESTMENT -> "、代码、锁定日期"
+                        !vm.isLiability -> "、锁定日期"
+                        else -> ""
+                    },
                     onClick = { moreOpen = !moreOpen },
                     chevron = false,
                     trailing = { Icon(if (moreOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = cs.onSurfaceVariant) },
@@ -512,11 +578,13 @@ fun AccountEditScreen(
                         )
                         if (vm.kind == AccountKind.INVESTMENT) {
                             OutlinedTextField(vm.code, { vm.code = it }, label = { Text("基金 / 股票代码") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = FieldShape, colors = glassFieldColors())
+                        }
+                        if (!vm.isLiability) {
                             SelectField(
                                 label = "锁定至",
                                 value = vm.lockedUntil?.let { Dates.date(it) } ?: "不锁定",
                                 onClick = { pickLock = true },
-                                supportingText = "持有期、定期等取不出来的日期，首页会显示剩余天数",
+                                supportingText = "定期存单、持有期基金等取不出来的到期日，首页会显示剩余天数",
                                 icon = if (vm.lockedUntil != null) {
                                     { IconButton(onClick = { vm.lockedUntil = null }) { Icon(Icons.Default.Close, "清除") } }
                                 } else null,
@@ -621,9 +689,20 @@ fun AccountEditScreen(
             dismissButton = { TextButton(onClick = { disableDialog = false }) { Text("取消") } },
         )
     }
+    if (discardDialog) {
+        ConfirmDialog(
+            title = "放弃未保存的修改？",
+            text = "当前对账户设置的修改尚未保存，离开后不会生效。",
+            confirmLabel = "放弃修改",
+            destructive = true,
+            onConfirm = { discardDialog = false; onBack() },
+            onDismiss = { discardDialog = false },
+        )
+    }
     if (deleteDialog) {
         val a = vm.original
         val hasHistory = !vm.canDelete && vm.counts.hasHistory
+        val hasStocktakes = vm.counts.stocktakes > 0
         AlertDialog(
             onDismissRequest = { deleteDialog = false },
             title = { Text(if (hasHistory) "彻底删除账户？" else "删除账户？") },
@@ -631,11 +710,16 @@ fun AccountEditScreen(
                 Text(
                     if (hasHistory) {
                         buildString {
+                            if (hasStocktakes) {
+                                append("该账户参与过 ${vm.counts.stocktakes} 次历史盘点，彻底删除将重算历史净值曲线；若仅不再使用，推荐选择「停用账户」以完整保留历史净值点。\n\n")
+                            }
                             append("将彻底删除「${a?.name.orEmpty()}」及其 ${vm.counts.valuations} 条估值")
                             if (vm.counts.flows > 0) append("、${vm.counts.flows} 笔关联流水")
                             if (vm.counts.stocktakes > 0) append("、${vm.counts.stocktakes} 次盘点明细")
-                            append("。\n\n与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户的余额和成本不受影响。")
-                            if (a?.isDisabled == false) append("\n\n如果只想从首页隐藏并保留历史，可选择「仅停用」。")
+                            append("。与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户的余额和成本不受影响。")
+                            if (!hasStocktakes && a?.isDisabled == false) {
+                                append("\n\n如果只想从首页隐藏并保留历史，可选择「改为停用账户」。")
+                            }
                         }
                     } else {
                         "账户「${a?.name.orEmpty()}」和它的期初记录会被删除。"
@@ -643,10 +727,16 @@ fun AccountEditScreen(
                 )
             },
             confirmButton = {
-                Row {
-                    if (hasHistory && a?.isDisabled == false) {
-                        TextButton(onClick = { deleteDialog = false; vm.setDisabled(true, onBack) }) {
-                            Text("仅停用")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hasHistory && (hasStocktakes || a?.isDisabled == false)) {
+                        Button(
+                            onClick = {
+                                deleteDialog = false
+                                if (a?.isDisabled == true) onBack() else vm.setDisabled(true, onBack)
+                            },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Text("改为停用账户")
                         }
                     }
                     TextButton(onClick = { deleteDialog = false; vm.delete(onDeleted) }) {
@@ -655,6 +745,34 @@ fun AccountEditScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun BaselineDateField(
+    label: String,
+    at: Long,
+    onPick: (Long) -> Unit,
+    maxDate: java.time.LocalDate = AppClock.today(),
+) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val isMidnight = at == Dates.startOfDay(Dates.localDate(at))
+    SelectField(
+        label = label,
+        value = if (isMidnight) Dates.date(at) else Dates.dateTime(at),
+        onClick = { open = true },
+        icon = { Icon(Icons.Default.CalendarMonth, null) },
+    )
+    if (open) {
+        DatePickDialog(
+            initial = Dates.localDate(at),
+            maxDate = maxDate,
+            onDismiss = { open = false },
+            onPick = { date ->
+                open = false
+                onPick(Dates.startOfDay(date))
+            },
         )
     }
 }
@@ -669,6 +787,7 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
     val a = vm.original ?: return
     val cs = MaterialTheme.colorScheme
     val currency = LocalCurrency.current
+    val hidden = LocalHideAmounts.current
     var at by rememberSaveable { mutableStateOf(a.baselineAt) }
     var value by rememberSaveable { mutableStateOf(Money.toInput(vm.baselineDisplay)) }
     var cost by rememberSaveable {
@@ -680,14 +799,14 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "期初只能前移。前移后，新期初到旧期初之间的申购、赎回需要补记；原期初记录保留为一条普通记录。",
+                    "期初只能前移。选定日期后记为当天零点（00:00），方便补记当天流水；原期初记录保留为一条普通记录。",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
-                DateField(
+                BaselineDateField(
                     label = "期初时间",
                     at = at,
-                    onPick = { picked -> at = if (Dates.localDate(picked) == Dates.localDate(a.baselineAt)) a.baselineAt else picked },
+                    onPick = { pickedStart -> at = minOf(pickedStart, a.baselineAt) },
                     maxDate = Dates.localDate(a.baselineAt),
                 )
                 OutlinedTextField(
@@ -698,6 +817,7 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
                     singleLine = true,
                     isError = Money.parse(value) == null,
                     textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                    visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = FieldShape,
                     colors = glassFieldColors(),
@@ -711,6 +831,7 @@ private fun BaselineDialog(vm: AccountEditViewModel, onDismiss: () -> Unit) {
                         placeholder = { Text("留空则等于期初金额") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.merge(NumberStyle),
+                        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         shape = FieldShape,
                         colors = glassFieldColors(),

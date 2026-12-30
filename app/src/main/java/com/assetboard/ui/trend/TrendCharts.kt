@@ -157,14 +157,18 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
     fun nx(t: Long) = if (maxX == minX) 0.5f else (t - minX).toFloat() / (maxX - minX)
     fun px(t: Long) = plot.left + (plot.right - plot.left) * nx(t)
     val start = points.first().netWorth
-    val line by animateColorAsState(extra.signed(points.last().netWorth - start).takeIf { points.size > 1 } ?: cs.primary, tween(520), label = "line")
+    val line by animateColorAsState(
+        if (hide) cs.primary else (extra.signed(points.last().netWorth - start).takeIf { points.size > 1 } ?: cs.primary),
+        tween(520),
+        label = "line",
+    )
     val lo0 = points.minOf { it.netWorth }
     val hi0 = points.maxOf { it.netWorth }
     val pad = max((hi0 - lo0) / 6, max(100L, abs(hi0) / 20))
     val ticks = niceTicks(lo0 - pad, hi0 + pad)
     val lo = min(ticks.first(), lo0)
     val hi = max(ticks.last(), hi0)
-    fun ny(v: Long) = (v - lo).toFloat() / (hi - lo).coerceAtLeast(1)
+    fun ny(v: Long) = if (hide) 0.5f else (v - lo).toFloat() / (hi - lo).coerceAtLeast(1)
     val frame = TrendFrame(points.map { nx(it.snapshot.at) to ny(it.netWorth) }, ticks.map { ny(it) to it }, points.map { it.snapshot.at }, ny(start))
     SideEffect { last[0] = frame }
 
@@ -173,7 +177,7 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
         val top = 40.dp.toPx()
         val bottom = size.height - 22.dp.toPx()
         val t = morph.value
-        val old = from?.takeIf { t < 1f }
+        val old = from?.takeIf { t < 1f && !hide }
         frame.gutter = ticks.maxOf { measurer.measure(axis(it, hide), labelStyle).size.width } + 10.dp.toPx()
         val gutter = if (old != null) old.gutter + (frame.gutter - old.gutter) * t else frame.gutter
         plot.left = 8.dp.toPx()
@@ -190,11 +194,18 @@ fun NetWorthChart(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) 
             yGrid(old.ticks.map { it.second }, { v -> sy(old.ticks.first { it.second == v }.first) }, plot.right + 4.dp.toPx(), extra.chartGrid, measurer, labelStyle, fadeOutAlpha(t), hide)
             xLabels(old.times, { at -> plot.left + (plot.right - plot.left) * old.nx(at) }, bottom, 0f, plot.right, measurer, labelStyle, fadeOutAlpha(t))
         }
-        yGrid(ticks, ::py, plot.right + 4.dp.toPx(), extra.chartGrid, measurer, labelStyle, if (old != null) fadeInAlpha(t) else 1f, hide)
+        if (!hide) {
+            yGrid(ticks, ::py, plot.right + 4.dp.toPx(), extra.chartGrid, measurer, labelStyle, if (old != null) fadeInAlpha(t) else 1f, hide)
+        } else {
+            for (f in listOf(0.2f, 0.5f, 0.8f)) {
+                val gy = sy(f)
+                drawLine(extra.chartGrid, Offset(0f, gy), Offset(plot.right + 4.dp.toPx(), gy), strokeWidth = 1f)
+            }
+        }
         xLabels(points.map { it.snapshot.at }, ::px, bottom, 0f, plot.right, measurer, labelStyle, if (old != null) fadeInAlpha(t) else 1f)
 
         // The starting value, for "above the line is a gain".
-        if (points.size > 1) {
+        if (points.size > 1 && !hide) {
             val y = if (old != null) sy(old.start + (ny(start) - old.start) * t) else py(start)
             drawLine(cs.outline, Offset(plot.left, y), Offset(plot.right, y), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())))
         }
@@ -298,13 +309,19 @@ fun BalanceBars(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) ->
         plot.left = 4.dp.toPx()
         plot.right = size.width - gutter
         val total = (top0 + bottom0).toFloat()
-        val zero = top + (bottom - top) * (top0 / total)
+        val zero = if (hide) top + (bottom - top) * 0.62f else top + (bottom - top) * (top0 / total)
         fun py(v: Long) = zero - (bottom - top) * (v / total)
-        for (t in ticks) {
-            val y = py(t)
-            drawLine(if (t == 0L) cs.outline else extra.chartGrid, Offset(0f, y), Offset(plot.right, y), strokeWidth = if (t == 0L) 1.2f else 1f)
-            val label = measurer.measure(axis(t, hide), labelStyle)
-            drawText(label, topLeft = Offset(size.width - label.size.width, y - label.size.height / 2f))
+        if (hide) {
+            for (gy in listOf(top, zero, bottom)) {
+                drawLine(if (gy == zero) cs.outline else extra.chartGrid, Offset(0f, gy), Offset(plot.right, gy), strokeWidth = if (gy == zero) 1.2f else 1f)
+            }
+        } else {
+            for (t in ticks) {
+                val y = py(t)
+                drawLine(if (t == 0L) cs.outline else extra.chartGrid, Offset(0f, y), Offset(plot.right, y), strokeWidth = if (t == 0L) 1.2f else 1f)
+                val label = measurer.measure(axis(t, hide), labelStyle)
+                drawText(label, topLeft = Offset(size.width - label.size.width, y - label.size.height / 2f))
+            }
         }
         xLabels(listOf(0L, (n - 1).toLong()).distinct().map { points[it.toInt()].snapshot.at }, { t -> cx(points.indexOfFirst { it.snapshot.at == t }) }, bottom, 0f, plot.right, measurer, labelStyle)
 
@@ -315,16 +332,17 @@ fun BalanceBars(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) ->
             val dim = selected != null && selected != i
             val a = if (dim) 0.35f else 1f
             val x = cx(i) - barW / 2
-            val up = (zero - py(p.assets)) * grow.value
-            val down = (py(-p.liabilities) - zero) * grow.value
+            val up = if (hide) (zero - top) * 0.50f * grow.value else (zero - py(p.assets)) * grow.value
+            val down = if (hide) (bottom - zero) * 0.38f * grow.value else (py(-p.liabilities) - zero) * grow.value
             if (up > 0f) drawRoundRect(assetsColor.copy(alpha = 0.85f * a), Offset(x, zero - up), Size(barW, up), r)
             if (down > 0f) drawRoundRect(debtsColor.copy(alpha = 0.85f * a), Offset(x, zero), Size(barW, down), r)
         }
         // Net worth: the line through the middle of each pair.
+        fun netY(p: NetWorthPoint) = if (hide) zero - (zero - top) * 0.25f * grow.value else zero + (py(p.netWorth) - zero) * grow.value
         if (n > 1) {
             val path = Path()
             points.forEachIndexed { i, p ->
-                val y = zero + (py(p.netWorth) - zero) * grow.value
+                val y = netY(p)
                 if (i == 0) path.moveTo(cx(i), y) else path.lineTo(cx(i), y)
             }
             drawPath(path, netColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -332,7 +350,7 @@ fun BalanceBars(points: List<NetWorthPoint>, selected: Int?, onSelect: (Int?) ->
         if (n <= 40 || selected != null) {
             points.forEachIndexed { i, p ->
                 if (n > 40 && i != selected) return@forEachIndexed
-                val c = Offset(cx(i), zero + (py(p.netWorth) - zero) * grow.value)
+                val c = Offset(cx(i), netY(p))
                 drawCircle(cs.surfaceContainer, if (i == selected) 5.dp.toPx() else 3.dp.toPx(), c)
                 drawCircle(netColor, if (i == selected) 5.dp.toPx() else 3.dp.toPx(), c, style = Stroke(if (i == selected) 2.5.dp.toPx() else 1.6.dp.toPx()))
             }

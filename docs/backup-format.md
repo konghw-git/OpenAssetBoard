@@ -15,15 +15,16 @@
 
 ```jsonc
 {
-  "formatVersion": 19,     // 备份格式版本，读取时校验
-  "schemaVersion": 17,     // 数据库 schema 版本
+  "formatVersion": 20,     // 备份格式版本，读取时校验（可读 v1–v19）
+  "schemaVersion": 18,     // 数据库 schema 版本
   "exportedAt": 1760000000000,
   "groups": [...],
+  "billCategories": [...], // 自定义或调整过的收支分类；未自定义时为空，读作内置默认分类
   "accounts": [...],
   "snapshots": [...],      // 盘点
   "valuations": [...],     // 每个账户每次估值
   "snapshotItems": [...],
-  "flows": [...],          // 流水；记账的支出（EXPENSE）、收入（INCOME）也在这里，只有一边账户，category 是分类键（food、salary……）
+  "flows": [...],          // 流水；记账支出（EXPENSE）、收入（INCOME）也在这里，refund:shopping 表示退款冲销购物支出
   "todoLists": [...],
   "todoSections": [...],
   "todos": [...],
@@ -33,7 +34,7 @@
   "habitChecks": [...],
   "healthProfile": {...},  // 性别、生日、身高、目标体重；可为 null
   "bodyMeasurements": [...], // 每天至多一条：体重（克）、体脂率（万分之一，可为 null）
-  "foodEntries": [...],    // 吃了什么，一天任意条：包装的份量与吃了多少（或份数、整份）、能量（cal = 1/1000 kcal）、营养素（mg）
+  "foodEntries": [...],    // 吃了什么，一天任意条：含 energyUnrecorded 免热量纯名称记录标记、能量（cal = 1/1000 kcal）、营养素（mg）
   "noteTopics": [...],     // 笔记主题，一层
   "notes": [...],          // 笔记，含回收站里的；position 是手动排序的位置，小的在前
   "noteSources": [...],    // 笔记摘自哪里（note_id, kind, ref）：DAY 是某天的日记
@@ -41,19 +42,23 @@
   "netWorthGoal": 100000000, // 目标资产（分）；没设为 null
   "netWorthGoalAt": 0,     // 目标资产的内容戳；null 目标 + 非零戳 = 已清空
   "netWorthGoalChangeId": "",
-  "countdowns": [...],     // 倒数日（名称、日期、每年重复、置顶、戳）
+  "currencyCode": "CNY",   // 展示货币单位（CNY/USD/JPY/EUR/HKD/GBP）；未显式改过可为 null（默认 CNY）
+  "currencyAt": 0,         // 展示货币单位的内容戳
+  "currencyChangeId": "",
+  "countdowns": [...],     // 倒数日（名称、日期、公历/农历每年重复、提前提醒天数、置顶、双戳）
   "habits": [...],         // 自定义的每日打卡（名称、图标、颜色、顺序、起止日）；没改过时为空，读作内置的五项
   "tombstones": [...]      // 物理删除的行：{table, rowKey, deletedAt, changeId}，随同步传播
 }
 ```
 
-### 合并戳与格式 16–19
+### 合并戳与格式 16–20
 
-- 22 张同步表的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile` 也有内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
+- 23 张同步表（含 `billCategories`）的每一行都有 `changedAt`（Long）与 `changeId`（String）；`diaryEntries`、`notes`、`todos`、`countdowns` 另有 `stateAt`/`stateId`（天气、置顶、已读、提醒投递这类状态字段）；`healthProfile`、顶层 `netWorthGoal` 与 `currencyCode` 也有各自的内容戳。读 format 1–15 文件时按行内最新时间字段与内容回填 `legacy:` 戳，`tombstones` 为空。字段分类、墓碑矩阵和合并规则见 [`sync-merge-semantics.md`](sync-merge-semantics.md)。
 - 格式 17 起允许 `tombstones` 使用 `table=healthProfile`、`rowKey=healthProfile#self` 表达健康档案已删除；较新的档案编辑可重新创建。
 - 格式 18（Schema v16）移除周复盘（`weeklyReviews` / `weeklyDrafts`）、`kind="WEEK"` 的笔记来源以及对应的周复盘墓碑。读取 `formatVersion < 18` 的历史备份或旧端同步快照时，`BackupManager.parse` 会在严格解码前仅剥离上述遗留周复盘字段、来源与墓碑（其余笔记正文与 `DAY` 来源完好保留）；`formatVersion >= 18` 仍保持严格解码，拒绝任何未知字段。
 - 格式 19（Schema v17）为 `todos` 增加用户编辑时间 `updatedAt`，为 `checklistItems` 增加 `createdAt`、`updatedAt`、`completedAt`（均为可空时间戳，旧版本数据与历史备份迁移后保持 `null`，不编造历史时刻）。
-- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑；v18 移除周复盘与周复盘草稿；v19 待办与检查项编辑/打勾时间戳。**新版本能读全部旧版本**，旧版本直接拒绝更高 `formatVersion` 且不改库。
+- 格式 20（Schema v18）新增自定义记账收支分类同步表 `billCategories`（及 `refund:<expenseKey>` 退款/报销冲销编码）、`foodEntries.energyUnrecorded` 免热量快记标记（升级时自动将旧版纯名称无标签无营养素的 0 卡记录回填为未记热量）、`countdowns` 的农历每年重复（`lunar`）与提前提醒字段（`remindDaysBefore` / `remindedTarget`），以及跨端同步展示货币代码 `currencyCode`（配 `currencyAt` / `currencyChangeId`）。
+- 历史版本演进：v1 仅资产；v2 待办与日记；v3 每日指标；v4 健康档案与身体数据；v5 笔记；v6 笔记手动排序与周复盘；v7 目标资产；v8 自定义打卡；v9 饮食记录；v10 心情与休息日；v11 打卡标准；v12 提前提醒；v13 记账流水；v14 倒数日；v15 账户自选图标；v16 合并戳、`tombstones` 与目标资产戳；v17 `healthProfile` 墓碑；v18 移除周复盘与周复盘草稿；v19 待办与检查项编辑/打勾时间戳；v20 自定义收支分类、免热量饮食标记、农历倒数日提醒与多币种展示单位同步。**新版本能读全部旧版本（v1–v19）**，旧版本直接拒绝更高 `formatVersion` 且不改库。
 - 导出的所有表在**一个事务**里读取（Room 的事务与写入串行，读期间没有别的写入落库），保证文件内部一致：不会出现「盘点已写、条目还没写」的半个快照。
 - 备份包含回收站和日记草稿——用户删掉的东西在 30 天内还在回收站里，它也应该被备份。
 

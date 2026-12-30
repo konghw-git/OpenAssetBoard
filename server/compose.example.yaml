@@ -15,7 +15,7 @@ services:
     environment:
       ASSETBOARD_ADDR: ":8090"
       ASSETBOARD_DATA_DIR: "/data"
-      # Only enable this behind Caddy; otherwise clients could forge X-Forwarded-For.
+      # Only enable this behind Caddy overwriting X-Gain-Client-IP (or appending X-Forwarded-For).
       ASSETBOARD_TRUST_PROXY: "true"
     volumes:
       - ./data:/data
@@ -28,7 +28,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # Argon2 needs 32 MiB per concurrent login (two allowed), and a 32 MiB snapshot is
+    # Argon2 needs 32 MiB per concurrent login (two allowed), and a 64 MiB snapshot is
     # buffered while it is validated; 512 MiB leaves room without touching the host.
     mem_limit: 512m
     pids_limit: 256

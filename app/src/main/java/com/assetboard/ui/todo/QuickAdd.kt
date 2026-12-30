@@ -135,12 +135,14 @@ fun QuickAddForm(
     val askNotifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
     val cs = MaterialTheme.colorScheme
 
-    /** A chip touched by hand: the title's words stay words from here on. */
+    /** A chip touched by hand: commit any recognized NLP date/time into the chips and strip the span from the title. */
     fun byHand() {
-        if (found != null) {
-            plan = found.date?.toString() ?: plan
-            remind = found.time?.let(::timeLabel) ?: remind
-            if (found.date != null) someday = false
+        val f = found
+        if (f != null) {
+            plan = f.date?.toString() ?: plan
+            remind = f.time?.let(::timeLabel) ?: remind
+            if (f.date != null) someday = false
+            if (f.rest.isNotBlank()) title = f.rest
         }
         reading = false
     }
@@ -310,7 +312,7 @@ fun QuickAddForm(
             // The time of day, which is also when the reminder goes off.
             Choice(remindAt ?: "几点", selected = remindAt != null, icon = Icons.Outlined.Schedule, tabular = remindAt != null) {
                 byHand()
-                if (remind != null) remind = null else dialog = "remind"
+                dialog = "remind"
             }
             Choice(lists.firstOrNull { it.id == listId }?.name ?: "清单", selected = listId != null, icon = Icons.Outlined.FormatListBulleted) { dialog = "list" }
             Choice("重要", selected = important, icon = Icons.Default.Flag, tint = cs.error) { important = !important }
@@ -328,8 +330,9 @@ fun QuickAddForm(
         "plan" -> DatePickDialog(initial = planDate ?: today, maxDate = null, onDismiss = { dialog = null }, onPick = { plan = it.toString(); someday = false; dialog = null })
         "deadline" -> DatePickDialog(initial = today, maxDate = null, onDismiss = { dialog = null }, onPick = { deadline = it.toString(); dialog = null })
         "remind" -> TimePickDialog(
-            initial = null,
+            initial = remind?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
             title = "几点",
+            clearLabel = "不定时",
             onDismiss = { dialog = null },
             onPick = {
                 remind = timeLabel(it)
@@ -338,6 +341,7 @@ fun QuickAddForm(
                 dialog = null
                 askForNotifications(context, askNotifications)
             },
+            onClear = if (remind != null) ({ remind = null; dialog = null }) else null,
         )
         "list" -> ListPickerDialog(
             title = "放进清单",

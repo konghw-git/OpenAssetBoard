@@ -63,21 +63,28 @@ internal fun SearchEntryReader(
     val cs = MaterialTheme.colorScheme
     val editor = remember(body) { NoteEditorState {}.apply { sync(body) } }
     val matches = remember(body, term) {
-        buildList {
+        val terms = queryTerms(term).sortedByDescending { it.length }
+        val foundRanges = ArrayList<IntRange>()
+        for (t in terms) {
             var offset = 0
-            while (term.isNotEmpty() && offset < body.length) {
-                val found = body.indexOf(term, offset, ignoreCase = true)
+            while (t.isNotEmpty() && offset <= body.length - t.length) {
+                val found = body.indexOf(t, offset, ignoreCase = true)
                 if (found < 0) break
-                add(found)
-                offset = found + term.length
+                val candidate = found until (found + t.length)
+                if (foundRanges.none { candidate.first <= it.last && candidate.last >= it.first }) {
+                    foundRanges += candidate
+                }
+                offset = found + t.length
             }
         }
+        foundRanges.sortedBy { it.first }
     }
     var index by rememberSaveable(body, term) {
-        mutableIntStateOf(matches.indexOfFirst { it >= previewStart }.coerceAtLeast(0))
+        mutableIntStateOf(matches.indexOfFirst { it.first >= previewStart }.coerceAtLeast(0))
     }
-    val offset = matches.getOrNull(index)
-    var marked by remember(offset, term) { mutableStateOf(offset != null) }
+    val hitRange = matches.getOrNull(index)
+    val offset = hitRange?.first
+    var marked by remember(hitRange, term) { mutableStateOf(hitRange != null) }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     LaunchedEffect(editor, offset) {
@@ -166,7 +173,7 @@ internal fun SearchEntryReader(
             Column(Modifier.fillMaxSize().verticalScrollWithIndicator(scroll).padding(horizontal = 8.dp)) {
                 MarkdownBody(
                     editor, promoteTitle = isNote, readOnly = true, onToggleTask = null,
-                    highlightRange = offset?.let { TextRange(it, it + term.length) }, highlightVisible = marked,
+                    highlightRange = hitRange?.let { TextRange(it.first, it.last + 1) }, highlightVisible = marked,
                 )
             }
         }

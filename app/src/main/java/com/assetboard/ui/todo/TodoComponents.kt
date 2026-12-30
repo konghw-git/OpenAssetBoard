@@ -1125,14 +1125,18 @@ private fun InlineChecklist(
     Column(modifier.padding(top = ChecklistGap).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ChecklistGap)) {
         items.forEachIndexed { i, item ->
             key(item.id) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).checklistRow(item).slideToPlace()) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).checklistRow(item, handle = false).slideToPlace()) {
                     CheckNode(item, above = if (i == 0) lead + ChecklistGap else ChecklistGap, last = i == items.lastIndex, onToggle)
                     Box(Modifier.weight(1f)) {
                         if (onDelete == null) {
-                            CheckPoint(item, today, onTap)
+                            Box(Modifier.fillMaxWidth().checklistHandle(item.id)) {
+                                CheckPoint(item, today, onTap)
+                            }
                         } else {
                             SwipeActionsBox(checklistKey(item.id), swipe, CheckPointShape, onDelete = { onDelete(item.id) }, compact = true) {
-                                CheckPoint(item, today, onTap)
+                                Box(Modifier.fillMaxWidth().checklistHandle(item.id)) {
+                                    CheckPoint(item, today, onTap)
+                                }
                             }
                         }
                     }

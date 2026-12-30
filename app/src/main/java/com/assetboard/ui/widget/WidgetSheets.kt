@@ -1,11 +1,18 @@
 package com.assetboard.ui.widget
 
 import com.assetboard.ui.todo.rememberDeadlineNow
+import android.Manifest
 import android.appwidget.AppWidgetManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -27,6 +34,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -58,15 +66,21 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.NextPlan
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -75,10 +89,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,12 +123,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.AppContainer
 import com.assetboard.MainActivity
 import com.assetboard.WidgetSheetActivity
 import com.assetboard.data.Countdown
+import com.assetboard.data.Epoch
 import com.assetboard.data.NoteSession
-import com.assetboard.data.NoteText
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoKind
 import com.assetboard.data.UndoOutcome
@@ -121,11 +138,14 @@ import com.assetboard.domain.CountdownState
 import com.assetboard.domain.Countdowns
 import com.assetboard.domain.Dates
 import com.assetboard.domain.LedgerException
+import com.assetboard.domain.calendar.ChineseCalendar
 import com.assetboard.domain.todo.DateBadge
 import com.assetboard.domain.todo.TodoViews
+import com.assetboard.reminder.ReminderScheduler
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.DatePickDialog
 import com.assetboard.ui.components.FieldShape
+import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.ambient
 import com.assetboard.ui.components.rememberAmbient
@@ -158,19 +178,30 @@ import kotlin.math.abs
 /** What a widget asked the sheet to show: one of [WidgetSheetActivity]'s modes, on [id]. */
 data class SheetRequest(val mode: String, val id: String?)
 
+private val SheetRequestSaver: Saver<SheetRequest, List<String>> = Saver(
+    save = { listOf(it.mode, it.id.orEmpty()) },
+    restore = { SheetRequest(it[0], it.getOrNull(1)?.takeIf { s -> s.isNotEmpty() }) },
+)
+
 /**
  * The sheet over the home screen. Countdowns go from the list into one and back inside the same
  * sheet, the content sliding sideways; everything else is one page that closes when done.
  */
 @Composable
-fun WidgetSheets(request: SheetRequest, onClose: () -> Unit) {
+fun WidgetSheets(request: SheetRequest, mergeGeneration: Int = 0, onClose: () -> Unit) {
+    val container = LocalContainer.current
+    val writer = rememberWriter(mergeGeneration)
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(request) }
+    val snackbar = remember { SnackbarHostState() }
+    var page by rememberSaveable(request, stateSaver = SheetRequestSaver) { mutableStateOf(request) }
     // Slides the sheet away, then ends the activity.
     val dismiss: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onClose() } }
     val fromList = request.mode == WidgetSheetActivity.COUNTDOWN_LIST
-    SheetSurface(onDismissRequest = onClose, sheetState = sheet) {
+    BackHandler(enabled = fromList && page.mode != WidgetSheetActivity.COUNTDOWN_LIST) {
+        page = SheetRequest(WidgetSheetActivity.COUNTDOWN_LIST, null)
+    }
+    SheetSurface(onDismissRequest = onClose, sheetState = sheet, snackbar = snackbar) {
         AnimatedContent(
             page,
             transitionSpec = {
@@ -187,8 +218,22 @@ fun WidgetSheets(request: SheetRequest, onClose: () -> Unit) {
                     WidgetSheetActivity.TODO_EDIT -> TodoEditPage(r.id.orEmpty(), dismiss)
                     WidgetSheetActivity.NOTE_NEW, WidgetSheetActivity.NOTE_EDIT -> NotePage(r.id, dismiss)
                     WidgetSheetActivity.COUNTDOWN_ADD, WidgetSheetActivity.COUNTDOWN_EDIT -> CountdownEditPage(
-                        r.id,
+                        id = r.id,
                         onDone = { if (fromList) page = SheetRequest(WidgetSheetActivity.COUNTDOWN_LIST, null) else dismiss() },
+                        onDeleted = { deleted ->
+                            page = SheetRequest(WidgetSheetActivity.COUNTDOWN_LIST, null)
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                val res = snackbar.showSnackbar(
+                                    message = "已删除「${deleted.title}」",
+                                    actionLabel = "撤销",
+                                    duration = SnackbarDuration.Short,
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    writer.write { container.countdowns.restore(deleted) }
+                                }
+                            }
+                        },
                     )
                     WidgetSheetActivity.COUNTDOWN_LIST -> CountdownListPage(
                         onOpen = { id -> page = SheetRequest(WidgetSheetActivity.COUNTDOWN_EDIT, id) },
@@ -204,13 +249,20 @@ fun WidgetSheets(request: SheetRequest, onClose: () -> Unit) {
 
 /** Standalone bottom sheet to add or edit a countdown in-app (e.g. from the diary mood card). */
 @Composable
-fun CountdownEditorSheet(id: String?, onDismiss: () -> Unit) {
+fun CountdownEditorSheet(id: String?, onDismiss: () -> Unit, onDeleted: (Countdown) -> Unit = {}) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val dismiss: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() } }
     SheetSurface(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-            CountdownEditPage(id = id, onDone = dismiss)
+            CountdownEditPage(
+                id = id,
+                onDone = dismiss,
+                onDeleted = { deleted ->
+                    onDeleted(deleted)
+                    dismiss()
+                },
+            )
         }
     }
 }
@@ -220,7 +272,12 @@ fun CountdownEditorSheet(id: String?, onDismiss: () -> Unit) {
  * there is no page below to meet, so a plain strip there would show. The pages pad themselves.
  */
 @Composable
-private fun SheetSurface(onDismissRequest: () -> Unit, sheetState: SheetState, content: @Composable ColumnScope.() -> Unit) {
+private fun SheetSurface(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState,
+    snackbar: SnackbarHostState? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val a = rememberAmbient()
     ModalBottomSheet(
@@ -235,11 +292,23 @@ private fun SheetSurface(onDismissRequest: () -> Unit, sheetState: SheetState, c
         val view = LocalView.current
         SideEffect { (view.parent as? DialogWindowProvider)?.window?.isNavigationBarContrastEnforced = false }
         CompositionLocalProvider(LocalAmbient provides a) {
-            Column(Modifier.fillMaxWidth().ambient(a)) {
-                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(cs.onSurface.copy(alpha = 0.18f)))
+            Box(Modifier.fillMaxWidth().ambient(a)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(cs.onSurface.copy(alpha = 0.18f)))
+                    }
+                    content()
                 }
-                content()
+                if (snackbar != null) {
+                    GlassSnackbarHost(
+                        snackbar,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(bottom = 12.dp),
+                    )
+                }
             }
         }
     }
@@ -248,12 +317,17 @@ private fun SheetSurface(onDismissRequest: () -> Unit, sheetState: SheetState, c
 // ------------------------------------------------------------ writing from the sheet
 
 /**
- * Writes started from the sheet: on the app scope with the epoch bound when the sheet opened, so
- * one started as the sheet goes away still lands. A refused write says why in a toast; the
- * sheet may be gone by then.
+ * Writes started from the sheet: on the app scope with the epoch bound when the sheet opened (and
+ * advanced on non-destructive cloud sync merges), so one started as the sheet goes away still lands.
+ * A refused write says why in a toast; the sheet may be gone by then.
  */
 private class SheetWriter(val container: AppContainer, val context: Context) {
-    val scope: CoroutineScope = container.appScope + container.gate.bound()
+    @Volatile private var epoch: Epoch = container.gate.bound()
+    val scope: CoroutineScope get() = container.appScope + epoch
+
+    fun advanceEpoch() {
+        epoch = container.gate.bound()
+    }
 
     fun write(onDone: () -> Unit = {}, block: suspend () -> Unit) {
         scope.launch {
@@ -270,10 +344,14 @@ private class SheetWriter(val container: AppContainer, val context: Context) {
 }
 
 @Composable
-private fun rememberWriter(): SheetWriter {
+private fun rememberWriter(mergeGeneration: Int? = null): SheetWriter {
     val container = LocalContainer.current
     val context = LocalContext.current.applicationContext
-    return remember { SheetWriter(container, context) }
+    val liveMergeGen by container.mergeGeneration.collectAsStateWithLifecycle()
+    val activeMergeGen = mergeGeneration ?: liveMergeGen
+    val writer = remember(container) { SheetWriter(container, context) }
+    LaunchedEffect(activeMergeGen) { writer.advanceEpoch() }
+    return writer
 }
 
 private suspend fun toast(context: Context, text: String) = withContext(Dispatchers.Main) {
@@ -630,10 +708,14 @@ private fun NotePage(id: String?, dismiss: () -> Unit) {
             GlassIcon(Icons.AutoMirrored.Outlined.OpenInNew, "在 App 里打开", onClick = {
                 val target = noteId ?: return@GlassIcon
                 writer.scope.launch {
-                    s?.saveBeforeLeaving()
+                    val saved = s?.saveBeforeLeaving() ?: true
                     withContext(Dispatchers.Main) {
-                        dismiss()
-                        openApp(context, MainActivity.OPEN_NOTE, target)
+                        if (saved) {
+                            dismiss()
+                            openApp(context, MainActivity.OPEN_NOTE, target)
+                        } else {
+                            toast(context, "保存失败，请先复制全文再离开")
+                        }
                     }
                 }
             })
@@ -644,6 +726,8 @@ private fun NotePage(id: String?, dismiss: () -> Unit) {
         return
     }
     val text by s.text.collectAsState()
+    val status by s.status.collectAsState()
+    var leaveFailed by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     // The session can change the text by itself (an append from the diary); follow it.
     LaunchedEffect(text) { if (text != field.text) field = field.copy(text = text, selection = TextRange(text.length)) }
@@ -653,6 +737,38 @@ private fun NotePage(id: String?, dismiss: () -> Unit) {
         if (id == null) {
             runCatching { focus.requestFocus() }
             keyboard?.show()
+        }
+    }
+    if (status == NoteSession.Status.UNSAVED || leaveFailed) {
+        Surface(
+            color = cs.errorContainer,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+        ) {
+            Row(
+                Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "无法保存，请先复制全文以免丢失",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("笔记", field.text))
+                        Toast.makeText(context, "已复制全文到剪贴板", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("一键复制全文", color = cs.onErrorContainer, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
     Box(
@@ -679,8 +795,19 @@ private fun NotePage(id: String?, dismiss: () -> Unit) {
         Text(if (words == 0) "" else "$words 字", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
         DoneButton("完成", onClick = {
             writer.scope.launch {
-                s.saveBeforeLeaving()
-                withContext(Dispatchers.Main) { dismiss() }
+                val ok = s.saveBeforeLeaving()
+                withContext(Dispatchers.Main) {
+                    if (ok) {
+                        dismiss()
+                    } else {
+                        leaveFailed = true
+                        toast(
+                            context,
+                            if (container.gate.frozen.value) "正在恢复数据，请稍后重试或先复制全文"
+                            else "保存失败，内容已保留，请先复制全文或重试",
+                        )
+                    }
+                }
             }
         })
     }
@@ -690,18 +817,26 @@ private fun NotePage(id: String?, dismiss: () -> Unit) {
 
 /** A countdown's form, with a live preview card on top that counts as the date changes. */
 @Composable
-private fun CountdownEditPage(id: String?, onDone: () -> Unit) {
+private fun ColumnScope.CountdownEditPage(
+    id: String?,
+    onDone: () -> Unit,
+    onDeleted: (Countdown) -> Unit = { onDone() },
+) {
     val container = LocalContainer.current
     val context = LocalContext.current
     val writer = rememberWriter()
     val today = rememberToday()
+    val cs = MaterialTheme.colorScheme
     var loaded by remember { mutableStateOf(id == null) }
     var title by rememberSaveable { mutableStateOf("") }
     var date by rememberSaveable { mutableStateOf(today.plusDays(30).toString()) }
     var yearly by rememberSaveable { mutableStateOf(false) }
+    var lunar by rememberSaveable { mutableStateOf(false) }
+    var remindCode by rememberSaveable { mutableIntStateOf(-1) }
     var pinned by rememberSaveable { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(id) {
         if (id == null) return@LaunchedEffect
         val c = container.countdowns.get(id)
@@ -713,6 +848,8 @@ private fun CountdownEditPage(id: String?, onDone: () -> Unit) {
         title = c.title
         date = c.date
         yearly = c.yearly
+        lunar = c.yearly && c.lunar
+        remindCode = c.remindDaysBefore ?: -1
         pinned = c.pinned
         loaded = true
     }
@@ -720,35 +857,116 @@ private fun CountdownEditPage(id: String?, onDone: () -> Unit) {
         Spacer(Modifier.size(300.dp))
         return
     }
-    val preview = Countdowns.state(Countdown("preview", title.ifBlank { "这一天" }, date, yearly, pinned, 0, 0), today)
+    val effectiveLunar = yearly && lunar
+    val remindDaysBefore = remindCode.takeIf { it >= 0 }
+    val parsedDate = LocalDate.parse(date)
+    val preview = Countdowns.state(
+        Countdown(
+            id = "preview",
+            title = title.ifBlank { "这一天" },
+            date = date,
+            yearly = yearly,
+            pinned = pinned,
+            createdAt = 0,
+            updatedAt = 0,
+            lunar = effectiveLunar,
+            remindDaysBefore = remindDaysBefore,
+        ),
+        today,
+    )
+    val lunarPreviewText = remember(parsedDate, effectiveLunar, preview?.target) {
+        if (!effectiveLunar) null
+        else {
+            val (_, lm, ld) = ChineseCalendar.lunarYmdOf(parsedDate)
+            val lunarLabel = "农历" + ChineseCalendar.lunarMonthName(lm) + ChineseCalendar.lunarDayName(ld)
+            val nextSolar = preview?.target?.let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日" }
+            if (nextSolar != null) "每年按$lunarLabel 重复 · 下次公历 $nextSolar" else "每年按$lunarLabel 重复"
+        }
+    }
     PageHeader(if (id == null) "新倒数日" else "编辑倒数日")
-    if (preview != null) PreviewCard(preview, today)
-    Spacer(Modifier.size(14.dp))
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (id == null) runCatching { focus.requestFocus() } }
-    OutlinedTextField(
-        value = title,
-        onValueChange = { title = it.replace("\n", "").take(Countdowns.MAX_TITLE) },
-        label = { Text("名称") },
-        placeholder = { Text("生日、纪念日、考试、出发…") },
-        singleLine = true,
-        shape = FieldShape,
-        colors = glassFieldColors(),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).focusRequester(focus),
-    )
-    Spacer(Modifier.size(10.dp))
-    SelectField(
-        label = if (yearly) "第一次的日子" else "日期",
-        value = LocalDate.parse(date).let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日 " + Countdowns.dateLabel(it, it).substringAfter(' ') },
-        onClick = { picking = true },
-        modifier = Modifier.padding(horizontal = 18.dp),
-        icon = { Icon(Icons.Outlined.CalendarMonth, null) },
-        supportingText = if (yearly) "每年这一天再数一次，标题下会写第几年" else null,
-    )
-    Spacer(Modifier.size(10.dp))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Toggle("每年重复", Icons.Outlined.EventRepeat, yearly, onClick = { yearly = !yearly })
-        Toggle("小组件上大字显示", Icons.Outlined.PushPin, pinned, onClick = { pinned = !pinned }, color = AppTheme.extra.aurora.accent)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .weight(1f, fill = false)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        if (preview != null) PreviewCard(preview, today)
+        Spacer(Modifier.size(14.dp))
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { if (id == null) runCatching { focus.requestFocus() } }
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it.replace("\n", "").take(Countdowns.MAX_TITLE) },
+            label = { Text("名称") },
+            placeholder = { Text("生日、纪念日、考试、出发…") },
+            singleLine = true,
+            shape = FieldShape,
+            colors = glassFieldColors(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).focusRequester(focus),
+        )
+        Spacer(Modifier.size(10.dp))
+        SelectField(
+            label = if (yearly) "第一次的日子" else "日期",
+            value = parsedDate.let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日 " + Countdowns.dateLabel(it, it).substringAfter(' ') },
+            onClick = { picking = true },
+            modifier = Modifier.padding(horizontal = 18.dp),
+            icon = { Icon(Icons.Outlined.CalendarMonth, null) },
+            supportingText = lunarPreviewText ?: if (yearly) "每年这一天再数一次，标题下会写第几年" else null,
+        )
+        Spacer(Modifier.size(10.dp))
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Toggle("每年重复", Icons.Outlined.EventRepeat, yearly, onClick = { yearly = !yearly })
+            if (yearly) {
+                Toggle("农历每年重复", Icons.Outlined.CalendarMonth, lunar, onClick = { lunar = !lunar })
+            }
+            Toggle("小组件上大字显示", Icons.Outlined.PushPin, pinned, onClick = { pinned = !pinned }, color = AppTheme.extra.aurora.accent)
+        }
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(Icons.Outlined.NotificationsActive, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                Text("到期提醒", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Countdowns.REMIND_CHOICES.forEach { choice ->
+                    val code = choice ?: -1
+                    val selected = remindCode == code
+                    val label = when (choice) {
+                        null -> "不提醒"
+                        0 -> "当天"
+                        else -> "提前 ${choice} 天"
+                    }
+                    val pillBg by animateColorAsState(
+                        if (selected) cs.primary else cs.onSurface.copy(alpha = 0.06f),
+                        tween(Motion.SHORT),
+                        label = "remindChoice",
+                    )
+                    val pillFg = if (selected) cs.onPrimary else cs.onSurface
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(pillBg)
+                            .clickable {
+                                remindCode = code
+                                if (choice != null && Build.VERSION.SDK_INT >= 33 && !ReminderScheduler.hasNotificationPermission(context)) {
+                                    askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = pillFg, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
     }
     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 18.dp, top = 16.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         if (id != null) {
@@ -756,28 +974,45 @@ private fun CountdownEditPage(id: String?, onDone: () -> Unit) {
                 Modifier.clip(RoundedCornerShape(50)).clickable { confirmDelete = true }.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.DeleteOutline, null, tint = cs.error, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("删除", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
+                Text("删除", style = MaterialTheme.typography.labelLarge, color = cs.error)
             }
         }
         Spacer(Modifier.weight(1f))
         DoneButton("保存", enabled = title.isNotBlank(), onClick = {
-            writer.write(onDone = onDone) { container.countdowns.save(id, title, LocalDate.parse(date), yearly, pinned) }
+            writer.write(onDone = onDone) {
+                container.countdowns.save(
+                    id = id,
+                    title = title,
+                    date = parsedDate,
+                    yearly = yearly,
+                    pinned = pinned,
+                    lunar = effectiveLunar,
+                    remindDaysBefore = remindDaysBefore,
+                )
+                runCatching { container.reminders.syncCountdowns() }
+            }
         })
     }
     if (picking) {
-        DatePickDialog(initial = LocalDate.parse(date), maxDate = null, onDismiss = { picking = false }, onPick = { date = it.toString(); picking = false })
+        DatePickDialog(initial = parsedDate, maxDate = null, onDismiss = { picking = false }, onPick = { date = it.toString(); picking = false })
     }
     if (confirmDelete && id != null) {
         com.assetboard.ui.components.ConfirmDialog(
             title = "删除「$title」？",
-            text = "倒数日删除后不进回收站。",
+            text = "删除后可立即从底部提示条撤销。",
             confirmLabel = "删除",
             destructive = true,
             onConfirm = {
                 confirmDelete = false
-                writer.write(onDone = onDone) { container.countdowns.delete(id) }
+                var deletedRow: Countdown? = null
+                writer.write(onDone = {
+                    val deleted = deletedRow
+                    if (deleted != null) onDeleted(deleted) else onDone()
+                }) {
+                    deletedRow = container.countdowns.delete(id)
+                }
             },
             onDismiss = { confirmDelete = false },
         )

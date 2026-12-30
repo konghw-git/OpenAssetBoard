@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -24,9 +26,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +74,57 @@ internal val SLASH_WORKFLOWS = listOf(
     SlashWorkflow("/今日计划", "今日简报", "请结合我今天的待办、打卡和倒数日，给我一份清晰的今日行动计划。", Icons.Outlined.WbSunny),
     SlashWorkflow("/清空已完成", "回收站与清理", "请查看我已完成的旧待办或回收站内容，帮我确认哪些可以清理。", Icons.Outlined.CleaningServices),
 )
+
+private val ASSET_ACTION_KINDS = setOf(
+    "record_bill", "update_bill", "delete_bill", "propose_bill", "manage_bill",
+    "create_flow", "update_flow", "delete_flow", "manage_flow",
+    "add_valuation", "stocktake", "delete_valuation", "delete_snapshot", "record_valuation_or_stocktake",
+    "create_account", "update_account", "toggle_account", "delete_account",
+    "create_group", "update_group", "delete_group", "manage_account_and_group",
+    "set_goal", "set_net_worth_goal",
+)
+
+private val NOTE_PREVIEW_KINDS = setOf("create_note", "append_note", "patch_note", "replace_note")
+
+private val ASSET_AMOUNT_FIELD_KEYS = setOf("金额", "原余额", "新余额", "期初金额", "当前金额", "目标金额", "手续费")
+
+private val ISO_DATE_TOKEN = Regex("""\b\d{4}-\d{2}-\d{2}\b""")
+private val CURRENCY_OR_AMOUNT_TOKEN = Regex(
+    """[+-]?\s*(?:JP¥|HK\$|[¥￥$€£])\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿])?|[+-]?\d[\d,]*(?:\.\d+)?\s*(?:[万亿]?\s*[元块]|[万亿])|[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+\.\d+""",
+)
+private val FINANCE_PLAIN_AMOUNT = Regex("""(?<![-\d])\d{3,}(?![-\d])|[一二三四五六七八九十百千万两]+\s*[万亿块元]""")
+
+internal fun isAssetRelatedKind(kind: String): Boolean =
+    kind in ASSET_ACTION_KINDS ||
+        kind.contains("bill") || kind.contains("flow") ||
+        kind.contains("stocktake") || kind.contains("valuation") ||
+        kind.contains("account") || kind.contains("goal")
+
+internal fun isNotePreviewableAction(action: AssistantActionProposal): Boolean =
+    action.kind in NOTE_PREVIEW_KINDS ||
+        (action.diffAfter?.length ?: 0) > 120 ||
+        (action.diffBefore?.length ?: 0) > 120 ||
+        (action.diffAfter?.count { it == '\n' } ?: 0) >= 4 ||
+        (action.diffBefore?.count { it == '\n' } ?: 0) >= 4
+
+/** Masks financial numbers with `****` when `hideAmounts` is active, while keeping ISO dates intact. */
+internal fun maskAssetFigures(text: String, aggressivePlainNumbers: Boolean = false): String {
+    if (text.isBlank()) return text
+    val dates = mutableListOf<String>()
+    val protectedDates = ISO_DATE_TOKEN.replace(text) { m ->
+        val idx = dates.size
+        dates += m.value
+        "\u0000DATE$idx\u0000"
+    }
+    var masked = CURRENCY_OR_AMOUNT_TOKEN.replace(protectedDates, "****")
+    if (aggressivePlainNumbers) {
+        masked = FINANCE_PLAIN_AMOUNT.replace(masked, "****")
+    }
+    dates.forEachIndexed { idx, d ->
+        masked = masked.replace("\u0000DATE$idx\u0000", d)
+    }
+    return masked
+}
 
 // ============================================================ Generative UI Cards (Allowlisted Native Catalog)
 
@@ -334,6 +389,7 @@ internal fun ExecutionReceiptGroup(
     proposalsById: Map<String, DiaryProposal>,
     turnId: String?,
     busy: Boolean,
+    hidden: Boolean = false,
     onUndo: (String) -> Unit,
     onRedo: (String) -> Unit,
     onUndoTurn: (String) -> Unit,
@@ -347,6 +403,7 @@ internal fun ExecutionReceiptGroup(
             receipt = r,
             linkedDiary = r.proposalId?.let(proposalsById::get),
             busy = busy,
+            hidden = hidden,
             onUndo = { onUndo(r.checkpointId) },
             onRedo = { onRedo(r.checkpointId) },
             onSource = onSource,
@@ -419,6 +476,8 @@ internal fun ExecutionReceiptGroup(
             receipts.forEachIndexed { idx, receipt ->
                 if (idx > 0) RowDivider(startIndent = 26.dp)
                 val linkedDiary = receipt.proposalId?.let(proposalsById::get)
+                val maskThis = hidden && (isAssetRelatedKind(receipt.kind) || receipt.sources.any { it.kind == "account" || it.kind == "assets" })
+                val displaySummary = if (maskThis) maskAssetFigures(receipt.summary, aggressivePlainNumbers = true) else receipt.summary
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -447,7 +506,7 @@ internal fun ExecutionReceiptGroup(
                             }
                         }
                         Text(
-                            receipt.summary,
+                            displaySummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = pal.actionMuted,
                             maxLines = 1,
@@ -485,7 +544,7 @@ internal fun ExecutionReceiptGroup(
                         modifier = Modifier
                             .heightIn(min = 28.dp)
                             .semantics {
-                                contentDescription = if (receipt.reverted) "重做：${receipt.summary}" else "撤回：${receipt.summary}"
+                                contentDescription = if (receipt.reverted) "重做：$displaySummary" else "撤回：$displaySummary"
                             },
                     ) {
                         Text(if (receipt.reverted) "重做" else "撤回", style = MaterialTheme.typography.labelSmall)
@@ -501,6 +560,7 @@ internal fun ExecutionReceiptCard(
     receipt: AssistantExecutionReceipt,
     linkedDiary: DiaryProposal? = null,
     busy: Boolean,
+    hidden: Boolean = false,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSource: (AssistantSource) -> Unit,
@@ -508,6 +568,8 @@ internal fun ExecutionReceiptCard(
 ) {
     val pal = assistantPalette
     val haptics = LocalHapticFeedback.current
+    val maskThis = hidden && (isAssetRelatedKind(receipt.kind) || receipt.sources.any { it.kind == "account" || it.kind == "assets" })
+    val displaySummary = if (maskThis) maskAssetFigures(receipt.summary, aggressivePlainNumbers = true) else receipt.summary
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (receipt.reverted) pal.replyCard.copy(alpha = 0.72f) else pal.pillActiveFill,
@@ -545,7 +607,7 @@ internal fun ExecutionReceiptCard(
                     }
                 }
                 Text(
-                    receipt.summary,
+                    displaySummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = pal.actionMuted,
                     maxLines = 2,
@@ -669,11 +731,14 @@ internal fun UnifiedProposalApprovalGroup(
     receiptProposalIds: Set<String>,
     applying: Set<String>,
     canApply: Boolean,
+    hidden: Boolean = false,
+    diaryEdits: Map<String, String> = emptyMap(),
     onConfirmDiary: (DiaryProposal) -> Unit,
     onRejectDiary: (DiaryProposal) -> Unit,
     onPreviewDiary: (DiaryProposal) -> Unit,
     onConfirmAction: (AssistantActionProposal) -> Unit,
     onRejectAction: (AssistantActionProposal) -> Unit,
+    onPreviewAction: (AssistantActionProposal) -> Unit = {},
     onConfirmBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
     onRejectBatch: (List<DiaryProposal>, List<AssistantActionProposal>) -> Unit,
     onSource: (AssistantSource) -> Unit,
@@ -747,11 +812,12 @@ internal fun UnifiedProposalApprovalGroup(
                 pendingDiaries.forEach { proposal ->
                     if (rowIdx++ > 0) RowDivider(startIndent = 38.dp)
                     val checked = proposal.id in checkedIds
-                    val diff = remember(proposal.before, proposal.after) { computeLineDiff(proposal.before, proposal.after) }
+                    val effectiveAfter = diaryEdits[proposal.id] ?: proposal.after
+                    val diff = remember(proposal.before, effectiveAfter) { computeLineDiff(proposal.before, effectiveAfter) }
                     val added = diff.count { it.kind == '+' }
                     val removed = diff.count { it.kind == '-' }
-                    val snippet = remember(proposal.after) {
-                        proposal.after.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(48)
+                    val snippet = remember(effectiveAfter) {
+                        effectiveAfter.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(48)
                     }
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -807,7 +873,12 @@ internal fun UnifiedProposalApprovalGroup(
                 pendingActions.forEach { action ->
                     if (rowIdx++ > 0) RowDivider(startIndent = 38.dp)
                     val checked = action.id in checkedIds
-                    val hasDiff = !action.diffBefore.isNullOrBlank() || !action.diffAfter.isNullOrBlank()
+                    val maskThis = hidden && isAssetRelatedKind(action.kind)
+                    val displaySummary = if (maskThis) maskAssetFigures(action.summary, aggressivePlainNumbers = true) else action.summary
+                    val displayBefore = action.diffBefore?.let { if (maskThis) maskAssetFigures(it, aggressivePlainNumbers = true) else it }
+                    val displayAfter = action.diffAfter?.let { if (maskThis) maskAssetFigures(it, aggressivePlainNumbers = true) else it }
+                    val hasDiff = !displayBefore.isNullOrBlank() || !displayAfter.isNullOrBlank()
+                    val canFullPreview = isNotePreviewableAction(action)
                     val diffExpanded = action.id in expandedDiffIds
                     Column(Modifier.fillMaxWidth()) {
                         Row(
@@ -830,9 +901,15 @@ internal fun UnifiedProposalApprovalGroup(
                                         Text("高危", style = MaterialTheme.typography.labelSmall, color = cs.error)
                                     }
                                 }
-                                Text(action.summary, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(displaySummary, style = MaterialTheme.typography.bodySmall, color = pal.actionMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
-                            if (hasDiff) {
+                            if (canFullPreview) {
+                                TextButton(
+                                    onClick = { onPreviewAction(action) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp),
+                                ) { Text("全文", style = MaterialTheme.typography.labelSmall) }
+                            } else if (hasDiff) {
                                 TextButton(
                                     onClick = {
                                         expandedDiffIds = if (diffExpanded) expandedDiffIds - action.id else expandedDiffIds + action.id
@@ -853,9 +930,9 @@ internal fun UnifiedProposalApprovalGroup(
                                 modifier = Modifier.fillMaxWidth().padding(start = 38.dp, bottom = 6.dp),
                             ) {
                                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (!action.diffBefore.isNullOrBlank()) {
+                                    if (!displayBefore.isNullOrBlank()) {
                                         Text(
-                                            "- ${action.diffBefore}",
+                                            "- $displayBefore",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = cs.error,
                                             maxLines = 3,
@@ -863,9 +940,9 @@ internal fun UnifiedProposalApprovalGroup(
                                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.error.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
-                                    if (!action.diffAfter.isNullOrBlank()) {
+                                    if (!displayAfter.isNullOrBlank()) {
                                         Text(
-                                            "+ ${action.diffAfter}",
+                                            "+ $displayAfter",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = pal.brandEmerald,
                                             maxLines = 3,
@@ -921,13 +998,16 @@ internal fun UnifiedProposalApprovalGroup(
                 action = action,
                 status = "pending",
                 busy = !canApply || action.id in applying,
+                hidden = hidden,
                 onConfirm = { onConfirmAction(action) },
                 onReject = { onRejectAction(action) },
+                onPreview = if (isNotePreviewableAction(action)) ({ onPreviewAction(action) }) else null,
             )
         }
         pendingDiaries.forEach { proposal ->
             DiaryProposalCard(
                 proposal = proposal,
+                editedAfter = diaryEdits[proposal.id],
                 status = "pending",
                 busy = !canApply || proposal.id in applying,
                 onConfirm = { onConfirmDiary(proposal) },
@@ -946,8 +1026,10 @@ internal fun UnifiedProposalApprovalGroup(
             action = action,
             status = status,
             busy = !canApply || action.id in applying,
+            hidden = hidden,
             onConfirm = { onConfirmAction(action) },
             onReject = { onRejectAction(action) },
+            onPreview = if (isNotePreviewableAction(action)) ({ onPreviewAction(action) }) else null,
         )
     }
     diaries.filter { (states[it.id] ?: "expired") != "pending" }.forEach { proposal ->
@@ -955,6 +1037,7 @@ internal fun UnifiedProposalApprovalGroup(
         if (status == "applied" && proposal.id in receiptProposalIds) return@forEach
         DiaryProposalCard(
             proposal = proposal,
+            editedAfter = diaryEdits[proposal.id],
             status = status,
             busy = !canApply || proposal.id in applying,
             onConfirm = { onConfirmDiary(proposal) },
@@ -969,6 +1052,7 @@ internal fun UnifiedProposalApprovalGroup(
 @Composable
 internal fun DiaryProposalCard(
     proposal: DiaryProposal,
+    editedAfter: String? = null,
     status: String,
     busy: Boolean,
     onConfirm: () -> Unit,
@@ -978,7 +1062,8 @@ internal fun DiaryProposalCard(
 ) {
     val pal = assistantPalette
     val haptics = LocalHapticFeedback.current
-    val diff = remember(proposal.before, proposal.after) { computeLineDiff(proposal.before, proposal.after) }
+    val effectiveAfter = editedAfter ?: proposal.after
+    val diff = remember(proposal.before, effectiveAfter) { computeLineDiff(proposal.before, effectiveAfter) }
     val added = diff.count { it.kind == '+' }
     val removed = diff.count { it.kind == '-' }
     Surface(
@@ -1065,12 +1150,17 @@ internal fun RiskTieredProposalCard(
     action: AssistantActionProposal,
     status: String,
     busy: Boolean,
+    hidden: Boolean = false,
     onConfirm: () -> Unit,
     onReject: () -> Unit,
+    onPreview: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val pal = assistantPalette
     val isHighRisk = action.riskTier == "high"
+    val maskThis = hidden && isAssetRelatedKind(action.kind)
+    val displayBefore = action.diffBefore?.let { if (maskThis) maskAssetFigures(it, aggressivePlainNumbers = true) else it }
+    val displayAfter = action.diffAfter?.let { if (maskThis) maskAssetFigures(it, aggressivePlainNumbers = true) else it }
     val icon = when {
         isHighRisk -> Icons.Outlined.DeleteOutline
         action.kind.contains("todo") -> Icons.Outlined.TaskAlt
@@ -1114,14 +1204,19 @@ internal fun RiskTieredProposalCard(
             Spacer(Modifier.height(6.dp))
             action.fields.forEach { (k, v) ->
                 if (v.isNotBlank()) {
+                    val displayVal = if (!maskThis) v else if (k in ASSET_AMOUNT_FIELD_KEYS || (action.kind == "stocktake" && k != "盘点日期")) {
+                        maskAssetFigures(v, aggressivePlainNumbers = true).let { if (it.any(Char::isDigit)) "****" else it }
+                    } else {
+                        maskAssetFigures(v, aggressivePlainNumbers = true)
+                    }
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(k, style = MaterialTheme.typography.labelMedium, color = pal.actionMuted, modifier = Modifier.widthIn(min = 56.dp))
-                        Text(v, style = MaterialTheme.typography.bodySmall, color = pal.replyText, modifier = Modifier.weight(1f))
+                        Text(displayVal, style = MaterialTheme.typography.bodySmall, color = pal.replyText, modifier = Modifier.weight(1f))
                     }
                 }
             }
             // Inline Diff block for content edits (note patch/replace, bill update, valuation update)
-            if (!action.diffBefore.isNullOrBlank() || !action.diffAfter.isNullOrBlank()) {
+            if (!displayBefore.isNullOrBlank() || !displayAfter.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -1130,9 +1225,9 @@ internal fun RiskTieredProposalCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!action.diffBefore.isNullOrBlank()) {
+                        if (!displayBefore.isNullOrBlank()) {
                             Text(
-                                "- ${action.diffBefore}",
+                                "- $displayBefore",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.error,
                                 maxLines = 4,
@@ -1140,9 +1235,9 @@ internal fun RiskTieredProposalCard(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(cs.error.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
-                        if (!action.diffAfter.isNullOrBlank()) {
+                        if (!displayAfter.isNullOrBlank()) {
                             Text(
-                                "+ ${action.diffAfter}",
+                                "+ $displayAfter",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = pal.brandEmerald,
                                 maxLines = 4,
@@ -1153,18 +1248,131 @@ internal fun RiskTieredProposalCard(
                     }
                 }
             }
-            if (status == "pending") {
+            if (status == "pending" || onPreview != null) {
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (status == "pending") {
+                        Button(
+                            onClick = onConfirm,
+                            enabled = !busy,
+                            colors = if (isHighRisk) ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
+                            else ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        ) { Text("确认执行") }
+                    }
+                    if (onPreview != null) {
+                        TextButton(onClick = onPreview) { Text("查看全文") }
+                    }
+                    if (status == "pending") {
+                        TextButton(onClick = onReject, enabled = !busy) { Text("放弃") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun NoteProposalPreviewSheet(
+    action: AssistantActionProposal,
+    status: String,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(action.id) { mutableStateOf(false) }
+    val before = action.diffBefore.orEmpty()
+    val after = action.diffAfter.orEmpty()
+    val diff = remember(before, after) {
+        if (before.isNotBlank() && after.isNotBlank() && action.kind != "append_note") computeLineDiff(before, after) else emptyList()
+    }
+    GlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(action.title + " · 全文预览", style = MaterialTheme.typography.titleLarge)
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (diff.any { it.kind != ' ' }) {
+                    Text("变更对比", color = cs.primary, style = MaterialTheme.typography.titleSmall)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cs.surfaceContainerLow,
+                        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            diff.forEach { line ->
+                                val bg = when (line.kind) {
+                                    '+' -> cs.primary.copy(alpha = 0.12f)
+                                    '-' -> cs.error.copy(alpha = 0.10f)
+                                    else -> Color.Transparent
+                                }
+                                val fg = when (line.kind) {
+                                    '+' -> cs.primary
+                                    '-' -> cs.error
+                                    else -> cs.onSurfaceVariant
+                                }
+                                Text(
+                                    "${if (line.kind == ' ') "  " else "${line.kind} "}${line.text}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(bg)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (after.isNotBlank()) {
+                    Text(if (action.kind == "append_note") "待追加内容" else "写入内容全文", color = cs.primary, style = MaterialTheme.typography.titleSmall)
+                    AssistantMarkdown(after)
+                }
+                if (before.isNotBlank()) {
+                    RowDivider(startIndent = 0.dp)
+                    Text(if (action.kind == "patch_note") "被替换的原片段" else "当前笔记原文", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainer {
+                        Text(before, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (after.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(after))
+                            copied = true
+                        },
+                    ) { Text(if (copied) "已复制全文" else "复制全文") }
+                }
+                if (status == "pending") {
                     Button(
-                        onClick = onConfirm,
+                        onClick = {
+                            onConfirm()
+                            onDismiss()
+                        },
                         enabled = !busy,
-                        colors = if (isHighRisk) ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
-                        else ButtonDefaults.buttonColors(containerColor = pal.userBubbleStart, contentColor = pal.userText),
                         shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) { Text("确认执行") }
-                    TextButton(onClick = onReject, enabled = !busy) { Text("放弃") }
+                } else {
+                    TextButton(onClick = onDismiss) { Text("关闭预览") }
                 }
             }
         }
@@ -1222,7 +1430,7 @@ internal fun ComposerSuggestionTray(
                 }
             } else {
                 val filtered = pinCandidates.filter {
-                    query.isBlank() || it.title.contains(query, ignoreCase = true)
+                    query.isBlank() || it.title.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true)
                 }
                 if (filtered.isEmpty()) {
                     Text("没有匹配的本地记录", style = MaterialTheme.typography.bodySmall, color = pal.actionMuted)
@@ -1231,11 +1439,11 @@ internal fun ComposerSuggestionTray(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        filtered.take(12).forEach { pin ->
+                        filtered.take(24).forEach { pin ->
                             val prefix = when (pin.kind) { "account" -> "💳 "; "todo" -> "✅ "; "diary" -> "📔 "; "note" -> "📝 "; else -> "" }
                             SuggestionChip(
                                 onClick = { onPickPin(pin) },
-                                label = { Text("$prefix${pin.title.take(18)}", style = MaterialTheme.typography.labelMedium) },
+                                label = { Text("$prefix${pin.title.take(20)}", style = MaterialTheme.typography.labelMedium) },
                             )
                         }
                     }
@@ -1252,6 +1460,7 @@ internal fun ComposerSuggestionTray(
 internal fun TimeMachineSheet(
     checkpoints: List<UndoCheckpoint>,
     busy: Boolean,
+    hidden: Boolean = false,
     onUndo: (String) -> Unit,
     onRedo: (String) -> Unit,
     onRollbackToBefore: (String) -> Unit,
@@ -1287,6 +1496,8 @@ internal fun TimeMachineSheet(
                 LazyColumn(Modifier.heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(checkpoints, key = { it.id }) { cp ->
                         var expanded by remember(cp.id) { mutableStateOf(false) }
+                        val maskCp = hidden && (cp.domain == "assets" || cp.domain == "all" || cp.goalChanged || isAssetRelatedKind(cp.kind))
+                        val displaySummary = if (maskCp) maskAssetFigures(cp.summary, aggressivePlainNumbers = true) else cp.summary
                         SectionCard(contentPadding = PaddingValues(12.dp)) {
                             Row(
                                 Modifier.fillMaxWidth().clickable { expanded = !expanded },
@@ -1304,7 +1515,7 @@ internal fun TimeMachineSheet(
                                         color = if (cp.reverted) cs.onSurfaceVariant else cs.onSurface,
                                     )
                                     Text(
-                                        cp.summary,
+                                        displaySummary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = cs.onSurfaceVariant,
                                         maxLines = 2,
@@ -1512,6 +1723,7 @@ internal fun AgentControlSheet(
 @Composable
 internal fun CoreMemorySheet(
     memories: List<AssistantMemoryItem>,
+    hidden: Boolean = false,
     onAdd: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1559,11 +1771,14 @@ internal fun CoreMemorySheet(
             } else {
                 LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(memories, key = { it.id }) { item ->
+                        val maskedContent = if (hidden && item.category == "finance") {
+                            maskAssetFigures(item.content, aggressivePlainNumbers = true)
+                        } else item.content
                         SectionCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(AssistantMemoryStore.categoryLabel(item.category), style = MaterialTheme.typography.labelSmall, color = cs.primary)
-                                    Text(item.content, style = MaterialTheme.typography.bodyMedium)
+                                    Text(maskedContent, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 IconButton(onClick = { onDelete(item.id) }, modifier = Modifier.size(34.dp)) {
                                     Icon(Icons.Outlined.DeleteOutline, "删除记忆", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))

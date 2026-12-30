@@ -39,13 +39,13 @@ import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.TextAlign
+import com.assetboard.AssetBoardApp
 import com.assetboard.R
 import com.assetboard.WidgetSheetActivity
 import com.assetboard.data.Countdown
 import com.assetboard.domain.AppClock
 import com.assetboard.domain.CountdownState
 import com.assetboard.domain.Countdowns
-import com.assetboard.domain.todo.TodoViews
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -61,11 +61,18 @@ class CountdownWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val repo = context.container.countdowns
-        val initial = runCatching { repo.all() }.getOrDefault(emptyList())
+        val app = context.applicationContext as AssetBoardApp
+        val initialSession = app.sessionGeneration.value
+        val initial = runCatching { app.container.countdowns.all() }.getOrDefault(emptyList())
         provideContent {
-            val live by remember { repo.observe() }.collectAsState(initial)
-            CountdownContent(live)
+            val currentContext = LocalContext.current
+            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
+            val container = remember(session) { currentContext.container }
+            val live by remember(container) { container.countdowns.observe() }.collectAsState(
+                if (session == initialSession) initial else emptyList(),
+            )
+            val today = AppClock.today()
+            CountdownContent(live, today = today)
         }
     }
 
@@ -77,10 +84,12 @@ class CountdownWidget : GlanceAppWidget() {
 }
 
 @Composable
-internal fun CountdownContent(items: List<Countdown>) {
+internal fun CountdownContent(
+    items: List<Countdown>,
+    today: LocalDate = AppClock.today(),
+) {
     val context = LocalContext.current
     val size = LocalSize.current
-    val today = TodoViews.localDate(AppClock.millis())
     val states = Countdowns.ordered(items, today)
     val add = sheetAction(context, WidgetSheetActivity.COUNTDOWN_ADD)
     val rest = states.drop(1)

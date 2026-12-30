@@ -80,9 +80,10 @@ class AppContainer(
     val gate = WriteGate(db, crashOnMissingEpoch = BuildConfig.DEBUG)
     @Volatile var enableRealTimeAutoBackup: Boolean = false
 
+    private val refreshWidget: () -> Unit = { WidgetRefresh.request(context, appScope, ::NetWorthWidget) }
+
     init {
-        // A database opened for a profile has no epoch of its own yet. Give it one no other
-        // profile on this device has used, before any alarm or widget token is minted from it.
+        // Every newly opened container advances the data epoch so pre-restart drafts are bounded cleanly.
         gate.ensureEpochAtLeast(profiles.nextProfileEpoch())
         // Every committed edit feeds the upload debounce and fixed-folder auto-backup.
         gate.onCommitted = {
@@ -91,12 +92,21 @@ class AppContainer(
         }
         settings.onAiConfigChanged = { account.noteAiConfigChanged() }
         settings.onAutomaticSyncEnabled = { account.resumeAutomaticSync() }
+        settings.onDisplayPreferenceChanged = refreshWidget
+        settings.onNetworkDisabled = {
+            if (accountLazy.isInitialized()) {
+                account.cancelLogin()
+                account.cancelCheck()
+            }
+            if (updaterLazy.isInitialized()) {
+                updater.onNetworkDisabled()
+            }
+        }
     }
 
-    private val refreshWidget: () -> Unit = { WidgetRefresh.request(context, appScope, ::NetWorthWidget) }
     val repository = LedgerRepository(db, gate, appScope, onChanged = refreshWidget)
 
-    val holidays by lazy { HolidayRepository(context, db) }
+    val holidays by lazy { HolidayRepository(context, db, settings) }
     val reminders by lazy { ReminderScheduler(context, this) }
     val todos by lazy {
         TodoRepository(db, gate, appScope, calendar = { holidays.table.value }) { ids ->
@@ -112,7 +122,7 @@ class AppContainer(
     val habits by lazy { HabitRepository(db, gate) }
     val health by lazy { HealthRepository(db, gate) }
     val food by lazy { FoodRepository(db, gate) }
-    val goal by lazy { GoalRepository(db, gate) }
+    val goal by lazy { GoalRepository(db, gate, onChanged = refreshWidget) }
     val weather by lazy { WeatherService(context, settings) }
     /** The AI editor helpers; tests bring their own gateway. */
     val ai by lazy { aiApi ?: AiService(settings) }
@@ -125,11 +135,16 @@ class AppContainer(
     val rollbackEngine by lazy { com.assetboard.data.ai.RollbackEngine(this, assistantUndo) }
     /** The phone calendars, for writing a todo day into its daily plan. */
     val calendar by lazy { CalendarExporter(context, settings) }
-    val updater by lazy { AppUpdater(context, settings, appScope) { backup.backupNow(BackupKind.AUTO) } }
+    private val updaterLazy = lazy { AppUpdater(context, settings, appScope) { backup.backupNow(BackupKind.AUTO) } }
+    val updater by updaterLazy
 
     private val _restoreGeneration = MutableStateFlow(0)
     /** Bumped after each successful restore: every tab returns to its home with fresh ViewModels. */
     val restoreGeneration: StateFlow<Int> = _restoreGeneration.asStateFlow()
+
+    private val _mergeGeneration = MutableStateFlow(0)
+    /** Bumped after each non-destructive sync merge so live ViewModels rebind to the new epoch in place. */
+    val mergeGeneration: StateFlow<Int> = _mergeGeneration.asStateFlow()
 
     private val _announcements = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
     /** Messages for the app shell, which outlives the screens that a restore rebuilds. */
@@ -144,7 +159,7 @@ class AppContainer(
         _announcements.resetReplayCache()
     }
 
-    val backup: BackupManager by lazy {
+    private val backupLazy = lazy {
         BackupManager(
             context, db, settings, gate, diary, notes, editors,
             calendar = { holidays.table.value },
@@ -152,19 +167,28 @@ class AppContainer(
             onRestored = {
                 profiles.raiseProfileEpoch(gate.epochNow())
                 _restoreGeneration.value++
+                if (enableRealTimeAutoBackup) backup.noteLocalChange(appScope)
                 appScope.launch { WidgetRefresh.all(context) }
             },
             profileId = profile.id,
             onLocalReplace = { account.noteLocalChange() },
+            onMerged = {
+                profiles.raiseProfileEpoch(gate.epochNow())
+                _mergeGeneration.value++
+                if (enableRealTimeAutoBackup) backup.noteLocalChange(appScope)
+                appScope.launch { WidgetRefresh.all(context) }
+            },
         )
     }
+    val backup: BackupManager by backupLazy
 
-    val account by lazy {
+    private val accountLazy = lazy {
         AccountManager(
             context, settings, profiles, profile, backup, appScope, onSwitchProfile,
             syncApi ?: com.assetboard.data.sync.SyncApi { settings.networkEnabled.value },
         )
     }
+    val account by accountLazy
 
     /**
      * Holds the gate and commits unsaved text before another profile's database is opened. The
@@ -184,12 +208,12 @@ class AppContainer(
 
     /** Flushes pending local auto-backup and cloud sync as soon as the app goes to background. */
     fun onAppBackground() {
-        if (enableRealTimeAutoBackup) backup.flushAutoBackup(appScope)
-        account.onBackground()
+        if (enableRealTimeAutoBackup && backupLazy.isInitialized()) backup.flushAutoBackup(appScope)
+        if (accountLazy.isInitialized()) account.onBackground()
     }
 
     fun close() {
-        account.close()
+        if (accountLazy.isInitialized()) account.close()
         appScope.cancel()
         runCatching { db.close() }
     }
@@ -224,31 +248,34 @@ class AssetBoardApp : Application() {
         // Before anything opens Room: moves the pre-account database to the first profile's name.
         profiles = ProfileStore(this)
         val active = profiles.active()
-        activeContainer = AppContainer(this, active, active.dbFile, profiles, ::switchAfterLogin).apply {
+        val initial = AppContainer(this, active, active.dbFile, profiles, ::switchAfterLogin).apply {
             enableRealTimeAutoBackup = true
         }
-        WidgetDay.schedule(this)
-        container.appScope.launch { runCatching { CrashLog.recordExitReasons(this@AssetBoardApp, container.settings) } }
-        val work = WorkManager.getInstance(this)
-        work.enqueueUniquePeriodicWork(
-            "daily-backup",
-            ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<BackupWorker>(1, TimeUnit.DAYS).build(),
-        )
-        work.enqueueUniquePeriodicWork(
-            "daily-maintenance",
-            ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<MaintenanceWorker>(1, TimeUnit.DAYS).build(),
-        )
-        // The sync schedule follows the user's interval (account.scheduleBackground).
-        // New modules start in the background; a failure there only affects that module.
-        container.appScope.launch {
-            runCatching { container.holidays.init() }
-            runCatching { container.reminders.onAppStart() }
+        activeContainer = initial
+        // Defer alarms, WorkManager registration, Keystore-backed AccountManager, and lazy modules
+        // off the main thread so cold start renders the first frame without eagerly materializing everything.
+        initial.appScope.launch {
+            runCatching { WidgetDay.schedule(this@AssetBoardApp) }
+            runCatching { CrashLog.recordExitReasons(this@AssetBoardApp, initial.settings) }
+            runCatching {
+                val work = WorkManager.getInstance(this@AssetBoardApp)
+                work.enqueueUniquePeriodicWork(
+                    "daily-backup",
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<BackupWorker>(1, TimeUnit.DAYS).build(),
+                )
+                work.enqueueUniquePeriodicWork(
+                    "daily-maintenance",
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<MaintenanceWorker>(1, TimeUnit.DAYS).build(),
+                )
+            }
+            runCatching { initial.holidays.init() }
+            runCatching { initial.reminders.onAppStart() }
             // Widgets placed by an older build get the profile key they did not carry.
             runCatching { WidgetRefresh.all(this@AssetBoardApp) }
+            runCatching { initial.account.onAppStart() }
         }
-        container.account.onAppStart()
     }
 
     /**
@@ -286,6 +313,7 @@ class AssetBoardApp : Application() {
             next.account.onAppStart()
             if (inForeground) next.account.onForeground()
             next.appScope.launch {
+                runCatching { next.holidays.init() }
                 runCatching { next.reminders.onAppStart() }
                 runCatching { WidgetRefresh.all(this@AssetBoardApp) }
                 // A profile reached by signing in should show its data now, not after the

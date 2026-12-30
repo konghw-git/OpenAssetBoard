@@ -16,10 +16,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
-import com.assetboard.data.NoteText
 import com.assetboard.domain.notes.NoteMarkdown
 import com.assetboard.domain.notes.NoteMarkdown.Kind
 import com.assetboard.domain.notes.NoteMarkdown.Line
+import com.assetboard.domain.notes.NoteTags
 
 /**
  * Live preview inside the one text field. Markers are only shown on the line the cursor is on,
@@ -95,7 +95,7 @@ class NoteBodyLook(
                     } else {
                         hide(line.markerStart, line.markerEnd)
                     }
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.CHECKLIST -> {
@@ -109,7 +109,7 @@ class NoteBodyLook(
                             textDecoration = if (line.checked) TextDecoration.LineThrough else null,
                         ),
                     )
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.BULLET -> {
@@ -120,13 +120,13 @@ class NoteBodyLook(
                         if (line.markerStart in chars.indices) chars[line.markerStart] = '•'
                         style(line.markerStart, line.markerStart + 1, SpanStyle(color = accent, fontWeight = FontWeight.Bold))
                     }
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.NUMBERED -> {
                     if (isTitle) title(line.start, line.end, ::style, ::para) else style(line.start, line.end, body)
                     style(line.markerStart, line.markerEnd, SpanStyle(color = accent, fontWeight = FontWeight.Medium))
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.QUOTE -> {
@@ -143,7 +143,7 @@ class NoteBodyLook(
                         // Keep the marker's width: the editor draws the quote bar in that space.
                         spaces(line.markerStart, line.markerEnd)
                     }
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.DIVIDER -> {
@@ -173,7 +173,7 @@ class NoteBodyLook(
                         SpanStyle(fontSize = bodySize * 0.92f, fontWeight = FontWeight.SemiBold, color = textColor),
                     )
                     tablePipes(source, line, faintColor, ::style)
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.TABLE_SEP -> {
@@ -194,12 +194,12 @@ class NoteBodyLook(
                         SpanStyle(fontSize = bodySize * 0.92f, color = textColor),
                     )
                     tablePipes(source, line, faintColor, ::style)
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
                 Kind.PARAGRAPH -> {
                     if (isTitle) title(line.start, line.end, ::style, ::para) else style(line.start, line.end, body)
-                    inline(line, active, ::style, ::hide)
+                    inline(chars, line, active, ::style, ::hide)
                     tags(source, line, ::style)
                 }
             }
@@ -212,8 +212,20 @@ class NoteBodyLook(
         return TransformedText(styled, OffsetMapping.Identity)
     }
 
-    private fun inline(line: Line, active: Boolean, style: (Int, Int, SpanStyle) -> Unit, hide: (Int, Int) -> Unit) {
-        for (mark in NoteMarkdown.inlineMarks(doc.text, line)) {
+    private fun inline(
+        chars: CharArray,
+        line: Line,
+        active: Boolean,
+        style: (Int, Int, SpanStyle) -> Unit,
+        hide: (Int, Int) -> Unit,
+    ) {
+        val marks = NoteMarkdown.inlineMarks(doc.text, line)
+        val codeRanges = marks.filter { it.kind == NoteMarkdown.Inline.CODE }.map { it.openStart until it.closeEnd }
+        for (mark in marks) {
+            if (mark.kind == NoteMarkdown.Inline.LINK && mark.openStart > line.start && doc.text[mark.openStart - 1] == '!') {
+                // Markdown image `![alt](url)`: handled cleanly below without leaving a stray `!`.
+                continue
+            }
             val span = when (mark.kind) {
                 NoteMarkdown.Inline.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
                 NoteMarkdown.Inline.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
@@ -231,6 +243,33 @@ class NoteBodyLook(
                 hide(mark.closeStart, mark.closeEnd)
             }
         }
+        val from = line.contentStart.coerceIn(0, doc.text.length)
+        val to = line.end.coerceIn(from, doc.text.length)
+        if (from < to && "![" in doc.text.substring(from, to)) {
+            for (m in IMAGE.findAll(doc.text.substring(from, to))) {
+                val openStart = from + m.range.first
+                val closeEnd = from + m.range.last + 1
+                if (codeRanges.any { openStart < it.last + 1 && closeEnd > it.first }) continue
+                val altGroup = m.groups[1]!!
+                val altStart = from + altGroup.range.first
+                val altEnd = if (altGroup.range.isEmpty()) altStart else from + altGroup.range.last + 1
+                if (active) {
+                    val marker = SpanStyle(color = faintColor, fontSize = bodySize * 0.82f)
+                    style(openStart, altStart, marker)
+                    if (altStart < altEnd) style(altStart, altEnd, SpanStyle(color = mutedColor, fontWeight = FontWeight.Medium))
+                    style(altEnd, closeEnd, marker)
+                } else if (altStart < altEnd) {
+                    hide(openStart, altStart)
+                    style(altStart, altEnd, SpanStyle(color = mutedColor, background = codeBackground, fontWeight = FontWeight.Medium))
+                    hide(altEnd, closeEnd)
+                } else if (closeEnd - openStart >= 2) {
+                    chars[openStart] = '图'
+                    chars[openStart + 1] = '片'
+                    style(openStart, openStart + 2, SpanStyle(color = mutedColor, background = codeBackground, fontWeight = FontWeight.Medium))
+                    hide(openStart + 2, closeEnd)
+                }
+            }
+        }
     }
 
     private fun tablePipes(source: String, line: Line, pipeColor: Color, style: (Int, Int, SpanStyle) -> Unit) {
@@ -245,11 +284,8 @@ class NoteBodyLook(
     }
 
     private fun tags(source: String, line: Line, style: (Int, Int, SpanStyle) -> Unit) {
-        val from = line.contentStart.coerceIn(0, source.length)
-        val to = line.end.coerceIn(from, source.length)
-        if (from >= to || '#' !in line.raw) return
-        for (m in NoteText.TAG.findAll(source.substring(from, to))) {
-            style(from + m.range.first, from + m.range.last + 1, SpanStyle(color = accent, fontWeight = FontWeight.Medium))
+        for ((range, _) in NoteTags.validTagsInLine(source, line)) {
+            style(range.first, range.last + 1, SpanStyle(color = accent, fontWeight = FontWeight.Medium))
         }
     }
 
@@ -311,6 +347,7 @@ class NoteBodyLook(
     private companion object {
         /** Zero width, no line-break opportunity: hidden syntax keeps offsets and word wrapping. */
         const val ZERO = '⁠'
+        val IMAGE = Regex("""!\[([^\]\n]*)\]\(([^)\n]+)\)""")
         val QUOTE_INDENT = TextIndent(firstLine = 0.sp, restLine = 14.sp)
         val CODE_INDENT = TextIndent(firstLine = 10.sp, restLine = 10.sp)
         val TABLE_INDENT = TextIndent(firstLine = 8.sp, restLine = 8.sp)

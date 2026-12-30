@@ -79,13 +79,17 @@ class WriteGate(
      */
     fun ensureEpochAtLeast(value: Long) {
         val previous = epochNow()
-        // Older builds tagged drafts with the current session's epoch. Accept that last session
-        // on upgrade; a new database must never inherit drafts left behind by another file.
-        db.openHelper.writableDatabase.execSQL(
-            "INSERT OR IGNORE INTO app_meta(`key`, value) VALUES(?, ?)",
-            arrayOf(KEY_REPLACED_AT_EPOCH, (if (previous == 0L) value else previous).toString()),
-        )
-        cachedReplacedAtEpoch = null
+        val hasReplaced = cachedReplacedAtEpoch != null ||
+            db.openHelper.readableDatabase.query("SELECT value FROM app_meta WHERE `key` = '$KEY_REPLACED_AT_EPOCH'").use { it.moveToFirst() }
+        if (!hasReplaced) {
+            // Older builds tagged drafts with the current session's epoch. Accept that last session
+            // on upgrade; a new database must never inherit drafts left behind by another file.
+            db.openHelper.writableDatabase.execSQL(
+                "INSERT OR IGNORE INTO app_meta(`key`, value) VALUES(?, ?)",
+                arrayOf(KEY_REPLACED_AT_EPOCH, (if (previous == 0L) value else previous).toString()),
+            )
+            cachedReplacedAtEpoch = null
+        }
         if (previous >= value) return
         db.openHelper.writableDatabase.execSQL(
             "INSERT OR REPLACE INTO app_meta(`key`, value) VALUES(?, ?)",
@@ -94,7 +98,7 @@ class WriteGate(
         cachedEpoch = value
     }
 
-    private fun replacedAtEpochNow(): Long {
+    internal fun replacedAtEpochNow(): Long {
         cachedReplacedAtEpoch?.let { return it }
         val value = db.openHelper.readableDatabase.query("SELECT value FROM app_meta WHERE `key` = '$KEY_REPLACED_AT_EPOCH'").use { c ->
             if (c.moveToFirst()) c.getString(0).toLongOrNull() else null
@@ -141,14 +145,17 @@ class WriteGate(
 
     private fun observeStoredStamps() {
         val tables = listOf(
-            "account_groups", "accounts", "snapshots", "valuations", "snapshot_items", "flows",
+            "account_groups", "bill_categories", "accounts", "snapshots", "valuations", "snapshot_items", "flows",
             "todo_lists", "todo_sections", "todos", "checklist_items", "diary_entries", "diary_drafts",
             "habit_checks", "habits", "health_profile", "body_measurements", "food_entries", "note_topics",
             "notes", "note_sources", "note_drafts", "countdowns",
         )
         val queries = tables.map { "SELECT MAX(changed_at) AS stamp FROM `$it`" } +
             listOf("todos", "diary_entries", "notes", "countdowns").map { "SELECT MAX(state_at) AS stamp FROM `$it`" } +
-            listOf("SELECT MAX(deleted_at) AS stamp FROM tombstones", "SELECT CAST(value AS INTEGER) AS stamp FROM app_meta WHERE `key` = 'net_worth_goal_at'")
+            listOf(
+                "SELECT MAX(deleted_at) AS stamp FROM tombstones",
+                "SELECT CAST(value AS INTEGER) AS stamp FROM app_meta WHERE `key` IN ('net_worth_goal_at', 'currency_at')",
+            )
         db.openHelper.readableDatabase.query("SELECT MAX(stamp) FROM (${queries.joinToString(" UNION ALL ")})").use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) ChangeStamps.observe(cursor.getLong(0))
         }

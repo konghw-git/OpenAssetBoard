@@ -6,7 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -106,6 +106,7 @@ class ReorderState internal constructor(
     private var lastSlot = 0f
     private var grabY = 0f
     private var travelled = 0f
+    private var crossedSlop = false
     private var moved = false
     /** The layout a move was made on: the next move waits for the one that shows it. */
     private var movedOn: LazyListLayoutInfo? = null
@@ -116,6 +117,7 @@ class ReorderState internal constructor(
     val offset: Float
         get() {
             val key = dragging ?: return 0f
+            if (!crossedSlop) return travel
             val slot = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.toFloat() ?: lastSlot
             return startSlot + travel - slot
         }
@@ -147,6 +149,7 @@ class ReorderState internal constructor(
         travel = 0f
         grabY = point.y
         travelled = 0f
+        crossedSlop = false
         moved = false
         movedOn = null
         nestOffset = 0f
@@ -158,9 +161,18 @@ class ReorderState internal constructor(
     }
 
     internal fun drag(dx: Float, dy: Float) {
-        if (dragging == null) return
+        val key = dragging ?: return
         travel += dy
         travelled += abs(dx) + abs(dy)
+        if (!crossedSlop) {
+            if (travelled < slop) return
+            crossedSlop = true
+            // Calibrate startSlot from the current post-fold / post-editor-close layout offset
+            // so height changes caused by onStart never look like downward finger travel.
+            val currentSlot = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.toFloat() ?: lastSlot
+            startSlot = currentSlot
+            lastSlot = currentSlot
+        }
         if (onNest != null) {
             // Up or down takes the slide back: only a sideways move goes into the row above.
             val back = if (abs(dy) > abs(dx)) abs(dy) * 0.6f else 0f
@@ -178,6 +190,7 @@ class ReorderState internal constructor(
         val from = offset
         dragging = null
         travel = 0f
+        crossedSlop = false
         nestOffset = 0f
         nestInto = null
         released = key
@@ -263,6 +276,7 @@ class ReorderState internal constructor(
         while (scope.isActive) {
             withFrameNanos { }
             val key = dragging ?: return
+            if (!crossedSlop) continue
             val info = list.layoutInfo
             val me = info.visibleItemsInfo.firstOrNull { it.key == key } ?: continue
             lastSlot = me.offset.toFloat()
@@ -382,15 +396,31 @@ private val NestMax = 72.dp
 /** Long press [key]'s row to pick it up and drag it. */
 fun Modifier.reorderable(state: ReorderState, key: Any, enabled: Boolean = true): Modifier =
     if (!enabled) this else pointerInput(state, key) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { state.start(key, it) },
-            onDrag = { change, amount ->
-                change.consume()
-                state.drag(amount.x, amount.y)
-            },
-            onDragEnd = { state.end() },
-            onDragCancel = { state.end(cancelled = true) },
-        )
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            state.start(key, held.position)
+            var finished = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == held.id } ?: break
+                    if (change.isConsumed) break
+                    event.changes.forEach { if (it.id != held.id) it.consume() }
+                    if (!change.pressed) {
+                        finished = change.previousPressed
+                        change.consume()
+                        break
+                    }
+                    val delta = change.positionChange()
+                    change.consume()
+                    if (delta != Offset.Zero) state.drag(delta.x, delta.y)
+                }
+                state.end(cancelled = !finished)
+            } finally {
+                if (state.dragging == key) state.end(cancelled = true)
+            }
+        }
     }
 
 /** Press and drag [key]'s dedicated handle to reorder it immediately without waiting for a long press. */
@@ -406,6 +436,7 @@ fun Modifier.reorderableHandle(state: ReorderState, key: Any, enabled: Boolean =
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (change.isConsumed) break
+                    event.changes.forEach { if (it.id != down.id) it.consume() }
                     if (!change.pressed) {
                         finished = change.previousPressed
                         change.consume()

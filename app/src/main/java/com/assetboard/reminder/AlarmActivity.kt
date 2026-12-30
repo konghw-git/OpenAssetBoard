@@ -7,8 +7,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +26,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.domain.Dates
 import com.assetboard.ui.theme.AssetBoardTheme
 import kotlinx.coroutines.delay
@@ -51,6 +53,7 @@ class AlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -69,12 +72,20 @@ class AlarmActivity : ComponentActivity() {
             finish()
         }
         setContent {
-            val theme by container.settings.themeMode.collectAsState()
-            AssetBoardTheme(theme, upIsRed = true) {
+            val theme by container.settings.themeMode.collectAsStateWithLifecycle()
+            val upIsRed by container.settings.upIsRed.collectAsStateWithLifecycle()
+            AssetBoardTheme(theme, upIsRed = upIsRed) {
                 val testing = shown?.first?.id == ReminderScheduler.TEST_ID
                 val stop = { act(ReminderActionReceiver.STOP) }
-                BackHandler(enabled = testing, onBack = stop)
-                AlarmContent(shown?.second.orEmpty(), testing, onDone = { act(ReminderActionReceiver.COMPLETE) }, onSnooze = { act(ReminderActionReceiver.SNOOZE_10) }, onStop = stop)
+                val snooze = { act(ReminderActionReceiver.SNOOZE_10) }
+                BackHandler(onBack = if (testing) stop else snooze)
+                AlarmContent(
+                    title = shown?.second.orEmpty(),
+                    testing = testing,
+                    onDone = { act(ReminderActionReceiver.COMPLETE) },
+                    onSnooze = snooze,
+                    onStop = stop,
+                )
             }
         }
     }
@@ -128,7 +139,7 @@ class AlarmActivity : ComponentActivity() {
 private fun AlarmContent(title: String, testing: Boolean, onDone: () -> Unit, onSnooze: () -> Unit, onStop: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxSize().background(cs.primaryContainer).padding(32.dp),
+        Modifier.fillMaxSize().background(cs.primaryContainer).safeDrawingPadding().padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

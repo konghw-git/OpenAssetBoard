@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.BuildConfig
 import com.assetboard.data.net.AppUpdater
@@ -88,6 +92,17 @@ fun UpdatePrompt() {
     if (!show) return
     val state by updater.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canInstall by remember(updater) { mutableStateOf(updater.canInstall()) }
+    DisposableEffect(lifecycleOwner, updater) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstall = updater.canInstall()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val cs = MaterialTheme.colorScheme
     val openPage: (Release?) -> Unit = { r ->
         val url = r?.page ?: "https://github.com/${BuildConfig.UPDATE_REPO}/releases/latest"
@@ -109,7 +124,7 @@ fun UpdatePrompt() {
                 style = MaterialTheme.typography.titleLarge,
             )
         },
-        text = { UpdateBody(s, updater) },
+        text = { UpdateBody(s, updater, canInstall) },
         confirmButton = {
             Column(
                 Modifier.fillMaxWidth(),
@@ -151,7 +166,7 @@ fun UpdatePrompt() {
                             }
                         }
                     } else {
-                        UpdatePrimaryButton(if (updater.canInstall()) "安装" else "去允许安装") {
+                        UpdatePrimaryButton(if (canInstall) "安装更新" else "去允许安装") {
                             updater.install(s.file)
                         }
                         TextButton(onClick = updater::dismiss) {
@@ -206,7 +221,7 @@ private fun UpdatePrimaryButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun UpdateBody(s: UpdateState, updater: AppUpdater) {
+private fun UpdateBody(s: UpdateState, updater: AppUpdater, canInstall: Boolean) {
     val cs = MaterialTheme.colorScheme
     val current = updater.currentVersion
     when (s) {
@@ -277,7 +292,7 @@ private fun UpdateBody(s: UpdateState, updater: AppUpdater) {
             Text("安装包已校验：是本应用、版本更新、签名一致。")
             Text(
                 "安装前会先备份一次（已设置备份目录时），再打开系统的安装界面。" +
-                    if (!updater.canInstall()) "\n\n第一次需要在系统页面里允许本应用「安装未知应用」，允许后返回再点安装。" else "",
+                    if (!canInstall) "\n\n第一次需要在系统页面里允许本应用「安装未知应用」，允许后返回即可直接点击「安装更新」。" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )

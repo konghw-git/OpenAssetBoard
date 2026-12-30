@@ -1,6 +1,6 @@
 # 同步合并语义与不变量
 
-适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 19` / `schemaVersion = 17`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
+适用范围：Android 多设备记录级 LWW 合并（当前格式 `formatVersion = 20` / `schemaVersion = 18`，实现位于 `data/ChangeStamps.kt`、`data/sync/Merge.kt`、`data/sync/MergeWriter.kt`、`data/sync/CanonicalJson.kt`）。Web 端自 `v1.5.6` 起为只读资产看板，不写入云端也不参与合并。
 
 ---
 
@@ -35,40 +35,41 @@
 | `diaryEntries` | `weather`, `tempMin`, `tempMax`, `city`, `lat`, `lon`, `weatherAt`, `weatherRev` | 写天气不抢正文；`mood` 属内容字段 |
 | `notes` | `reviewedAt`, `pinned` | 查阅/置顶不抢正文 |
 | `todos` | `remindedPeriod`, `snoozeAt` | 提醒投递/推迟不抢任务版本 |
-| `countdowns` | `pinned` | 置顶不抢内容 |
+| `countdowns` | `pinned`, `remindedTarget` | 置顶与提醒投递标记不抢内容 |
 
-- 其余 18 张同步表无状态戳，整行共用内容戳。软删标记（`deletedAt`/`deleteBatch`/`removedOn`）属于内容字段；`bodyRev`/`revision`/`stateSeq` 为并发计数器，不参与 LWW 比较。
-- 顶层 `netWorthGoal` 伴随 `netWorthGoalAt` + `netWorthGoalChangeId`；清空目标（值置 `null`）同样保留并推进戳。
-- 批量整写操作（`habits` 更新、分组/清单/分区/主题重排等）写回前先逐行 diff，无变化不推戳。
+- 其余 19 张同步表无状态戳，整行共用内容戳。软删标记（`deletedAt`/`deleteBatch`/`removedOn`）与隐藏标记（`billCategories.hidden`）属于内容字段；`bodyRev`/`revision`/`stateSeq` 为并发计数器，不参与 LWW 比较。
+- 顶层 `netWorthGoal` 伴随 `netWorthGoalAt` + `netWorthGoalChangeId`（清空目标置 `null` 同样保留并推进戳）；顶层展示货币 `currencyCode` 伴随 `currencyAt` + `currencyChangeId`。
+- 批量整写操作（`habits` / `billCategories` 更新、分组/清单/分区/主题重排等）写回前先逐行 diff，无变化不推戳。
 
 ### 1.3 全表矩阵
 
-Room 共 26 表 = 22 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 外的键）。设备本地表不进快照、不写墓碑、不参与合并。
+Room 共 27 表 = 23 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备本地表（`holidays`、`holiday_years`、`app_meta` 除 `net_worth_goal` 与 `currency_code` 相关键外的键）。设备本地表不进快照、不写墓碑、不参与合并。
 
 | # | 备份字段 | rowKey 尾段 | 外键动作 | 自然键 | 旧版回填 `changedAt` 源（取 max） |
 |---|---|---|---|---|---|
 | 1 | `groups` | `id` | — | 无 | `0` |
-| 2 | `accounts` | `id` | `groupId` RESTRICT | 无 | `createdAt` |
-| 3 | `snapshots` | `id` | — | `at` | `at` |
-| 4 | `valuations` | `id` | `accountId` RESTRICT；`snapshotId` CASCADE | `(accountId, at)` | `max(at, createdAt)` |
-| 5 | `snapshotItems` | `snapshotId\|accountId` | `snapshotId`/`valuationId` CASCADE；`accountId` RESTRICT | 同主键 | 随父 `snapshot.at` |
-| 6 | `flows` | `id` | `from`/`to` RESTRICT | 无 | `max(at, createdAt)` |
-| 7 | `todoLists` | `id` | — | 无 | `max(archivedAt, createdAt, deletedAt)` |
-| 8 | `todoSections` | `id` | `listId` CASCADE | 无 | `deletedAt ?? 0` |
-| 9 | `todos` | `id` | `listId`/`sectionId`/`repeatSourceId` SET_NULL | 完成记录 `(repeatSourceId, planDate)` | `max(created, completed, deleted, snooze, repeatEnded)`；`stateAt = snoozeAt ?? 0` |
-| 10 | `checklistItems` | `id` | `todoId` CASCADE | 无 | 随父 `todo` 戳 |
-| 11 | `diaryEntries` | `id` | — | `date`（仅未删） | `max(created, updated, deleted)`；`stateAt = weatherAt ?? 0` |
-| 12 | `diaryDrafts` | `id` | `diaryId` SET_NULL | 无 | `createdAt` |
-| 13 | `habitChecks` | `date\|habit` | — | 同主键 | `checkedAt` |
-| 14 | `habits` | `key` | — | `key` | `(removedOn ?? addedOn)` 零点 |
-| 15 | `healthProfile` | `self` | — | `self`（单行） | `updatedAt` |
-| 16 | `bodyMeasurements` | `id` | — | `date` | `max(measuredAt, createdAt, updatedAt)` |
-| 17 | `foodEntries` | `id` | — | 无 | `max(eatenAt, createdAt, updatedAt)` |
-| 18 | `noteTopics` | `id` | — | `name`（trim + 忽略大小写，仅未删） | `createdAt` |
-| 19 | `notes` | `id` | `topicId` SET_NULL | 无 | `max(created, updated, deleted)`；`stateAt = reviewedAt ?? 0` |
-| 20 | `noteSources` | `noteId\|kind\|ref` | `noteId` CASCADE | 同主键 | `createdAt` |
-| 21 | `noteDrafts` | `id` | `noteId` SET_NULL | 无 | `createdAt` |
-| 22 | `countdowns` | `id` | — | 无 | `max(createdAt, updatedAt)` |
+| 2 | `billCategories` | `key` | — | `key` | `0`（format 20 新增，空表表示内置默认分类） |
+| 3 | `accounts` | `id` | `groupId` RESTRICT | 无 | `createdAt` |
+| 4 | `snapshots` | `id` | — | `at` | `at` |
+| 5 | `valuations` | `id` | `accountId` RESTRICT；`snapshotId` CASCADE | `(accountId, at)` | `max(at, createdAt)` |
+| 6 | `snapshotItems` | `snapshotId\|accountId` | `snapshotId`/`valuationId` CASCADE；`accountId` RESTRICT | 同主键 | 随父 `snapshot.at` |
+| 7 | `flows` | `id` | `from`/`to` RESTRICT | 无 | `max(at, createdAt)` |
+| 8 | `todoLists` | `id` | — | 无 | `max(archivedAt, createdAt, deletedAt)` |
+| 9 | `todoSections` | `id` | `listId` CASCADE | 无 | `deletedAt ?? 0` |
+| 10 | `todos` | `id` | `listId`/`sectionId`/`repeatSourceId` SET_NULL | 完成记录 `(repeatSourceId, planDate)` | `max(created, completed, deleted, snooze, repeatEnded)`；`stateAt = snoozeAt ?? 0` |
+| 11 | `checklistItems` | `id` | `todoId` CASCADE | 无 | 随父 `todo` 戳 |
+| 12 | `diaryEntries` | `id` | — | `date`（仅未删） | `max(created, updated, deleted)`；`stateAt = weatherAt ?? 0` |
+| 13 | `diaryDrafts` | `id` | `diaryId` SET_NULL | 无 | `createdAt` |
+| 14 | `habitChecks` | `date\|habit` | — | 同主键 | `checkedAt` |
+| 15 | `habits` | `key` | — | `key` | `(removedOn ?? addedOn)` 零点 |
+| 16 | `healthProfile` | `self` | — | `self`（单行） | `updatedAt` |
+| 17 | `bodyMeasurements` | `id` | — | `date` | `max(measuredAt, createdAt, updatedAt)` |
+| 18 | `foodEntries` | `id` | — | 无 | `max(eatenAt, createdAt, updatedAt)` |
+| 19 | `noteTopics` | `id` | — | `name`（trim + 忽略大小写，仅未删） | `createdAt` |
+| 20 | `notes` | `id` | `topicId` SET_NULL | 无 | `max(created, updated, deleted)`；`stateAt = reviewedAt ?? 0` |
+| 21 | `noteSources` | `noteId\|kind\|ref` | `noteId` CASCADE | 同主键 | `createdAt` |
+| 22 | `noteDrafts` | `id` | `noteId` SET_NULL | 无 | `createdAt` |
+| 23 | `countdowns` | `id` | — | 无 | `max(createdAt, updatedAt)` |
 
 默认账户分组使用固定 ID（首次初始化版本 `(0, seed)`），用户编辑与删除优先；旧版随机 ID 生成的整批默认模板若与标准模板重复且无账户（含停用账户）引用，合并时写派生墓碑去重。
 
@@ -87,7 +88,7 @@ Room 共 26 表 = 22 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 
 ### 2.2 其余表 → 历史与副本
 
-其余 20 张表的败者不建冲突表，由服务端历史版本（`GET /v1/sync/revisions`）与 Android 合并前本地副本（`asset-board-presync.json`）兜底，并在界面以调整计数告知。
+其余 21 张表的败者不建冲突表，由服务端历史版本（`GET /v1/sync/revisions`）与 Android 合并前本地副本（`asset-board-presync.json`）兜底，并在界面以调整计数告知。
 
 ---
 
@@ -102,6 +103,7 @@ Room 共 26 表 = 22 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 | `bodyMeasurements` | `date` | 否 | 墓碑 + 历史/副本 |
 | `habitChecks` | `(date, habit)` | 否 | 墓碑 + 历史/副本 |
 | `habits` | `key` | 否 | 墓碑 + 历史/副本 |
+| `billCategories` | `key` | 否 | 墓碑 + 历史/副本 |
 | `snapshots` | `at` | 否 | 盘点组原子去重（R8） |
 | `valuations` | `(accountId, at)` | 否 | 墓碑 + 历史/副本 |
 | `snapshotItems` | `(snapshotId, accountId)` | 否 | 随盘点组 |
@@ -164,6 +166,7 @@ Room 共 26 表 = 22 张同步表 + 1 张 `tombstones` 墓碑表 + 3 张设备�
 | `diaryEntries` / `notes` | purge 物理删 | 保留原 `deletedAt` 写墓碑；草稿 `SET_NULL` 留存 |
 | `habitChecks` | 取消打卡 / `deleteChecksOf` | 物理删写墓碑（否则取消打卡无法同步） |
 | `habits` | 无打卡记录直接硬删；有打卡则设 `removedOn`（软标记走内容戳） | 硬删时连同被删 checks 写墓碑 |
+| `billCategories` | 自定义分类硬删写墓碑；内置分类隐藏设 `hidden=true`（内容戳） | 历史流水遇未知分类键兜底显示为「其他」 |
 | `healthProfile` | 覆盖保存不写墓碑；显式删除档案写 `healthProfile#self` 墓碑（format 17） | 单行自然键 `self` |
 | `bodyMeasurements` / `foodEntries` / `countdowns` / `noteTopics` | 显式删除（同日覆盖体测属同行更新不写墓碑） | 逐行墓碑；删主题时笔记 `topicId` 置空推内容戳 |
 | `netWorthGoal` | 清空目标置 `null` 并推进 `netWorthGoalAt/ChangeId` | 不用墓碑（`null` 为合法带戳值） |
@@ -215,7 +218,7 @@ merge(a, b) -> (merged, adjustments[])
 
 ### 6.1 Room 迁移 14→15 与旧格式回填
 
-- `MIGRATION_14_15` 为当时的 24 张同步表增加 `changed_at`/`change_id`（4 张状态表加 `state_at`/`state_id`），新增 `tombstones` 表与 `net_worth_goal_at`/`net_worth_goal_change_id` 元数据键；`MIGRATION_15_16` 删除已下线的 `weekly_drafts` / `weekly_reviews` 表，并清理 `note_sources` 中 `kind = 'WEEK'` 及对应墓碑；
+- `MIGRATION_14_15` 为当时的 24 张同步表增加 `changed_at`/`change_id`（4 张状态表加 `state_at`/`state_id`），新增 `tombstones` 表与 `net_worth_goal_at`/`net_worth_goal_change_id` 元数据键；`MIGRATION_15_16` 删除已下线的 `weekly_drafts` / `weekly_reviews` 表，并清理 `note_sources` 中 `kind = 'WEEK'` 及对应墓碑；`MIGRATION_16_17` 增加待办与检查项编辑/打勾时间戳；`MIGRATION_17_18` 新增 `bill_categories` 同步表、`food_entries.energy_unrecorded`、`countdowns` 农历与提前提醒字段及 `currency_code` 同步元数据键；
 - `changed_at` 按 §1.3 末列取各时间字段最大值回填，`change_id`/`state_id` 对除戳列外的全部字段做确定性哈希，加 `legacy:` 前缀；
 - 解析 format 1–15 旧备份执行同款 `legacy:` 回填，解析 format 1–17 旧备份自动剥离已下线的周复盘字段、来源与墓碑，合并引擎同步忽略遗留周复盘表与墓碑，升级端首次同步自然收敛。
 

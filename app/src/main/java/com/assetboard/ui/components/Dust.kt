@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -36,9 +38,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -52,6 +56,7 @@ class DustState {
     /** Keys whose card is dust now; each leaves when its burst ends or its row comes back. */
     private val hidden = mutableStateMapOf<Any, Burst>()
     private val targets = HashMap<Any, Target>()
+    @Volatile internal var reducedMotion: Boolean = false
 
     internal class Target(val layer: GraphicsLayer) {
         var coords: LayoutCoordinates? = null
@@ -81,6 +86,7 @@ class DustState {
      * than over a card still whole.
      */
     suspend fun dissolve(keys: Collection<Any>, direction: Float = -1f, cell: Float = 9f) {
+        if (reducedMotion) return
         var any = false
         for (key in keys) {
             val t = targets[key] ?: continue
@@ -93,7 +99,8 @@ class DustState {
                 continue
             }
             if (image.width == 0 || image.height == 0) continue
-            start(Burst(key, image, c.positionInRoot(), particles(image.width, image.height, cell, direction), cell))
+            val effectiveCell = effectiveCellSize(image.width, image.height, cell)
+            start(Burst(key, image, c.positionInRoot(), particles(image.width, image.height, effectiveCell, direction), effectiveCell))
             any = true
         }
         if (any) delay(HOLD_MS)
@@ -129,7 +136,17 @@ private const val JITTER = 0.14f
 private const val LIFE_MIN = 0.45f
 private const val LIFE_MAX = 0.75f
 private const val HOLD_MS = 300L
+private const val MAX_PARTICLES = 900
 internal const val DUST_SECONDS = SWEEP + JITTER + LIFE_MAX
+
+internal fun effectiveCellSize(w: Int, h: Int, minCell: Float = 9f, maxParticles: Int = MAX_PARTICLES): Float {
+    if (w <= 0 || h <= 0) return minCell
+    var cell = max(minCell, ceil(sqrt((w.toDouble() * h.toDouble()) / maxParticles)).toFloat())
+    while (max(1, (w / cell).toInt()) * max(1, (h / cell).toInt()) > maxParticles) {
+        cell += 1f
+    }
+    return cell
+}
 
 private fun particles(w: Int, h: Int, cell: Float, direction: Float): FloatArray {
     val cols = max(1, (w / cell).toInt())
@@ -156,6 +173,8 @@ private fun particles(w: Int, h: Int, cell: Float, direction: Float): FloatArray
 /** The overlay that draws every burst; place it above the app's content. It takes no touches. */
 @Composable
 fun DustHost(state: DustState, modifier: Modifier = Modifier) {
+    val reduced = rememberReducedMotion()
+    SideEffect { state.reducedMotion = reduced }
     var frame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(state) {
         while (true) {
@@ -214,16 +233,21 @@ fun DustHost(state: DustState, modifier: Modifier = Modifier) {
  */
 fun Modifier.dissolvable(key: Any): Modifier = composed {
     val dust = LocalDust.current ?: return@composed this
+    val reduced = rememberReducedMotion()
+    SideEffect { dust.reducedMotion = reduced }
+    if (reduced) return@composed this
     val layer = rememberGraphicsLayer()
     val target = remember(layer) { DustState.Target(layer) }
+    val isCardHidden by remember(dust, key) { derivedStateOf { dust.isHidden(key) } }
     DisposableEffect(dust, key, target) {
         dust.register(key, target)
         onDispose { dust.unregister(key, target) }
     }
     this
         .onGloballyPositioned { target.coords = it }
-        .graphicsLayer { alpha = if (dust.isHidden(key)) 0f else 1f }
+        .graphicsLayer { alpha = if (isCardHidden) 0f else 1f }
         .drawWithContent {
+            if (isCardHidden) return@drawWithContent
             layer.record { this@drawWithContent.drawContent() }
             drawLayer(layer)
         }

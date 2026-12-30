@@ -1,6 +1,7 @@
 package com.assetboard.domain
 
 import com.assetboard.data.Account
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.FlowKind
 import com.assetboard.data.MoneyFlow
 import java.time.Instant
@@ -42,12 +43,55 @@ object Bills {
         BillCategory("other_in", "其他", true),
     )
 
-    fun categories(income: Boolean): List<BillCategory> = if (income) this.income else expense
+    fun categories(income: Boolean, custom: List<BillCategoryRow> = emptyList()): List<BillCategory> {
+        if (custom.isEmpty()) return if (income) this.income else expense
+        val builtIn = if (income) this.income else expense
+        val customSide = custom.filter { it.income == income }
+        if (customSide.isEmpty()) return builtIn
+        val byKey = customSide.associateBy { it.key }
+        val merged = buildList {
+            builtIn.forEachIndexed { idx, c ->
+                val row = byKey[c.key]
+                if (row == null) add(Triple(c, false, idx))
+                else add(Triple(BillCategory(row.key, row.label, income), row.hidden, row.sortOrder))
+            }
+            customSide.filter { row -> builtIn.none { it.key == row.key } }.forEach { row ->
+                add(Triple(BillCategory(row.key, row.label, income), row.hidden, row.sortOrder))
+            }
+        }
+        val visible = merged.filter { !it.second }.sortedBy { it.third }.map { it.first }
+        return visible.ifEmpty { listOf(builtIn.last()) }
+    }
 
-    fun category(key: String?, income: Boolean): BillCategory =
-        categories(income).let { list -> list.firstOrNull { it.key == key } ?: list.last() }
+    /** Encodes an income refund/reimbursement category that offsets a specific expense category (e.g. `refund:shopping`). */
+    fun encodeOffsetCategory(incomeKey: String, expenseTargetKey: String?): String {
+        val base = baseCategoryKey(incomeKey)?.ifBlank { "refund" } ?: "refund"
+        val target = expenseTargetKey?.trim()?.takeIf { it.isNotEmpty() && ':' !in it } ?: return base
+        return "$base:$target"
+    }
 
-    fun category(f: MoneyFlow): BillCategory = category(f.category, f.kind == FlowKind.INCOME)
+    fun baseCategoryKey(key: String?): String? = key?.substringBefore(':')?.takeIf { it.isNotBlank() }
+
+    fun offsetTargetKey(key: String?): String? =
+        key?.takeIf { ':' in it }?.substringAfter(':')?.takeIf { it.isNotBlank() }
+
+    fun offsetTargetKey(f: MoneyFlow): String? =
+        if (f.kind == FlowKind.INCOME) offsetTargetKey(f.category) else null
+
+    fun category(key: String?, income: Boolean, custom: List<BillCategoryRow> = emptyList()): BillCategory {
+        val baseKey = baseCategoryKey(key)
+        val builtIn = if (income) this.income else expense
+        custom.firstOrNull { it.income == income && it.key == baseKey }?.let {
+            return BillCategory(it.key, it.label, income)
+        }
+        return builtIn.firstOrNull { it.key == baseKey } ?: builtIn.last()
+    }
+
+    fun category(f: MoneyFlow, custom: List<BillCategoryRow> = emptyList()): BillCategory =
+        category(f.category, f.kind == FlowKind.INCOME, custom)
+
+    fun offsetTargetCategory(f: MoneyFlow, custom: List<BillCategoryRow> = emptyList()): BillCategory? =
+        offsetTargetKey(f)?.let { targetKey -> category(targetKey, income = false, custom = custom) }
 
     /** The one account a bill moves. */
     fun accountOf(f: MoneyFlow): String? = if (f.kind == FlowKind.INCOME) f.toAccountId else f.fromAccountId
@@ -93,8 +137,12 @@ object Bills {
             .map { it.key }
 
     data class Day(val date: LocalDate, val bills: List<MoneyFlow>) {
-        val expense = bills.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
-        val income = bills.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount }
+        private val grossExpense = bills.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
+        private val normalIncome = bills.filter { it.kind == FlowKind.INCOME && offsetTargetKey(it) == null }.sumOf { it.amount }
+        private val offsetIncome = bills.filter { it.kind == FlowKind.INCOME && offsetTargetKey(it) != null }.sumOf { it.amount }
+        private val appliedOffset = minOf(grossExpense, offsetIncome)
+        val expense: Long = grossExpense - appliedOffset
+        val income: Long = normalIncome + (offsetIncome - appliedOffset)
     }
 
     data class Share(val category: BillCategory, val total: Long, val count: Int)
@@ -115,25 +163,53 @@ object Bills {
 
     fun bills(flows: List<MoneyFlow>): List<MoneyFlow> = flows.filter { it.kind.isBill }
 
-    fun search(ledger: LedgerData, query: String): List<MoneyFlow> {
+    fun search(ledger: LedgerData, query: String, custom: List<BillCategoryRow> = emptyList()): List<MoneyFlow> {
         val term = query.trim()
         if (term.isEmpty()) return emptyList()
+        val parsedAmount = Money.parse(term)
         return ledger.flows.asSequence().filter { flow ->
             flow.kind.isBill && (
                 flow.note.orEmpty().contains(term, ignoreCase = true) ||
-                    category(flow).label.contains(term, ignoreCase = true) ||
-                    ledger.accountById[accountOf(flow)]?.name.orEmpty().contains(term, ignoreCase = true)
+                    category(flow, custom).label.contains(term, ignoreCase = true) ||
+                    offsetTargetCategory(flow, custom)?.label.orEmpty().contains(term, ignoreCase = true) ||
+                    ledger.accountById[accountOf(flow)]?.name.orEmpty().contains(term, ignoreCase = true) ||
+                    (parsedAmount != null && flow.amount == parsedAmount) ||
+                    Money.toInput(flow.amount).contains(term) ||
+                    Money.format(flow.amount).contains(term)
             )
         }.sortedWith(compareByDescending<MoneyFlow> { it.at }.thenByDescending { it.createdAt }).toList()
     }
 
-    fun month(flows: List<MoneyFlow>, month: YearMonth, zone: ZoneId = ZoneId.systemDefault()): Month {
+    fun month(
+        flows: List<MoneyFlow>,
+        month: YearMonth,
+        zone: ZoneId = ZoneId.systemDefault(),
+        custom: List<BillCategoryRow> = emptyList(),
+    ): Month {
         fun date(f: MoneyFlow) = Instant.ofEpochMilli(f.at).atZone(zone).toLocalDate()
         val inMonth = bills(flows).filter { YearMonth.from(date(it)) == month }
-        fun shares(kind: FlowKind) = inMonth.filter { it.kind == kind }
-            .groupBy { category(it) }
+        val expenses = inMonth.filter { it.kind == FlowKind.EXPENSE }
+        val normalIncomes = inMonth.filter { it.kind == FlowKind.INCOME && offsetTargetKey(it) == null }
+        val offsets = inMonth.filter { it.kind == FlowKind.INCOME && offsetTargetKey(it) != null }
+
+        val grossExpense = expenses.sumOf { it.amount }
+        val totalOffset = offsets.sumOf { it.amount }
+        val appliedTotalOffset = minOf(grossExpense, totalOffset)
+        val netMonthExpense = grossExpense - appliedTotalOffset
+        val netMonthIncome = normalIncomes.sumOf { it.amount } + (totalOffset - appliedTotalOffset)
+
+        val offsetByTarget = offsets.groupBy { category(offsetTargetKey(it), income = false, custom = custom) }
+            .mapValues { (_, fs) -> fs.sumOf { it.amount } }
+        val expenseShares = expenses.groupBy { category(it, custom) }
+            .mapNotNull { (c, fs) ->
+                val net = (fs.sumOf { it.amount } - (offsetByTarget[c] ?: 0L)).coerceAtLeast(0L)
+                if (net > 0L) Share(c, net, fs.size) else null
+            }
+            .sortedByDescending { it.total }
+        val incomeShares = normalIncomes.groupBy { category(it, custom) }
             .map { (c, fs) -> Share(c, fs.sumOf { it.amount }, fs.size) }
             .sortedByDescending { it.total }
+
         val days = inMonth.groupBy(::date).toSortedMap(compareByDescending { it }).map { (d, fs) ->
             Day(
                 date = d,
@@ -142,19 +218,24 @@ object Bills {
         }
         return Month(
             month = month,
-            expense = inMonth.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount },
-            income = inMonth.filter { it.kind == FlowKind.INCOME }.sumOf { it.amount },
-            expenseShares = shares(FlowKind.EXPENSE),
-            incomeShares = shares(FlowKind.INCOME),
+            expense = netMonthExpense,
+            income = netMonthIncome,
+            expenseShares = expenseShares,
+            incomeShares = incomeShares,
             days = days,
         )
     }
 
-    /** Spending on each of the [n] days up to [today], oldest first. */
+    /** Spending on each of the [n] days up to [today], oldest first, net of same-day refund/reimbursement offsets. */
     fun dailySpending(flows: List<MoneyFlow>, today: LocalDate, n: Int = 7, zone: ZoneId = ZoneId.systemDefault()): List<Long> {
-        val byDay = bills(flows).filter { it.kind == FlowKind.EXPENSE }
+        val byDay = bills(flows)
             .groupBy { Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate() }
-        return (n - 1 downTo 0).map { back -> byDay[today.minusDays(back.toLong())].orEmpty().sumOf { it.amount } }
+        return (n - 1 downTo 0).map { back ->
+            val fs = byDay[today.minusDays(back.toLong())].orEmpty()
+            val exp = fs.filter { it.kind == FlowKind.EXPENSE }.sumOf { it.amount }
+            val off = fs.filter { it.kind == FlowKind.INCOME && offsetTargetKey(it) != null }.sumOf { it.amount }
+            (exp - off).coerceAtLeast(0L)
+        }
     }
 
     /**

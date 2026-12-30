@@ -60,9 +60,9 @@ assetboard-server version
 | `ASSETBOARD_DB` | `<data-dir>/assetboard.db` | 数据库路径 |
 | `ASSETBOARD_ACCESS_TTL` | `1h` | 访问令牌有效期（`expiresIn: 3600`） |
 | `ASSETBOARD_REFRESH_TTL` | `87600h` | 刷新令牌有效期（默认 10 年，每次轮换重新计时） |
-| `ASSETBOARD_MAX_BLOB_BYTES` | `33554432` | 单份快照上限（32 MiB） |
+| `ASSETBOARD_MAX_BLOB_BYTES` | `67108864` | 单份快照上限（64 MiB，对齐客户端 `MAX_BACKUP_BYTES`） |
 | `ASSETBOARD_HISTORY` | `10` | 每个用户保留的版本数（含当前） |
-| `ASSETBOARD_TRUST_PROXY` | `false` | 信任 `X-Forwarded-For`；只有放在 Caddy 后面时才开 |
+| `ASSETBOARD_TRUST_PROXY` | `false` | 信任反代覆盖的 `X-Gain-Client-IP`（未带时取 `X-Forwarded-For` 最右跳）；只有放在本机 Caddy 后面时才开 |
 
 对应的命令行参数：`serve -addr -data-dir -db -history -trust-proxy`；管理命令只接受 `-db`。
 
@@ -119,8 +119,8 @@ assetboard-server version
 ETag: "3"
 X-Revision: 3
 X-Content-Hash: <客户端上传的内容哈希>
-X-Format-Version: 17
-X-Schema-Version: 15
+X-Format-Version: 20
+X-Schema-Version: 18
 X-Updated-At: 1793075494
 ```
 
@@ -145,7 +145,7 @@ X-Updated-At: 1793075494
 - 日志只记录方法、路径、状态码、耗时、IP，不记录请求体、密码或令牌。
 - 数据（含账本快照与 `user_ai_configs` 中的账号同步 AI API Key）在磁盘上是明文，按账号严格隔离。请限制 VPS 的 SSH 访问、保护 `/opt/assetboard/data` 和备份目录。
 
-网页服务默认不信任客户端提供的 IP。只有网页服务仅监听本机、且前置代理始终用真实来源地址**覆盖** `X-Gain-Client-IP` 时，才设置 `TRUST_PROXY=1`；例如 Caddy 在网页的 `reverse_proxy` 中配置 `header_up X-Gain-Client-IP {remote_host}`。同步服务也需启用 `-trust-proxy`。否则用户可伪造来源地址绕过按 IP 的限制。
+后端服务默认不信任客户端提供的 IP。只有网页服务与同步服务均仅监听本机、且前置代理始终用真实来源地址**覆盖** `X-Gain-Client-IP` 时，才分别为网页服务设置 `TRUST_PROXY=1`、为同步服务启用 `-trust-proxy`（同步服务优先读取合法的 `X-Gain-Client-IP`，未携带时仅取反代追加在 `X-Forwarded-For` 最右端的合法 IP）；例如 Caddy 在两个 `reverse_proxy` 块中均配置 `header_up X-Gain-Client-IP {remote_host}`。否则用户可伪造来源地址绕过按 IP 的限制。
 
 ## 部署到 VPS
 
@@ -194,7 +194,9 @@ X-Updated-At: 1793075494
        encode zstd gzip
        @sync path /v1 /v1/* /healthz
        handle @sync {
-           reverse_proxy 127.0.0.1:18090
+           reverse_proxy 127.0.0.1:18090 {
+               header_up X-Gain-Client-IP {remote_host}
+           }
        }
        handle {
            reverse_proxy 127.0.0.1:14173 {

@@ -3,13 +3,9 @@ package com.assetboard.ui.todo
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -44,8 +40,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -364,20 +363,21 @@ internal fun TodayProgressBar(
         label = "todayItemProgress",
     )
 
-    val shouldFlow = !reducedMotion && ((todoTotal > 0 && todoTarget > 0f) || (dual && itemTotal > 0 && itemTarget > 0f))
-    val wavePhaseState = if (shouldFlow) {
-        val transition = rememberInfiniteTransition(label = "waterFlow")
-        transition.animateFloat(
-            initialValue = 0.8f,
-            targetValue = 0.8f + (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2600, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "wavePhase",
-        )
-    } else {
-        null
+    val wavePhase = remember { Animatable(0.8f) }
+    var lastTargets by remember { mutableStateOf(todoTarget to itemTarget) }
+    LaunchedEffect(todoTarget, itemTarget, reducedMotion) {
+        val nextTargets = todoTarget to itemTarget
+        if (lastTargets != nextTargets) {
+            lastTargets = nextTargets
+            val hasFill = (todoTotal > 0 && todoTarget > 0f) || (dual && itemTotal > 0 && itemTarget > 0f)
+            if (!reducedMotion && hasFill) {
+                wavePhase.snapTo(0.8f)
+                wavePhase.animateTo(
+                    targetValue = 0.8f + (2.0 * PI).toFloat(),
+                    animationSpec = tween(durationMillis = 820, easing = Motion.Decelerate),
+                )
+            }
+        }
     }
 
     val todoFluidColors = remember(dark) {
@@ -458,7 +458,7 @@ internal fun TodayProgressBar(
             LiquidTube(
                 empty = todoTotal <= 0,
                 fraction = todoFraction,
-                wavePhase = wavePhaseState?.value ?: 0.8f,
+                wavePhase = wavePhase.value,
                 fluidColors = todoFluidColors,
                 wave2Tint = Color(0xFFB8F7E6),
                 troughFill = troughFill,
@@ -515,7 +515,7 @@ internal fun TodayProgressBar(
             LiquidTube(
                 empty = false,
                 fraction = todoFraction,
-                wavePhase = wavePhaseState?.value ?: 0.8f,
+                wavePhase = wavePhase.value,
                 fluidColors = todoFluidColors,
                 wave2Tint = Color(0xFFB8F7E6),
                 troughFill = troughFill,
@@ -561,7 +561,7 @@ internal fun TodayProgressBar(
             LiquidTube(
                 empty = false,
                 fraction = itemFraction,
-                wavePhase = (wavePhaseState?.value ?: 0.8f) + 1.65f,
+                wavePhase = wavePhase.value + 1.65f,
                 fluidColors = itemFluidColors,
                 wave2Tint = Color(0xFFD0F0FF),
                 troughFill = troughFill,
@@ -1160,29 +1160,16 @@ internal fun ListsPocketButton(
     val source = remember { MutableInteractionSource() }
     val leadColor = activeAccent ?: cs.primary
 
-    val glowStates = if (isActive && !reducedMotion) {
-        val transition = rememberInfiniteTransition(label = "listsPocketFlow")
-        val angle = transition.animateFloat(
-            initialValue = 35f,
-            targetValue = 395f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3800, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "borderAngle",
-        )
-        val sheenPhase = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3200, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "sheenPhase",
-        )
-        angle to sheenPhase
-    } else {
-        null
+    val glowSweep = remember { Animatable(0f) }
+    var lastAccent by remember { mutableStateOf(activeAccent) }
+    LaunchedEffect(activeAccent, reducedMotion) {
+        if (activeAccent != null && activeAccent != lastAccent && !reducedMotion) {
+            glowSweep.snapTo(0f)
+            glowSweep.animateTo(1f, tween(durationMillis = 720, easing = Motion.Decelerate))
+        } else if (activeAccent == null) {
+            glowSweep.snapTo(0f)
+        }
+        lastAccent = activeAccent
     }
 
     val gemColors = remember(activeAccent) {
@@ -1226,11 +1213,14 @@ internal fun ListsPocketButton(
             .drawWithContent {
                 val w = size.width
                 val h = size.height
-                val borderAngle = glowStates?.first?.value ?: 35f
+                val sweepProgress = glowSweep.value
+                val borderAngle = 35f + 360f * sweepProgress
                 if (w > 0f && h > 0f) {
-                    val sheenProgress = glowStates?.second?.value?.let { phase ->
-                        -0.35f + ((phase + 0.45294118f) % 1f) * 1.70f
-                    } ?: 0.42f
+                    val sheenProgress = if (glowSweep.isRunning) {
+                        -0.25f + sweepProgress * 1.40f
+                    } else {
+                        0.42f
+                    }
 
                     // Rich multi-stop diagonal gem surface
                     drawRect(

@@ -47,9 +47,9 @@
 | 编译期常量、默认服务地址与迁移映射 | [docs/constants.md](docs/constants.md) |
 | Android 与 Web 视觉规范、材质、动效与无障碍 | [docs/DESIGN.md](docs/DESIGN.md) |
 | 资产余额、净投入、累计盈亏与趋势口径 | [docs/calculations.md](docs/calculations.md) |
-| 备份格式（v19 / Schema v17）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
+| 备份格式（v20 / Schema v18）、恢复流程与写入闸门 | [docs/backup-format.md](docs/backup-format.md) · [docs/write-gate.md](docs/write-gate.md) |
 | 多设备记录级 LWW 合并、墓碑与 canonical 哈希 | [docs/sync-merge-semantics.md](docs/sync-merge-semantics.md) |
-| 中央 AI 助手（工具集、思考流、写前确认与 Live 验收） | [docs/ai-assistant.md](docs/ai-assistant.md) |
+| 中央 AI 助手（五大 Toolset、分级自治、时光机回退与 Live 验收） | [docs/ai-assistant.md](docs/ai-assistant.md) |
 | 提醒准时机制与健康 / 饮食计算规则 | [docs/reminders.md](docs/reminders.md) · [docs/health.md](docs/health.md) |
 | 只读 Web 资产看板架构、严格 CSP 与 VPS 部署 | [web/README.md](web/README.md) |
 | Go 同步服务 API、安全模型与 VPS 部署 | [server/README.md](server/README.md) |
@@ -58,7 +58,7 @@
 
 ## 4. 环境、目录速览与常用命令（WSL2 Ubuntu 24.04）
 
-- **工具链**：统一通过 `scripts/dev-test.sh` 执行 Android 构建与测试（自动加载 `~/.local/share/dev-dl/android-env.sh` 的 JDK 21 / Android SDK，切勿用系统 Java 11）；Web 需要 Node.js 24+；服务端需要 Go 1.24+。
+- **工具链**：统一通过 `scripts/dev-test.sh` 执行 Android 构建与测试（自动加载 `~/.local/share/dev-dl/android-env.sh` 的 JDK 21 / Android SDK，切勿用系统 Java 11）；Web 需要 Node.js 24+；服务端需要 Go 1.24+（`server/go.mod` 为 Go 1.27）。
 - **目录速览**：
   - `app/`：Android 客户端源码（`data/`、`domain/`、`reminder/`、`ui/`、`widget/`）、Room 导出 `schemas/` 与单元/UI/截图测试（含 `src/test/resources/sync/` 合并回归向量）
   - `web/`：只读 Web 资产看板（`server.mjs` + `public/` + `test/`）

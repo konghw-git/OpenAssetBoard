@@ -27,6 +27,7 @@ import com.assetboard.domain.AssistantContextPin
 import com.assetboard.domain.AssistantHtmlExporter
 import com.assetboard.domain.AssistantSource
 import com.assetboard.domain.AssistantToolStep
+import com.assetboard.domain.AssistantToolset
 import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.ThinkingDisplayMode
 import com.assetboard.domain.todo.TodoViews
@@ -37,6 +38,7 @@ import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -96,6 +98,7 @@ data class AssistantState(
     val staleConflict: RollbackOutcome.StaleConflict? = null,
     val pendingConflictAction: PendingRollbackAction? = null,
     val liveStats: AssistantLiveStats = AssistantLiveStats(),
+    val diaryEdits: Map<String, String> = emptyMap(),
 ) {
     val current get() = conversations.firstOrNull { it.id == currentId }
     val activeCheckpointCount get() = checkpoints.count { !it.reverted }
@@ -192,30 +195,69 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             val list = mutableListOf<AssistantContextPin>()
             if ("diary" in scopes) {
                 list += AssistantContextPin("diary", today.toString(), "今日日记 ($today)")
+                runCatching {
+                    container.diary.observeBetween(today.minusDays(120), today.minusDays(1)).first()
+                        .filter { it.deletedAt == null && it.body.isNotBlank() }
+                        .sortedByDescending { it.date }
+                        .take(20)
+                        .forEach { entry ->
+                            val firstLine = entry.body.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(12)
+                            val label = if (firstLine.isNotEmpty()) "${entry.date} 日记 · $firstLine" else "${entry.date} 日记"
+                            list += AssistantContextPin("diary", entry.date, label)
+                        }
+                }
             }
             if ("assets" in scopes && !hidden) {
                 runCatching {
-                    container.repository.loadOnce().accounts.filterNot { it.isDisabled }.take(8).forEach {
-                        list += AssistantContextPin("account", it.id, it.name)
-                    }
+                    container.repository.loadOnce().accounts.filterNot { it.isDisabled }
+                        .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+                        .take(30)
+                        .forEach {
+                            list += AssistantContextPin("account", it.id, it.name)
+                        }
                 }
             }
             if ("todos" in scopes) {
                 runCatching {
-                    container.todos.loadOnce().todos.filter { it.deletedAt == null && TodoViews.isOpen(it) }.take(8).forEach {
-                        list += AssistantContextPin("todo", it.id, it.title)
-                    }
+                    container.todos.loadOnce().todos
+                        .filter { it.deletedAt == null && TodoViews.isOpen(it) }
+                        .sortedWith(
+                            compareBy<com.assetboard.data.Todo>(
+                                { !it.important },
+                                { !TodoViews.isOverdue(it, today) && !TodoViews.inToday(it, today) },
+                                { it.deadline ?: "9999" },
+                                { it.planDate ?: "9999" },
+                                { it.sortOrder },
+                            ),
+                        )
+                        .take(40)
+                        .forEach {
+                            list += AssistantContextPin("todo", it.id, it.title)
+                        }
                 }
             }
             if ("notes" in scopes) {
                 runCatching {
-                    container.notes.observeNotes().first().filter { it.deletedAt == null }.take(8).forEach {
-                        list += AssistantContextPin("note", it.id, it.title)
-                    }
+                    container.notes.observeNotes().first()
+                        .filter { it.deletedAt == null }
+                        .sortedWith(compareByDescending<com.assetboard.data.Note> { it.pinned }.thenByDescending { it.updatedAt })
+                        .take(40)
+                        .forEach {
+                            list += AssistantContextPin("note", it.id, it.title)
+                        }
                 }
             }
             state.value = state.value.copy(pinCandidates = list)
         }
+    }
+
+    fun updateDiaryDraft(proposalId: String, originalAfter: String, editedAfter: String) {
+        val next = if (editedAfter == originalAfter) {
+            state.value.diaryEdits - proposalId
+        } else {
+            state.value.diaryEdits + (proposalId to editedAfter)
+        }
+        state.value = state.value.copy(diaryEdits = next)
     }
 
     fun input(text: String) { state.value = state.value.copy(input = text.take(8_000)) }
@@ -248,6 +290,20 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                 ThinkingDisplayMode.OFF -> "思考显示：已关闭思考过程展示"
             },
         )
+    }
+
+    fun exportConversationHtmlById(context: Context, uri: Uri, conversationId: String, model: String) {
+        viewModelScope.launch {
+            val conversation = state.value.conversations.firstOrNull { it.id == conversationId }
+                ?: withContext(Dispatchers.IO) {
+                    runCatching { container.assistantHistory.load().firstOrNull { it.id == conversationId } }.getOrNull()
+                }
+            if (conversation == null) {
+                notices.emit("未找到要导出的对话")
+                return@launch
+            }
+            exportConversationHtml(context, uri, conversation, model)
+        }
     }
 
     fun exportConversationHtml(context: Context, uri: Uri, conversation: AssistantConversation, model: String) {
@@ -482,6 +538,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         persist()
         val mode = state.value.autonomyMode
         val webOn = state.value.webEnabled
+        val priorToolsets = inferPriorToolsets(conversation)
         val tools = AssistantTools.forSuperAgent(
             container = container,
             scopes = conversation.scopes,
@@ -492,6 +549,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             messageId = answerId,
             initialPrompt = displayQuestion,
             contextPins = pins,
+            priorToolsets = priorToolsets,
         )
         val gateway = container.ai.assistantSession { tools.tools() }
         request = launchBound {
@@ -504,7 +562,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                 val history = (conversation.messages.filter { it.status == "complete" }.map(::modelTurn) +
                     AiAgent.Turn("user", displayQuestion, attachments = attached)).takeLast(20)
                 val memorySummary = runCatching { container.assistantMemory.formatForPrompt() }.getOrDefault("")
-                val liveContext = runCatching { tools.buildLiveContextHeader(container.settings.hideAmounts.value) }.getOrDefault("")
+                val liveContext = runCatching { tools.buildDynamicContext(container.settings.hideAmounts.value) }.getOrDefault("")
                 var previewAt = 0L
                 var reasoningAt = 0L
                 var savedPreviewAt = 0L
@@ -653,10 +711,12 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     )
                 }
             } finally {
-                streaming.value = null
-                state.value = state.value.copy(busy = false, progress = "")
-                persist()
-                refreshAuxiliaryData()
+                withContext(NonCancellable) {
+                    streaming.value = null
+                    state.value = state.value.copy(busy = false, progress = "")
+                    persistSuspend()
+                    refreshAuxiliaryData()
+                }
             }
         }
     }
@@ -678,6 +738,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         val id = state.value.currentId ?: return
         if (proposal.id in state.value.applying) return
         proposalOwners.remove(proposal.id)
+        state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
         updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (proposal.id to "rejected")) }
         persist()
     }
@@ -687,13 +748,14 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         val message = state.value.current?.messages?.find { it.id == messageId } ?: return
         if (state.value.busy || proposal.id in state.value.applying || message.actionStates[proposal.id] != "pending") return
         val owner = proposalOwners[proposal.id] ?: return
+        val effectiveEdit = editedAfter ?: state.value.diaryEdits[proposal.id]
         state.value = state.value.copy(applying = state.value.applying + proposal.id)
         launchBound {
             try {
-                val outcome = owner.applyWithReceipt(proposal, editedAfter)
+                val outcome = owner.applyWithReceipt(proposal, effectiveEdit)
                 when (val saved = outcome.save) {
                     is BodySave.Saved -> {
-                        val finalBody = (editedAfter ?: proposal.after).trimEnd()
+                        val finalBody = (effectiveEdit ?: proposal.after).trimEnd()
                         updateMessage(id, messageId) { msg ->
                             msg.copy(
                                 proposals = msg.proposals.map { p -> if (p.id == proposal.id) p.copy(after = finalBody) else p },
@@ -702,9 +764,11 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                             )
                         }
                         proposalOwners.remove(proposal.id)
+                        state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                         notices.emit(if (proposal.before.isEmpty()) "日记已保存（可随时撤回）" else "日记已更新，原文已保留且可随时撤回")
                     }
                     is BodySave.Conflict -> {
+                        state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                         updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
                         notices.emit(saved.reason + "，请重新生成修改建议")
                     }
@@ -793,20 +857,25 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             try {
                 for (proposal in runnableDiaries) {
                     val owner = proposalOwners[proposal.id] ?: continue
-                    val outcome = owner.applyWithReceipt(proposal, null)
+                    val edited = state.value.diaryEdits[proposal.id]
+                    val outcome = owner.applyWithReceipt(proposal, edited)
                     when (outcome.save) {
                         is BodySave.Saved -> {
                             appliedCount++
+                            val finalBody = (edited ?: proposal.after).trimEnd()
                             updateMessage(id, messageId) { msg ->
                                 msg.copy(
+                                    proposals = msg.proposals.map { p -> if (p.id == proposal.id) p.copy(after = finalBody) else p },
                                     actionStates = msg.actionStates + (proposal.id to "applied"),
                                     receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
                                 )
                             }
                             proposalOwners.remove(proposal.id)
+                            state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                         }
                         is BodySave.Conflict -> {
                             conflictCount++
+                            state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                             updateMessage(id, messageId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
                         }
                     }
@@ -865,6 +934,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             proposalOwners.remove(it)
             actionOwners.remove(it)
         }
+        state.value = state.value.copy(diaryEdits = state.value.diaryEdits - ids.toSet())
         updateMessage(id, messageId) { msg ->
             msg.copy(actionStates = msg.actionStates + ids.associateWith { "rejected" })
         }
@@ -895,20 +965,25 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             try {
                 for ((msgId, proposal) in diaryJobs) {
                     val owner = proposalOwners[proposal.id] ?: continue
-                    val outcome = owner.applyWithReceipt(proposal, null)
+                    val edited = state.value.diaryEdits[proposal.id]
+                    val outcome = owner.applyWithReceipt(proposal, edited)
                     when (outcome.save) {
                         is BodySave.Saved -> {
                             appliedCount++
+                            val finalBody = (edited ?: proposal.after).trimEnd()
                             updateMessage(convId, msgId) { msg ->
                                 msg.copy(
+                                    proposals = msg.proposals.map { p -> if (p.id == proposal.id) p.copy(after = finalBody) else p },
                                     actionStates = msg.actionStates + (proposal.id to "applied"),
                                     receipts = if (outcome.receipt != null) msg.receipts + outcome.receipt else msg.receipts,
                                 )
                             }
                             proposalOwners.remove(proposal.id)
+                            state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                         }
                         is BodySave.Conflict -> {
                             conflictCount++
+                            state.value = state.value.copy(diaryEdits = state.value.diaryEdits - proposal.id)
                             updateMessage(convId, msgId) { it.copy(actionStates = it.actionStates + (proposal.id to "expired")) }
                         }
                     }
@@ -968,6 +1043,7 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
                     proposalOwners.remove(it)
                     actionOwners.remove(it)
                 }
+                state.value = state.value.copy(diaryEdits = state.value.diaryEdits - ids.toSet())
                 updateMessage(convId, msg.id) { m ->
                     m.copy(actionStates = m.actionStates + ids.associateWith { "rejected" })
                 }
@@ -1090,16 +1166,32 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
             is RollbackOutcome.Applied -> {
                 val cps = container.assistantUndo.load()
                 val revertedById = cps.associate { it.id to it.reverted }
-                // Sync receipt reverted flags across all loaded conversations!
+                val todoCheckedById = runCatching {
+                    container.todos.loadOnce().todos
+                        .filter { it.deletedAt == null }
+                        .associate { it.id to !TodoViews.isOpen(it) }
+                }.getOrDefault(emptyMap())
+                // Sync receipt reverted flags and generative todo_list card checked states across all loaded conversations!
                 state.value = state.value.copy(
                     checkpoints = cps,
                     conversations = state.value.conversations.map { conv ->
                         conv.copy(messages = conv.messages.map { msg ->
-                            if (msg.receipts.isEmpty()) msg else msg.copy(
-                                receipts = msg.receipts.map { r ->
-                                    revertedById[r.checkpointId]?.let { rev -> r.copy(reverted = rev) } ?: r
-                                },
-                            )
+                            val nextReceipts = if (msg.receipts.isEmpty()) msg.receipts else msg.receipts.map { r ->
+                                revertedById[r.checkpointId]?.let { rev -> r.copy(reverted = rev) } ?: r
+                            }
+                            val nextCards = if (msg.cards.none { it.kind == "todo_list" } || todoCheckedById.isEmpty()) {
+                                msg.cards
+                            } else {
+                                msg.cards.map { card ->
+                                    if (card.kind != "todo_list") card else card.copy(
+                                        items = card.items.map { item ->
+                                            todoCheckedById[item.id]?.let { checked -> item.copy(checked = checked) } ?: item
+                                        },
+                                    )
+                                }
+                            }
+                            if (nextReceipts === msg.receipts && nextCards === msg.cards) msg
+                            else msg.copy(receipts = nextReceipts, cards = nextCards)
                         })
                     },
                 )
@@ -1196,20 +1288,59 @@ class AssistantViewModel(private val container: AppContainer) : ActionViewModel(
         }
     }
 
-    private fun persist() {
+    private suspend fun persistSuspend() {
         if (!state.value.loaded || loadFailed) return
         val visibleProposals = state.value.conversations.flatMap { it.messages }.flatMap { it.proposals }.mapTo(HashSet()) { it.id }
         val visibleActions = state.value.conversations.flatMap { it.messages }.flatMap { it.actions }.mapTo(HashSet()) { it.id }
         proposalOwners.keys.retainAll(visibleProposals)
         actionOwners.keys.retainAll(visibleActions)
         val snapshot = state.value.conversations.sortedByDescending { it.updatedAt }
-        viewModelScope.launch {
-            try {
-                persistence.withLock { container.assistantHistory.save(snapshot) }
-                if (state.value.storageError != null) state.value = state.value.copy(storageError = null)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { state.value = state.value.copy(storageError = e.message ?: "对话未能保存到手机") }
+        try {
+            persistence.withLock { container.assistantHistory.save(snapshot) }
+            if (state.value.storageError != null) state.value = state.value.copy(storageError = null)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { state.value = state.value.copy(storageError = e.message ?: "对话未能保存到手机") }
+    }
+
+    private fun persist() {
+        if (!state.value.loaded || loadFailed) return
+        viewModelScope.launch { persistSuspend() }
+    }
+
+    private fun inferPriorToolsets(conversation: AssistantConversation): Set<AssistantToolset> {
+        val last = conversation.messages.lastOrNull { it.role == "assistant" && it.status == "complete" }
+            ?: return emptySet()
+        val out = linkedSetOf<AssistantToolset>()
+        for (step in last.steps) {
+            when (step.tool) {
+                "read_assets", "read_bills", "read_flows_and_bills", "read_snapshot_detail",
+                "manage_bill", "manage_flow", "record_valuation_or_stocktake", "manage_account_and_group",
+                "set_net_worth_goal", "propose_bill" -> out += AssistantToolset.ASSETS
+                "read_todos", "create_todos", "update_todos", "complete_or_reopen_todos",
+                "manage_todo_checklists", "manage_todo_lists_and_sections", "propose_todo", "propose_complete_todo" -> out += AssistantToolset.TODOS
+                "read_diary", "read_diaries_range", "search_diaries", "read_life_summary",
+                "write_diary", "manage_habits", "manage_health_and_body", "manage_food_logs",
+                "manage_countdowns", "propose_diary" -> out += AssistantToolset.LIFE
+                "search_notes", "read_note", "write_note", "organize_notes", "manage_note_topics", "propose_note" -> out += AssistantToolset.NOTES
+            }
         }
+        for (card in last.cards) {
+            when (card.kind) {
+                "asset_snapshot", "bill_summary" -> out += AssistantToolset.ASSETS
+                "todo_list" -> out += AssistantToolset.TODOS
+                "life_pulse" -> out += AssistantToolset.LIFE
+            }
+        }
+        if (last.proposals.isNotEmpty()) out += AssistantToolset.LIFE
+        for (src in last.sources) {
+            when (src.kind) {
+                "account", "assets" -> out += AssistantToolset.ASSETS
+                "todo" -> out += AssistantToolset.TODOS
+                "diary" -> out += AssistantToolset.LIFE
+                "note" -> out += AssistantToolset.NOTES
+            }
+        }
+        return out
     }
 
     fun retryStorage() {

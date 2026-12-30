@@ -127,9 +127,26 @@ interface LedgerDao {
     @Update suspend fun updateGroup(group: AccountGroup)
     @Update suspend fun updateGroups(groups: List<AccountGroup>)
     @Update suspend fun updateAccount(account: Account)
+    @Update suspend fun updateAccounts(accounts: List<Account>)
     @Update suspend fun updateValuation(valuation: Valuation)
     @Update suspend fun updateFlow(flow: MoneyFlow)
     @Update suspend fun updateSnapshot(snapshot: Snapshot)
+
+    // ------------------------------------------------------------ bill categories
+    @Query("SELECT * FROM bill_categories ORDER BY sort_order")
+    fun observeBillCategories(): Flow<List<BillCategoryRow>>
+
+    @Query("SELECT * FROM bill_categories ORDER BY sort_order")
+    suspend fun billCategories(): List<BillCategoryRow>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putBillCategories(items: List<BillCategoryRow>)
+
+    @Query("DELETE FROM bill_categories WHERE `key` = :key")
+    suspend fun deleteBillCategory(key: String)
+
+    @Query("DELETE FROM bill_categories")
+    suspend fun clearBillCategories()
 
     @Delete suspend fun deleteGroup(group: AccountGroup)
     @Delete suspend fun deleteAccount(account: Account)
@@ -158,7 +175,7 @@ interface LedgerDao {
 
 @Database(
     entities = [
-        AccountGroup::class, Account::class, Snapshot::class, Valuation::class, SnapshotItem::class, MoneyFlow::class,
+        AccountGroup::class, BillCategoryRow::class, Account::class, Snapshot::class, Valuation::class, SnapshotItem::class, MoneyFlow::class,
         TodoList::class, TodoSection::class, Todo::class, ChecklistItem::class, DiaryEntry::class, DiaryDraft::class,
         Holiday::class, HolidayYear::class, AppMeta::class, HabitCheck::class, com.assetboard.domain.Habit::class,
         HealthProfile::class, BodyMeasurement::class, FoodEntry::class,
@@ -181,7 +198,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun countdownDao(): CountdownDao
 
     companion object {
-        const val SCHEMA_VERSION = 17
+        const val SCHEMA_VERSION = 18
 
         /** [name] is null only in tests and for a pre-profile install; the app names every profile's file. */
         fun build(context: Context, name: String? = null): AppDatabase =

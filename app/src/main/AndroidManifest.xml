@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Weather and holiday updates; both can be switched off in settings. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -22,12 +23,14 @@
     <application
         android:name=".AssetBoardApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AssetBoard">
+        android:theme="@style/Theme.AssetBoard"
+        tools:ignore="UnusedAttribute">
 
         <activity
             android:name=".MainActivity"

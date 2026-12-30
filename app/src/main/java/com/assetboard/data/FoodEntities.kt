@@ -60,4 +60,6 @@ data class FoodEntry(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "changed_at", defaultValue = "0") val changedAt: Long = 0,
     @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
+    /** True when the entry was logged by food name alone with calories left blank (distinct from a 0-kcal drink). */
+    @ColumnInfo(name = "energy_unrecorded", defaultValue = "0") val energyUnrecorded: Boolean = false,
 )

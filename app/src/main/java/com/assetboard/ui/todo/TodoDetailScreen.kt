@@ -1,5 +1,9 @@
 package com.assetboard.ui.todo
 
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.core.net.toUri
 import com.assetboard.domain.todo.Deadline
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -123,9 +127,12 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assetboard.AppContainer
@@ -181,7 +188,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -218,8 +227,11 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
     val events = MutableSharedFlow<UndoEvent>(extraBufferCapacity = 4)
     val confirmRecord = MutableStateFlow(false)
     private val title = MutableStateFlow<String?>(null)
+    val pendingTitle: StateFlow<String?> = title.asStateFlow()
     private val notes = MutableStateFlow<String?>(null)
+    val pendingNotes: StateFlow<String?> = notes.asStateFlow()
     private val itemEdits = MutableStateFlow<Map<String, String>>(emptyMap())
+    val pendingItems: StateFlow<Map<String, String>> = itemEdits.asStateFlow()
     // Text fields must see their last input synchronously; a collected flow can echo stale text.
     var newItem by mutableStateOf("")
     /** One text write at a time, each writing the latest text, so an older one never lands last. */
@@ -229,6 +241,11 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
         launchBound { title.debounce(600).collect { runCatching { commitText() } } }
         launchBound { notes.debounce(600).collect { runCatching { commitText() } } }
         launchBound { itemEdits.debounce(600).collect { runCatching { commitText() } } }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.data.filterNotNull().collect { d ->
+                runCatching { container.calendar.syncWith(d) }
+            }
+        }
     }
 
     fun editTitle(v: String) { title.value = v }
@@ -238,9 +255,21 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
 
     /** Writes the typed title and notes now; the repository skips what is already saved. */
     private suspend fun commitText(includeNewItem: Boolean = false) = textLock.withLock {
-        title.value?.let { if (it.isNotBlank()) repo.setTitle(id, it) }
-        notes.value?.let { repo.setNotes(id, it) }
-        for ((itemId, text) in itemEdits.value) if (text.isNotBlank()) repo.setChecklistText(itemId, text)
+        val snapTitle = title.value
+        if (snapTitle != null) {
+            if (snapTitle.isNotBlank()) repo.setTitle(id, snapTitle)
+            if (title.value == snapTitle) title.value = null
+        }
+        val snapNotes = notes.value
+        if (snapNotes != null) {
+            repo.setNotes(id, snapNotes)
+            if (notes.value == snapNotes) notes.value = null
+        }
+        val snapItems = itemEdits.value
+        if (snapItems.isNotEmpty()) {
+            for ((itemId, text) in snapItems) if (text.isNotBlank()) repo.setChecklistText(itemId, text)
+            itemEdits.value = itemEdits.value.filterNot { (k, v) -> snapItems[k] == v }
+        }
         if (includeNewItem) {
             val text = newItem
             if (text.isNotBlank()) {
@@ -275,6 +304,7 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
     /** A checklist item dragged out of the todo becomes a todo of its own. */
     fun extractItem(itemId: String) = action {
         commitText()
+        itemEdits.value = itemEdits.value - itemId
         val extract = repo.extractChecklistItem(itemId) ?: return@action
         events.tryEmit(UndoEvent("「${extract.item.text.take(14)}」已变成独立待办") { repo.undoExtract(extract) })
     }
@@ -294,9 +324,19 @@ class TodoDetailViewModel(container: AppContainer, private val id: String) : Act
     // trash keeps what was deleted, so the typed text goes in first.
     fun complete() = action {
         val t = state.value.todo ?: return@action
+        val today = repo.today()
+        val wasOverdueRepeat = t.kind == TodoKind.REPEAT_SOURCE &&
+            TodoViews.parse(t.planDate)?.isBefore(today) == true
         commitText(includeNewItem = true)
         repo.complete(t.id, t.stateSeq)
-        events.tryEmit(UndoEvent(if (t.kind == TodoKind.REPEAT_SOURCE) "本期已完成，已排到下一期" else "已完成"))
+        val next = if (wasOverdueRepeat) repo.todo(t.id) else null
+        val landedOnToday = next != null && TodoViews.isOpen(next) && next.planDate == today.toString()
+        val msg = when {
+            landedOnToday -> "已补完逾期期次，现已推进到今天（无需再做可点「跳过本期」）"
+            t.kind == TodoKind.REPEAT_SOURCE -> "本期已完成，已排到下一期"
+            else -> "已完成"
+        }
+        events.tryEmit(UndoEvent(msg))
     }
 
     fun uncomplete(deleteOnly: Boolean = false) = action {
@@ -351,6 +391,9 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     val owner = rememberDetailOwner(todoId)
     val vm: TodoDetailViewModel = viewModel(viewModelStoreOwner = owner) { TodoDetailViewModel(container, todoId) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val dirtyTitle by vm.pendingTitle.collectAsStateWithLifecycle()
+    val dirtyNotes by vm.pendingNotes.collectAsStateWithLifecycle()
+    val dirtyItems by vm.pendingItems.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val confirmRecord by vm.confirmRecord.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -385,19 +428,41 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
     val calendarScope = rememberCoroutineScope()
     val calendar = container.calendar
     var calendarLink by remember(t.id) { mutableStateOf(calendar.link(t.id)) }
+    LaunchedEffect(t) { calendarLink = calendar.link(t.id) }
+    var fullScreenAllowed by remember { mutableStateOf(container.reminders.fullScreenAllowed()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            fullScreenAllowed = container.reminders.fullScreenAllowed()
+        }
+    }
+    fun openFullScreenPermission() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val pkgUri = "package:${context.packageName}".toUri()
+            val ok = runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkgUri)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.isSuccess
+            if (!ok) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+        }
+    }
     var calendarChoices by remember { mutableStateOf(emptyList<CalendarChoice>()) }
     var pickingCalendar by remember { mutableStateOf(false) }
     var calendarBusy by remember { mutableStateOf(false) }
-    fun calendarDescription(): String = buildString {
-        if (t.notes.isNotBlank()) append(t.notes.trim()).append("\n\n")
-        state.lists.firstOrNull { it.id == t.listId }?.let { append("清单：").append(it.name).append('\n') }
-        val open = state.checklist.filterNot { it.done }
-        if (open.isNotEmpty()) {
-            append("检查项：\n")
-            open.forEach { append("· ").append(it.text).append('\n') }
-        }
-        if (isEmpty()) append("来自日盈")
-    }
+    fun calendarDescription(): String = CalendarExporter.buildDescription(
+        t = t,
+        listName = state.lists.firstOrNull { it.id == t.listId }?.name,
+        checklist = state.checklist,
+    )
     fun writeCalendar(choice: CalendarChoice) {
         val date = TodoViews.parse(t.planDate)
         if (date == null) {
@@ -565,6 +630,12 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                                         },
                                     )
                                     var title by rememberSaveable(t.id) { mutableStateOf(t.title) }
+                                    var titleFocused by remember(t.id) { mutableStateOf(false) }
+                                    LaunchedEffect(t.title, dirtyTitle, titleFocused) {
+                                        if (!titleFocused && dirtyTitle == null && title != t.title) {
+                                            title = t.title
+                                        }
+                                    }
                                     Box(Modifier.weight(1f).padding(top = 8.dp, bottom = 8.dp)) {
                                         if (title.isEmpty() && editable) {
                                             Text(
@@ -591,12 +662,20 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                                                 textDecoration = if (done) TextDecoration.LineThrough else null,
                                             ),
                                             cursorBrush = SolidColor(cs.primary),
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { titleFocused = it.isFocused },
                                         )
                                     }
                                 }
                                 RowDivider(startIndent = 52.dp)
                                 var notes by rememberSaveable(t.id) { mutableStateOf(t.notes) }
+                                var notesFocused by remember(t.id) { mutableStateOf(false) }
+                                LaunchedEffect(t.notes, dirtyNotes, notesFocused) {
+                                    if (!notesFocused && dirtyNotes == null && notes != t.notes) {
+                                        notes = t.notes
+                                    }
+                                }
                                 Row(
                                     Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 10.dp),
                                     verticalAlignment = Alignment.Top,
@@ -630,7 +709,9 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                                                 color = cs.onSurface,
                                             ),
                                             cursorBrush = SolidColor(cs.primary),
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { notesFocused = it.isFocused },
                                         )
                                     }
                                 }
@@ -638,13 +719,15 @@ fun TodoDetailContent(todoId: String, onClose: () -> Unit, onOpenTodo: (String) 
                         }
                     }
 
-                    if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, today, editable, vm)
+                    if (state.checklist.isNotEmpty() || editable) Checklist(t.id, state.checklist, dirtyItems, today, editable, vm)
 
                     if (record) {
                         RecordCard(t, state.source, onOpenSource = { state.source?.let { onOpenTodo(it.id) } }, onUndo = { vm.uncomplete() })
                     } else {
                         Schedule(
                             t, today, editable, onDialog = { dialog = it }, vm = vm,
+                            fullScreenAllowed = fullScreenAllowed,
+                            onOpenFullScreenPermission = ::openFullScreenPermission,
                             calendarLink = calendarLink, calendarName = calendar.chosenName(), calendarBusy = calendarBusy,
                             onCalendar = ::exportToCalendar, onRemoveCalendar = ::removeFromCalendar,
                         )
@@ -1158,6 +1241,8 @@ private fun Schedule(
     editable: Boolean,
     onDialog: (String) -> Unit,
     vm: TodoDetailViewModel,
+    fullScreenAllowed: Boolean,
+    onOpenFullScreenPermission: () -> Unit,
     calendarLink: CalendarLink?,
     calendarName: String?,
     calendarBusy: Boolean,
@@ -1225,9 +1310,46 @@ private fun Schedule(
                 title = "强提醒",
                 subtitle = "到点全屏响铃，锁屏也会亮，最长 5 分钟",
                 leading = { DetailIconBadge(Icons.Outlined.Alarm, cs.error) },
-                trailing = { Switch(t.strongRemind, { vm.setStrong(it) }, enabled = editable) },
+                trailing = {
+                    Switch(
+                        t.strongRemind,
+                        { on ->
+                            vm.setStrong(on)
+                            if (on && Build.VERSION.SDK_INT >= 34 && !fullScreenAllowed) {
+                                vm.events.tryEmit(UndoEvent("建议开启全屏通知权限，确保锁屏时能亮起"))
+                            }
+                        },
+                        enabled = editable,
+                    )
+                },
                 chevron = false,
             )
+            if (t.strongRemind && Build.VERSION.SDK_INT >= 34 && !fullScreenAllowed) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 60.dp, end = 16.dp, bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.error.copy(alpha = 0.08f))
+                        .clickable(onClick = onOpenFullScreenPermission)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "全屏通知权限未开启，锁屏时可能无法自动全屏亮起",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "去开启",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.error,
+                    )
+                }
+            }
         }
         RowDivider(60.dp)
         val deadlineUrgent = deadline != null && (deadline.isBefore(today) || (plan != null && deadline.isBefore(plan)))
@@ -1301,7 +1423,7 @@ private fun Schedule(
                 title = if (calendarLink == null) "写入系统日历" else "系统日历",
                 subtitle = when {
                     calendarBusy -> "正在写入…"
-                    calendarLink != null -> "已写入" + (calendarName?.let { "「$it」" } ?: "手机日历") + "，改过安排后再点一下更新"
+                    calendarLink != null -> "已写入" + (calendarName?.let { "「$it」" } ?: "手机日历") + "，修改或完成后会自动同步"
                     else -> "加到手机的每日计划：有时间就是日程，没时间就是全天"
                 },
                 leading = { DetailIconBadge(Icons.Outlined.EventAvailable, teal) },
@@ -1342,7 +1464,14 @@ private fun AdvanceDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> 
 }
 
 @Composable
-private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDate, editable: Boolean, vm: TodoDetailViewModel) {
+private fun Checklist(
+    todoId: String,
+    items: List<ChecklistItem>,
+    dirtyItems: Map<String, String>,
+    today: LocalDate,
+    editable: Boolean,
+    vm: TodoDetailViewModel,
+) {
     val cs = MaterialTheme.colorScheme
     val dust = LocalDust.current
     val scope = rememberCoroutineScope()
@@ -1416,6 +1545,12 @@ private fun Checklist(todoId: String, items: List<ChecklistItem>, today: LocalDa
                     )
                     var text by remember(item.id) { mutableStateOf(item.text) }
                     var focused by remember(item.id) { mutableStateOf(false) }
+                    val dirtyText = dirtyItems[item.id]
+                    LaunchedEffect(item.text, dirtyText, focused) {
+                        if (!focused && dirtyText == null && text != item.text) {
+                            text = item.text
+                        }
+                    }
                     // Emptied, the row falls back to the words the database has: a blank item would
                     // read as lost while completing still copied the old text.
                     val commitText = {

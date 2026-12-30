@@ -28,9 +28,15 @@ data class Countdown(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "changed_at", defaultValue = "0") val changedAt: Long = 0,
     @ColumnInfo(name = "change_id", defaultValue = "''") val changeId: String = "",
-    /** Merge state stamp: only pinned moves it (docs/sync-merge-semantics.md §1.2). */
+    /** Merge state stamp: only pinned and remindedTarget move it (docs/sync-merge-semantics.md §1.2). */
     @ColumnInfo(name = "state_at", defaultValue = "0") val stateAt: Long = 0,
     @ColumnInfo(name = "state_id", defaultValue = "''") val stateId: String = "",
+    /** When [yearly] is true, repeats by the Chinese lunar month/day of [date] rather than Gregorian MonthDay. */
+    @ColumnInfo(defaultValue = "0") val lunar: Boolean = false,
+    /** Optional notification days ahead of the target date (0 = on the day, 1 = 1 day ahead, etc.); null = off. */
+    @ColumnInfo(name = "remind_days_before") val remindDaysBefore: Int? = null,
+    /** Merge state field: ISO target date already reminded, so delivery never steals content version. */
+    @ColumnInfo(name = "reminded_target") val remindedTarget: String? = null,
 )
 
 @Dao

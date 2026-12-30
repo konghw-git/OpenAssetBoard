@@ -250,8 +250,8 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit) {
             editorState.jumpTo?.invoke(activeFindRange.first)
         }
     }
-    val tagQuery = remember(editing, editorState.value.text, editorState.value.selection.start) {
-        if (editing) NoteTags.activeQuery(editorState.value.text, editorState.value.selection.start) else null
+    val tagQuery = remember(editing, doc, editorState.value.selection.start) {
+        if (editing) NoteTags.activeQuery(doc.text, editorState.value.selection.start, parsedDoc = doc) else null
     }
     val tagSuggestions = remember(suggestedTags, tagQuery?.prefix) {
         tagQuery?.let { NoteTags.filterSuggestions(suggestedTags, it.prefix) }.orEmpty()
@@ -347,7 +347,7 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit) {
                                                     onClick = {
                                                         moreOpen = false
                                                         vm.exportTasksToTodos(
-                                                            pending.map { it.content.trim() }.filter { it.isNotEmpty() },
+                                                            pending.map { NoteMarkdown.stripInline(it.content).trim() }.filter { it.isNotEmpty() },
                                                             note?.title.orEmpty(),
                                                         )
                                                     },
@@ -482,9 +482,10 @@ fun NoteScreen(onBack: () -> Unit, onOpenDiary: (LocalDate) -> Unit) {
                         TagSuggestionBar(
                             tags = if (tagSuggestions.isNotEmpty()) tagSuggestions else renderedTagSuggestions,
                             onPick = { tag ->
-                                val q = NoteTags.activeQuery(editorState.value.text, editorState.value.selection.start)
+                                val curDoc = editorState.document()
+                                val q = NoteTags.activeQuery(curDoc.text, editorState.value.selection.start, parsedDoc = curDoc)
                                     ?: return@TagSuggestionBar
-                                editorState.apply(NoteTags.applySuggestion(editorState.value.text, q, tag))
+                                editorState.apply(NoteTags.applySuggestion(curDoc.text, q, tag))
                             },
                         )
                     }

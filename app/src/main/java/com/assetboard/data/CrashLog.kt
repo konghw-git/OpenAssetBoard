@@ -11,6 +11,7 @@ import com.assetboard.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URI
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -27,6 +28,53 @@ object CrashLog {
     private const val MAX_BYTES = 64 * 1024
     private const val KEY_EXIT_SEEN = "exit_reason_seen_at"
     private val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val PUBLIC_DIAGNOSTIC_HOSTS = setOf(
+        "github.com",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "cdn.jsdelivr.net",
+        "fastly.jsdelivr.net",
+        "api.open-meteo.com",
+        "geocoding-api.open-meteo.com",
+        "archive-api.open-meteo.com",
+    )
+    private val urlRegex = Regex("""https?://[^\s)"'<>，。；]+""", RegexOption.IGNORE_CASE)
+    private val fileUriRegex = Regex("""file://[^\s)"'<>，。；]+""", RegexOption.IGNORE_CASE)
+    private val localPathRegex = Regex("""(?<![A-Za-z0-9_:/])/(?:data|storage|sdcard|mnt|proc|home|Users|var|tmp|private)(?:/[^\s)"'<>:，。；]+)+""")
+    private val apiKeyRegex = Regex("""\bsk-[A-Za-z0-9_-]{8,}\b""")
+    private val bearerRegex = Regex("""(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+""")
+
+    /** Redacts local filesystem paths, custom private domains/URL query parameters, and tokens. */
+    fun sanitize(raw: String): String {
+        if (raw.isEmpty()) return raw
+        var out = raw
+        out = urlRegex.replace(out) { match ->
+            val candidate = match.value.trimEnd('.', ',', ';', ':')
+            val trailing = match.value.substring(candidate.length)
+            val sanitized = runCatching {
+                val u = URI(candidate)
+                val scheme = u.scheme?.lowercase() ?: "https"
+                val host = u.host?.lowercase()
+                if (host != null && host in PUBLIC_DIAGNOSTIC_HOSTS) {
+                    val path = u.rawPath.orEmpty()
+                    val query = if (u.rawQuery != null) "?<redacted>" else ""
+                    "$scheme://$host$path$query"
+                } else {
+                    val query = if (u.rawQuery != null || '?' in candidate) "?<redacted>" else ""
+                    "$scheme://<private-host>$query"
+                }
+            }.getOrElse {
+                val scheme = if (candidate.startsWith("http://", ignoreCase = true)) "http" else "https"
+                "$scheme://<private-host>"
+            }
+            sanitized + trailing
+        }
+        out = fileUriRegex.replace(out, "file://<local-path>")
+        out = localPathRegex.replace(out, "/<local-path>")
+        out = apiKeyRegex.replace(out, "sk-***")
+        out = bearerRegex.replace(out, "$1<redacted>")
+        return out
+    }
 
     /** Records an uncaught exception before the app goes down as it would have. */
     fun install(context: Context) {
@@ -58,7 +106,7 @@ object CrashLog {
         runCatching { append(context.applicationContext, text) }
     }
 
-    fun read(context: Context): String = runCatching { file(context).readText() }.getOrDefault("")
+    fun read(context: Context): String = sanitize(runCatching { file(context).readText() }.getOrDefault(""))
 
     fun clear(context: Context) {
         file(context).delete()
@@ -79,7 +127,7 @@ object CrashLog {
             appendLine("手机 ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("允许联网 ${settings.networkEnabled.value} · 天气 ${settings.weatherEnabled.value} · 提醒走闹钟 ${settings.allRemindersAsAlarms.value}")
             appendLine("备份目录 ${if (settings.backupTreeUri.value != null) "已设置" else "未设置"} · 上次备份 ${settings.lastBackupAt.value?.let(::time) ?: "无"}")
-            settings.backupError.value?.let { appendLine("上次备份失败 ${time(it.at)}：${it.reason}") }
+            settings.backupError.value?.let { appendLine("上次备份失败 ${time(it.at)}：${sanitize(it.reason)}") }
             appendLine()
             appendLine("—— 记录 ——")
             append(read(context).ifBlank { "（没有记录）\n" })
@@ -94,7 +142,7 @@ object CrashLog {
     @Synchronized
     private fun append(context: Context, text: String, at: Long = AppClock.millis()) {
         val f = file(context)
-        f.appendText("[${time(at)}] $text\n\n")
+        f.appendText("[${time(at)}] ${sanitize(text)}\n\n")
         if (f.length() > MAX_BYTES) {
             // Keep the newer half, from the start of an entry.
             val kept = f.readText().takeLast(MAX_BYTES / 2)

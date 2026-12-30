@@ -178,7 +178,13 @@ class FoodViewModel(private val container: AppContainer) : ActionViewModel(conta
             _events.tryEmit(UndoEvent("「${foodName(e).take(12)}」再来一份，共 $now 份") { repo.putBack(before) })
             return@action
         }
-        val id = repo.save(FoodDraft(null, today, e.name, e.per, e.amount, e.unit, e.energyCal, e.inKj, e.proteinMg, e.fatMg, e.carbMg, e.sodiumMg))
+        val id = repo.save(
+            FoodDraft(
+                null, today, e.name, e.per, e.amount, e.unit, e.energyCal, e.inKj,
+                e.proteinMg, e.fatMg, e.carbMg, e.sodiumMg,
+                energyUnrecorded = e.energyUnrecorded,
+            ),
+        )
         val where = if (e.date == today.toString()) "又记了一份" else "已记到今天"
         _events.tryEmit(UndoEvent("$where「${foodName(e).take(12)}」") { repo.delete(id) })
     }
@@ -198,14 +204,21 @@ fun foodName(e: FoodEntry): String = e.name ?: "未命名"
  * How much and at what rate, the same shape however the energy went in: "500 ml · 每 100 ml
  * 40.9 kcal" from a label, "2 份 · 每份 70 kcal" from a guess, a single portion as "1 份".
  */
-fun foodPortion(e: FoodEntry): String = when {
-    e.unit in FoodUnit.labelUnits && e.per != null && e.amount != null ->
-        "${e.amount} ${e.unit!!.label} · 每 ${e.per} ${e.unit.label} ${Energy.energyInput(e.energyCal, false)} kcal"
-    e.energyCal == 0L -> {
+fun foodPortion(e: FoodEntry, hide: Boolean = false): String = when {
+    e.unit in FoodUnit.labelUnits && e.per != null && e.amount != null -> {
+        val amtText = if (hide) MASKED else e.amount.toString()
+        val perText = if (hide) MASKED else e.per.toString()
+        val kcalText = if (hide) MASKED else Energy.energyInput(e.energyCal, false)
+        "$amtText ${e.unit!!.label} · 每 $perText ${e.unit.label} $kcalText kcal"
+    }
+    Energy.isUnrecordedEnergy(e) -> {
         val halves = Energy.servingHalves(e)
         if (halves == Energy.SERVING_PER) "未记热量 · 点此补充" else "${Energy.servings(halves)} 份 · 未记热量"
     }
-    else -> "${Energy.servings(Energy.servingHalves(e))} 份 · 每份 ${Energy.energyInput(e.energyCal, false)} kcal"
+    else -> {
+        val kcalText = if (hide) MASKED else Energy.energyInput(e.energyCal, false)
+        "${Energy.servings(Energy.servingHalves(e))} 份 · 每份 $kcalText kcal"
+    }
 }
 
 /** "水煮蛋×2", "燕麦奶": an entry in the folded list's summary pills. */
@@ -278,6 +291,7 @@ fun FoodScreen(onBack: () -> Unit, startRecording: Boolean = false, onWeigh: () 
                 recent = s.recent,
                 onDismiss = { editing = null },
                 onSave = { draft -> vm.save(draft) { editing = null; selected = draft.date.toString() } },
+                onSaveAgain = { draft, reset -> vm.save(draft) { selected = draft.date.toString(); reset() } },
                 // Deleted from its sheet, the entry's row still goes in dust, as a swiped one does.
                 onDelete = { e ->
                     editing = null
@@ -582,22 +596,33 @@ private fun DayHeroContent(
             )
         }
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
+        val unrecordedOnly = day.entries.isNotEmpty() && !day.hasRecordedEnergy
+        if (unrecordedOnly) {
             Text(
-                amount(Energy.kcal(intake)),
+                "未记热量",
                 color = extra.onHero,
-                style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
-                autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 38.sp),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                modifier = Modifier.weight(1f, fill = false),
             )
-            Text(
-                "kcal",
-                color = extra.onHeroMuted,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
-            )
+        } else {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    amount(Energy.kcal(intake)),
+                    color = extra.onHero,
+                    style = MaterialTheme.typography.displayMedium.merge(NumberStyle),
+                    autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 38.sp),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    "kcal",
+                    color = extra.onHeroMuted,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
+                )
+            }
         }
         FlowRow(
             Modifier.padding(top = 8.dp),
@@ -607,6 +632,7 @@ private fun DayHeroContent(
             val deficit = day.deficitCal
             val (statusText, statusDot) = when {
                 day.entries.isEmpty() -> (if (isToday) "今日暂无记录" else "当日暂无记录") to extra.onHeroMuted
+                unrecordedOnly -> (if (isToday) "今日已记 ${day.entries.size} 笔 · 热量待补" else "当日已记 ${day.entries.size} 笔 · 热量待补") to cs.secondary
                 deficit == null -> (if (isToday) "今日已记 ${day.entries.size} 笔" else "当日已记 ${day.entries.size} 笔") to cs.secondary
                 deficit >= 0 -> ("缺口 ${amount(Energy.kcal(deficit))} kcal" + if (isToday) " · 截至现在" else "") to cs.primary
                 else -> ("超出 ${amount(Energy.kcal(-deficit))} kcal" + if (isToday) " · 截至现在" else "") to cs.secondary
@@ -622,6 +648,25 @@ private fun DayHeroContent(
             ) {
                 Dot(if (hidden) extra.onHeroMuted else statusDot, 6.dp)
                 Text(statusText, color = extra.onHero, style = MaterialTheme.typography.labelMedium.merge(NumberStyle), maxLines = 1)
+            }
+            if (day.partialEnergy) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(aurora.pane)
+                        .border(0.65.dp, aurora.paneRim, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Dot(cs.secondary, 6.dp)
+                    Text(
+                        "已记热量 · 另有 ${day.unrecordedEnergyCount} 笔待补",
+                        color = extra.onHero,
+                        style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
+                        maxLines = 1,
+                    )
+                }
             }
             if (!isToday) {
                 Text(
@@ -649,7 +694,11 @@ private fun DayHeroContent(
                     modifier = Modifier.weight(1f).padding(bottom = 2.dp),
                 )
                 Text(
-                    if (hidden) MASKED else "${(intake * 100 + burn.restingCal / 2) / burn.restingCal}%",
+                    when {
+                        unrecordedOnly -> "—"
+                        hidden -> MASKED
+                        else -> "${(intake * 100 + burn.restingCal / 2) / burn.restingCal}%"
+                    },
                     color = extra.onHero,
                     style = MaterialTheme.typography.titleMedium.merge(NumberStyle),
                     fontWeight = FontWeight.Bold,
@@ -657,7 +706,7 @@ private fun DayHeroContent(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            IntakeBar(day.intakeCal, burn.restingCal)
+            IntakeBar(if (hidden || unrecordedOnly) 0L else day.intakeCal, burn.restingCal, hideFill = hidden)
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FrostedStatPane(
@@ -723,12 +772,12 @@ private fun FrostedStatPane(label: String, value: String, modifier: Modifier = M
  * 12dp container so the resting-rate tick never overflows outside its bounds.
  */
 @Composable
-private fun IntakeBar(intakeCal: Long, burnCal: Long) {
+private fun IntakeBar(intakeCal: Long, burnCal: Long, hideFill: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     val extra = AppTheme.extra
     val top = maxOf(intakeCal, burnCal).coerceAtLeast(1).toFloat()
-    val fill = intakeCal / top
-    val mark = burnCal / top
+    val fill = if (hideFill) 0f else intakeCal / top
+    val mark = if (hideFill) 1f else burnCal / top
     val over = intakeCal > burnCal
     val shown = remember { Animatable(0f) }
     LaunchedEffect(fill) { shown.animateTo(fill, tween(900, delayMillis = 160, easing = FastOutSlowInEasing)) }
@@ -808,7 +857,7 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
             Spacer(Modifier.weight(1f))
             if (any) {
                 Text(
-                    if (day.intakeCal > 0L) "${amount(Energy.kcal(day.intakeCal))} kcal" else "未记热量",
+                    if (day.hasRecordedEnergy) "${amount(Energy.kcal(day.intakeCal))} kcal" else "未记热量",
                     style = MaterialTheme.typography.labelLarge.merge(NumberStyle),
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
@@ -896,6 +945,7 @@ private fun EntriesCard(day: Energy.Day, today: LocalDate, onOpen: (FoodEntry) -
 private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
     val againSource = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -920,7 +970,7 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                foodPortion(e),
+                foodPortion(e, hide = hidden),
                 style = MaterialTheme.typography.labelMedium.merge(NumberStyle),
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
@@ -930,7 +980,7 @@ private fun EntryRow(e: FoodEntry, onClick: () -> Unit, onAgain: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val cal = Energy.energyOf(e)
-            if (cal > 0L || e.unit in FoodUnit.labelUnits) {
+            if (!Energy.isUnrecordedEnergy(e)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(amount(Energy.kcal(cal)), style = MaterialTheme.typography.titleSmall.merge(NumberStyle), fontWeight = FontWeight.SemiBold)
                     Text(" kcal", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 1.dp))
@@ -987,8 +1037,9 @@ private fun NutrientsCard(day: Energy.Day) {
         if (hasMacros) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(reveal.value).height(7.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                parts.filter { it.first.third > 0 }.forEach { (p, color) ->
-                    Box(Modifier.weight(p.third.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color))
+                val barParts = if (hidden) parts else parts.filter { it.first.third > 0 }
+                barParts.forEach { (p, color) ->
+                    Box(Modifier.weight(if (hidden) 1f else p.third.toFloat()).fillMaxHeight().clip(RoundedCornerShape(50)).background(color))
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -1009,7 +1060,7 @@ private fun NutrientsCard(day: Energy.Day) {
                             Text(p.first, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(
-                            "${Energy.grams(p.second)} g",
+                            "${amount(Energy.grams(p.second))} g",
                             style = MaterialTheme.typography.titleSmall.merge(NumberStyle),
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurface,
@@ -1023,8 +1074,8 @@ private fun NutrientsCard(day: Energy.Day) {
         }
         if (t.sodiumMg > 0) {
             val sodiumLimitMg = 2_000f
-            val ratio = (t.sodiumMg / sodiumLimitMg).coerceIn(0f, 1f)
-            val sodiumTone = if (t.sodiumMg > 2_000L) cs.error else cs.tertiary
+            val ratio = if (hidden) 0f else (t.sodiumMg / sodiumLimitMg).coerceIn(0f, 1f)
+            val sodiumTone = if (!hidden && t.sodiumMg > 2_000L) cs.error else cs.tertiary
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1038,12 +1089,14 @@ private fun NutrientsCard(day: Energy.Day) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("钠", style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
                     Spacer(Modifier.width(8.dp))
-                    Text("${Energy.milligrams(t.sodiumMg)} mg", style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = sodiumTone, fontWeight = FontWeight.SemiBold)
+                    Text("${amount(Energy.milligrams(t.sodiumMg))} mg", style = MaterialTheme.typography.labelLarge.merge(NumberStyle), color = sodiumTone, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text("日参考 2,000 mg", style = MaterialTheme.typography.labelSmall.merge(NumberStyle), color = cs.onSurfaceVariant)
                 }
                 Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(sodiumTone.copy(alpha = 0.14f))) {
-                    Box(Modifier.fillMaxWidth(ratio * reveal.value).fillMaxHeight().clip(RoundedCornerShape(50)).background(sodiumTone))
+                    if (!hidden) {
+                        Box(Modifier.fillMaxWidth(ratio * reveal.value).fillMaxHeight().clip(RoundedCornerShape(50)).background(sodiumTone))
+                    }
                 }
             }
         }
@@ -1065,6 +1118,7 @@ private fun NutrientsCard(day: Energy.Day) {
 private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSelect: (LocalDate) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val hidden = LocalHideAmounts.current
     val end = today.minusWeeks((today.toEpochDay() - selected.toEpochDay()).coerceAtLeast(0) / 7)
     val canNextWeek = end.isBefore(today)
     val days = remember(s, end) { (6 downTo 0).map { s.day(end.minusDays(it.toLong())) } }
@@ -1073,7 +1127,7 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
         val current = end == today
         Energy.averageDeficit(if (current) today else end.plusDays(1), if (current) 6 else 7, s.entries, s.profile, s.records)
     }
-    val top = days.maxOf { maxOf(it.intakeCal, it.burn?.restingCal ?: 0L) }.coerceAtLeast(1L)
+    val top = days.maxOf { maxOf(if (it.hasRecordedEnergy) it.intakeCal else 0L, it.burn?.restingCal ?: 0L) }.coerceAtLeast(1L)
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(900, delayMillis = 150, easing = FastOutSlowInEasing)) }
     val bar = cs.secondary
@@ -1124,7 +1178,11 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (d.entries.isEmpty()) " " else amount(Energy.kcal(d.intakeCal)),
+                        when {
+                            d.entries.isEmpty() -> " "
+                            !d.hasRecordedEnergy -> "—"
+                            else -> amount(Energy.kcal(d.intakeCal))
+                        },
                         style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
                         color = if (on) cs.onSurface else cs.onSurfaceVariant,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
@@ -1169,54 +1227,75 @@ private fun WeekCard(s: FoodState, today: LocalDate, selected: LocalDate, onSele
             days.forEachIndexed { i, d ->
                 val cx = colW * i + colW / 2f
                 val on = d.date == selected
-                if (d.entries.isEmpty()) {
-                    drawCircle(level.copy(alpha = 0.28f), 2.5.dp.toPx(), Offset(cx, baseLineY - 2.5.dp.toPx()))
-                } else {
-                    val barH = (chartH * d.intakeCal / top * reveal.value).coerceAtLeast(5.dp.toPx())
-                    val left = cx - barW / 2f
-                    val topY = baseLineY - barH
-                    val topColor = if (on) bar else bar.copy(alpha = 0.56f)
-                    val bottomColor = if (on) bar.copy(alpha = 0.72f) else bar.copy(alpha = 0.30f)
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(listOf(topColor, bottomColor), startY = topY, endY = baseLineY),
-                        topLeft = Offset(left, topY),
-                        size = Size(barW, barH),
-                        cornerRadius = CornerRadius(barW / 2f),
-                    )
-                    if (on) {
-                        drawCircle(Color.White.copy(alpha = 0.85f), 2.dp.toPx(), Offset(cx, topY + minOf(barW / 2f, barH / 2f)))
+                when {
+                    d.entries.isEmpty() -> {
+                        drawCircle(level.copy(alpha = 0.28f), 2.5.dp.toPx(), Offset(cx, baseLineY - 2.5.dp.toPx()))
+                    }
+                    !d.hasRecordedEnergy -> {
+                        val r = 4.dp.toPx()
+                        drawCircle(
+                            color = if (on) bar else bar.copy(alpha = 0.56f),
+                            radius = r,
+                            center = Offset(cx, baseLineY - r - 1.dp.toPx()),
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 2.dp.toPx())),
+                            ),
+                        )
+                    }
+                    else -> {
+                        val barH = if (hidden) {
+                            (chartH * 0.48f * reveal.value).coerceAtLeast(5.dp.toPx())
+                        } else {
+                            (chartH * d.intakeCal / top * reveal.value).coerceAtLeast(5.dp.toPx())
+                        }
+                        val left = cx - barW / 2f
+                        val topY = baseLineY - barH
+                        val topColor = if (on) bar else bar.copy(alpha = 0.56f)
+                        val bottomColor = if (on) bar.copy(alpha = 0.72f) else bar.copy(alpha = 0.30f)
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(listOf(topColor, bottomColor), startY = topY, endY = baseLineY),
+                            topLeft = Offset(left, topY),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f),
+                        )
+                        if (on) {
+                            drawCircle(Color.White.copy(alpha = 0.85f), 2.dp.toPx(), Offset(cx, topY + minOf(barW / 2f, barH / 2f)))
+                        }
                     }
                 }
             }
 
             // Continuous dashed resting-rate line running uninterrupted across all 7 days.
-            val burnPath = Path()
-            var started = false
-            days.forEachIndexed { i, d ->
-                val b = d.burn ?: return@forEachIndexed
-                val y = baseLineY - chartH * b.restingCal / top
-                val x = when (i) {
-                    0 -> 2.dp.toPx()
-                    days.lastIndex -> size.width - 2.dp.toPx()
-                    else -> colW * i + colW / 2f
+            if (!hidden) {
+                val burnPath = Path()
+                var started = false
+                days.forEachIndexed { i, d ->
+                    val b = d.burn ?: return@forEachIndexed
+                    val y = baseLineY - chartH * b.restingCal / top
+                    val x = when (i) {
+                        0 -> 2.dp.toPx()
+                        days.lastIndex -> size.width - 2.dp.toPx()
+                        else -> colW * i + colW / 2f
+                    }
+                    if (!started) {
+                        burnPath.moveTo(x, y)
+                        started = true
+                    } else {
+                        burnPath.lineTo(x, y)
+                    }
                 }
-                if (!started) {
-                    burnPath.moveTo(x, y)
-                    started = true
-                } else {
-                    burnPath.lineTo(x, y)
+                if (started) {
+                    drawPath(
+                        path = burnPath,
+                        color = level.copy(alpha = 0.78f),
+                        style = Stroke(
+                            width = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+                        ),
+                    )
                 }
-            }
-            if (started) {
-                drawPath(
-                    path = burnPath,
-                    color = level.copy(alpha = 0.78f),
-                    style = Stroke(
-                        width = 1.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
-                    ),
-                )
             }
         }
         // Day-of-week pills below the canvas.

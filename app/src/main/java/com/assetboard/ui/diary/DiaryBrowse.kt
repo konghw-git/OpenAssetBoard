@@ -68,14 +68,16 @@ import com.assetboard.ui.components.GlassScaffold
 import com.assetboard.ui.components.HeaderAction
 import com.assetboard.ui.components.SectionCard
 import com.assetboard.ui.components.auroraSurface
-import com.assetboard.ui.components.highlight
 import com.assetboard.ui.components.pressScale
-import com.assetboard.ui.components.snippet
 import com.assetboard.ui.components.verticalScrollWithIndicator
 import com.assetboard.ui.notes.SearchEntryReader
+import com.assetboard.ui.notes.multiHighlight
+import com.assetboard.ui.notes.multiSnippet
+import com.assetboard.ui.notes.queryTerms
 import com.assetboard.ui.theme.AppTheme
 import com.assetboard.ui.theme.NumberStyle
 import com.assetboard.ui.theme.OnAurora
+import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -289,8 +291,10 @@ private fun DayCell(
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
+    val info = remember(d) { ChineseCalendar.info(d) }
+    val specialLabel = remember(info) { info.festivals.firstOrNull() ?: info.solarTerm }
     val label = remember(d) { ChineseCalendar.cellLabel(d) }
-    val festival = label.length > 2 || label.endsWith("节") || label == "除夕"
+    val festival = specialLabel != null || label.length > 2 || label.endsWith("节") || label == "除夕"
     val shape = RoundedCornerShape(12.dp)
     val fg = when {
         written -> cs.onPrimary
@@ -307,7 +311,7 @@ private fun DayCell(
     Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = 56.dp)
             .clip(shape)
             .background(if (written) writtenBrush else SolidColor(Color.Transparent))
             .then(if (isToday) Modifier.border(2.dp, if (written) cs.onPrimary.copy(alpha = 0.72f) else cs.primary, shape) else Modifier)
@@ -333,9 +337,22 @@ private fun DayCell(
                 )
             }
         }
-        // The day's mood takes the lunar line: on the diary's own calendar it says more.
+        // When a mood is recorded, keep both the mood emoji and any festival / solar-term micro-badge.
         if (mood != null) {
-            Text(mood.emoji, fontSize = 13.sp, maxLines = 1)
+            val badge = specialLabel ?: label.takeIf { festival }
+            if (badge != null) {
+                Text(mood.emoji, fontSize = 11.5.sp, lineHeight = 13.sp, maxLines = 1)
+                Text(
+                    badge,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    color = if (written) cs.onPrimary.copy(alpha = 0.90f) else cs.secondary,
+                )
+            } else {
+                Text(mood.emoji, fontSize = 13.sp, maxLines = 1)
+            }
         } else {
             Text(
                 label,
@@ -359,7 +376,19 @@ fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
     val cs = MaterialTheme.colorScheme
     EntrySearch(
         title = "搜索日记", prompt = "搜索日记正文", countLabel = { "$it 篇日记" },
-        dateLabel = "日记日期", search = diary::searchResults, rowKey = { it.id }, onBack = onBack,
+        dateLabel = "日记日期",
+        search = { q, from, to, limit ->
+            val terms = queryTerms(q)
+            if (terms.size <= 1) {
+                diary.searchResults(q, from, to, limit)
+            } else {
+                val anchor = terms.maxBy { it.length }
+                diary.searchResults(anchor, from, to, Int.MAX_VALUE).map { rows ->
+                    rows.filter { e -> terms.all { t -> e.body.contains(t, ignoreCase = true) } }.take(limit)
+                }
+            }
+        },
+        rowKey = { it.id }, onBack = onBack,
         reader = { entry, term, close ->
             SearchEntryReader(
                 entry.date, entry.body, term, isNote = false, onBack = close,
@@ -367,6 +396,7 @@ fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
             )
         },
     ) { entry, term, read ->
+        val terms = remember(term) { queryTerms(term) }
         val parsed = remember(entry.date) { runCatching { LocalDate.parse(entry.date) }.getOrNull() }
         val readable = remember(parsed, entry.date) {
             if (parsed != null) "${parsed.year}年${parsed.monthValue}月${parsed.dayOfMonth}日 · ${Recurrence.weekName(parsed.dayOfWeek)}" else entry.date
@@ -401,7 +431,7 @@ fun DiarySearchScreen(onBack: () -> Unit, onPick: (LocalDate) -> Unit) {
                 }
             }
             Text(
-                highlight(snippet(entry.body, term), term, cs.primary),
+                multiHighlight(multiSnippet(entry.body, terms), terms, cs.primary),
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,

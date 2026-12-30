@@ -47,6 +47,31 @@ class MergeTest {
         }
     }
 
+    /** A real format-20 backup merges cleanly with itself and with format-19. */
+    @Test
+    fun aRealFormatTwentyBackupMergesWithItselfAndWithNineteen() {
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
+        val v19 = Json.parseToJsonElement(
+            checkNotNull(javaClass.classLoader?.getResource("backups/format-19.json")).readText(),
+        ) as JsonObject
+        val v20 = Json.parseToJsonElement(
+            checkNotNull(javaClass.classLoader?.getResource("backups/format-20.json")).readText(),
+        ) as JsonObject
+
+        val self = Merge.merge(v20, v20)
+        assertEquals(CanonicalJson.canonicalJson(v20), CanonicalJson.canonicalJson(self.data))
+        val decodedSelf = json.decodeFromJsonElement(BackupFile.serializer(), self.data)
+        assertEquals(20, decodedSelf.formatVersion)
+        assertEquals(18, decodedSelf.schemaVersion)
+
+        val forward = Merge.merge(v19, v20)
+        val reverse = Merge.merge(v20, v19)
+        assertEquals(CanonicalJson.canonicalJson(forward.data), CanonicalJson.canonicalJson(reverse.data))
+        val decoded = json.decodeFromJsonElement(BackupFile.serializer(), forward.data)
+        assertEquals(20, decoded.formatVersion)
+        assertEquals(18, decoded.schemaVersion)
+    }
+
     /** A real format-19 backup, with todo/checklist timestamps present, survives a merge and decodes back. */
     @Test
     fun aRealFormatNineteenBackupMergesWithItselfAndWithEighteen() {

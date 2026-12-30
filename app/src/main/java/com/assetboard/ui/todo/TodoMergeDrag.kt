@@ -250,6 +250,7 @@ internal fun Modifier.todoMergeDragHost(state: TodoMergeDragState): Modifier =
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == held.id } ?: break
                     if (change.isConsumed) break
+                    event.changes.forEach { if (it.id != held.id) it.consume() }
                     if (!change.pressed) {
                         finished = change.previousPressed
                         change.consume()

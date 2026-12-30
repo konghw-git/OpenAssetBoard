@@ -32,6 +32,7 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
     var resolveOffsetTop: ((Int) -> Float?)? = null
 
     private val history = EditHistory()
+    private var compositionBase: TextFieldValue? = null
     var canUndo by mutableStateOf(false)
         private set
     var canRedo by mutableStateOf(false)
@@ -53,18 +54,36 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
      */
     fun sync(text: String) {
         if (value.text == text) return
+        compositionBase = null
         history.clear()
         canUndo = false
         canRedo = false
         value = TextFieldValue(text, TextRange(text.length))
     }
 
+    /** Positions the cursor at [offset] when entering edit mode from a tap in reading mode. */
+    fun placeCursor(offset: Int) {
+        val clamped = offset.coerceIn(0, value.text.length)
+        val snapped = NoteMarkdownEdit.snapCursor(documentFor(value.text), clamped)
+        value = value.copy(selection = TextRange(snapped))
+    }
+
     fun edit(next: TextFieldValue) {
         val before = value
         var v = next
-        // While the IME is composing (pinyin, say) leave its text alone: the smart edits below
-        // need a settled value and a single, committed change.
-        if (v.text != value.text && v.composition == null) {
+        // While the IME is composing (pinyin, say) leave its text alone and defer recording in
+        // EditHistory until composition settles so undo steps revert whole words rather than syllables.
+        val wasComposing = compositionBase != null
+        if (v.composition != null) {
+            if (compositionBase == null) compositionBase = before
+            val changed = v.text != value.text
+            value = v
+            if (changed) onInput(v.text)
+            return
+        }
+        val base = compositionBase ?: before
+        compositionBase = null
+        if (!wasComposing && v.text != value.text) {
             NoteMarkdownEdit.backspaceAtMarker(
                 value.text, value.selection.start, value.selection.end,
                 v.text, v.selection.start, v.selection.end,
@@ -74,20 +93,21 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
                     v.text, v.selection.start, v.selection.end,
                 )?.let { v = TextFieldValue(it.text, TextRange(it.start, it.end)) }
         }
-        if (v.composition == null && v.selection.collapsed) {
+        if (v.selection.collapsed) {
             val snapped = NoteMarkdownEdit.snapCursor(documentFor(v.text), v.selection.start)
             if (snapped != v.selection.start) v = v.copy(selection = TextRange(snapped))
         }
         val changed = v.text != value.text
         value = v
-        if (changed) {
-            onInput(v.text)
-            record(before, v, kindOf(before, v))
+        if (changed) onInput(v.text)
+        if (v.text != base.text) {
+            record(base, v, kindOf(base, v))
         }
     }
 
     fun apply(result: NoteMarkdownEdit.Result) {
-        val before = value
+        val before = compositionBase ?: value
+        compositionBase = null
         value = TextFieldValue(result.text, TextRange(result.start, result.end))
         onInput(result.text)
         record(before, value, EditHistory.Kind.COMMAND)
@@ -95,7 +115,8 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
 
     /** Tapping the box drawn over a checklist's marker. */
     fun toggleTask(line: NoteMarkdown.Line) {
-        val before = value
+        val before = compositionBase ?: value
+        compositionBase = null
         val text = NoteMarkdownEdit.setChecked(value.text, line, !line.checked) ?: return
         value = value.copy(text = text)
         onInput(text)
@@ -122,6 +143,7 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
      * itself and never runs through the smart-edit rules.
      */
     fun undo() {
+        compositionBase = null
         val back = history.undo(snapshot(value))
         if (back == null) {
             canUndo = history.canUndo
@@ -132,6 +154,7 @@ class NoteEditorState(private val onInput: (String) -> Unit) {
     }
 
     fun redo() {
+        compositionBase = null
         val forward = history.redo(snapshot(value))
         if (forward == null) {
             canUndo = history.canUndo

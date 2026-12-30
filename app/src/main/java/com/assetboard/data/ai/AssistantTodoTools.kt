@@ -21,7 +21,7 @@ internal fun AssistantTools.buildTodoTools(): List<AiAgent.Tool> = listOf(
     tool(
         name = "read_todos",
         scope = "todos",
-        description = "读取待办事项（含 ID、标题、备注、计划日、提醒/强提醒、截止日、星标、重复规则、清单/分区与全部子清单项）",
+        description = "读取待办事项（含 ID、标题、备注、计划日、提醒/强提醒、截止日、星标、重复规则、完成/修改时间、清单/分区与全部子清单项及完成时间）",
         args = "status: open/completed/all（默认 open）; date: yyyy-MM-dd（可省）; query: 关键词（可省）; offset",
         keys = setOf("status", "date", "query", "offset"),
         run = ::readTodos,

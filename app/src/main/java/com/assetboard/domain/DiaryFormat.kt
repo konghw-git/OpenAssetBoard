@@ -20,15 +20,41 @@ object DiaryFormat {
     const val INDENT = "　　"
 
     fun tidy(text: String): String {
-        val kept = mutableListOf<String>()
-        for (line in text.replace("\r\n", "\n").replace('\r', '\n').split('\n').map(::clean)) {
-            if (line.isEmpty() && (kept.isEmpty() || kept.last().isEmpty())) continue
-            kept += line
+        val rawLines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        data class Entry(val text: String, val verbatim: Boolean)
+        val kept = mutableListOf<Entry>()
+        var fenceChar: Char? = null
+        var fenceLen = 0
+        for (raw in rawLines) {
+            val fence = FENCE.matchEntire(raw)
+            if (fenceChar != null) {
+                kept += Entry(raw, verbatim = true)
+                if (fence != null && fence.groupValues[1][0] == fenceChar && fence.groupValues[1].length >= fenceLen && fence.groupValues[2].isBlank()) {
+                    fenceChar = null
+                    fenceLen = 0
+                }
+                continue
+            }
+            if (fence != null && '`' !in fence.groupValues[2]) {
+                fenceChar = fence.groupValues[1][0]
+                fenceLen = fence.groupValues[1].length
+                kept += Entry(raw, verbatim = true)
+                continue
+            }
+            val leadTrimmed = raw.trim { it.isWhitespace() || it == '\u00A0' }
+            if (TABLE.containsMatchIn(leadTrimmed)) {
+                kept += Entry(leadTrimmed, verbatim = true)
+                continue
+            }
+            val cleaned = clean(raw)
+            if (cleaned.isEmpty() && (kept.isEmpty() || (kept.last().text.isEmpty() && !kept.last().verbatim))) continue
+            kept += Entry(cleaned, verbatim = false)
         }
-        while (kept.lastOrNull()?.isEmpty() == true) kept.removeAt(kept.lastIndex)
-        val titled = kept.size > 1 && isTitle(kept.first())
-        return kept.mapIndexed { i, l ->
-            if (l.isEmpty() || (i == 0 && titled) || LIST.containsMatchIn(l) || MARKDOWN.containsMatchIn(l)) l else INDENT + l
+        while (kept.lastOrNull()?.let { !it.verbatim && it.text.isEmpty() } == true) kept.removeAt(kept.lastIndex)
+        val titled = kept.size > 1 && !kept.first().verbatim && isTitle(kept.first().text)
+        return kept.mapIndexed { i, e ->
+            val l = e.text
+            if (e.verbatim || l.isEmpty() || (i == 0 && titled) || isBlockOrListLine(l)) l else INDENT + l
         }.joinToString("\n")
     }
 
@@ -93,14 +119,35 @@ object DiaryFormat {
     private fun isBlockOrListLine(leadTrimmed: String): Boolean =
         LIST.containsMatchIn(leadTrimmed) || MARKDOWN.containsMatchIn(leadTrimmed) || TABLE.containsMatchIn(leadTrimmed)
 
-    /** One line as [tidy] leaves it, before the indent. */
+    /** One line as [tidy] leaves it, before the indent; inline code spans and Markdown/HTTP URLs stay untouched. */
     internal fun clean(line: String): String {
-        var s = line.trim { it.isWhitespace() || it == ' ' }
-        s = buildString(s.length) { for (c in s) append(halfWidth(c)) }
+        val trimmed = line.trim { it.isWhitespace() || it == ' ' }
+        if (trimmed.isEmpty()) return ""
+        val tokens = mutableListOf<String>()
+        val masked = PROTECTED_SPAN.replace(trimmed) { m ->
+            val idx = tokens.size
+            val raw = m.value
+            // Inside `[label](url)`, tidy the label if it is prose, while keeping `(url)` verbatim.
+            val mdLink = MD_LINK.matchEntire(raw)
+            tokens += if (mdLink != null) {
+                "[${cleanPlainSegment(mdLink.groupValues[1])}](${mdLink.groupValues[2]})"
+            } else {
+                raw
+            }
+            "\uE000$idx\uE001"
+        }
+        val cleaned = cleanPlainSegment(masked)
+        return TOKEN_PLACEHOLDER.replace(cleaned) { tokens[it.groupValues[1].toInt()] }
+    }
+
+    private fun cleanPlainSegment(segment: String): String {
+        var s = buildString(segment.length) { for (c in segment) append(halfWidth(c)) }
         s = SPACES.replace(s, " ")
         s = punctuation(s)
         s = NEAR_PUNCT.replace(s) { it.groupValues[1] }
         s = BETWEEN_HAN.replace(s, "$1")
+        s = HAN_TO_TOKEN_SPACE.replace(s, "$1$2")
+        s = TOKEN_TO_HAN_SPACE.replace(s, "$1$2")
         return s
     }
 
@@ -147,6 +194,12 @@ object DiaryFormat {
     private val ELLIPSIS = Regex("(?<=[\\p{IsHan}，])(?:\\.{2,}|。{2,}|…+)")
     private val PARENS = Regex("\\(([^()]*\\p{IsHan}[^()]*)\\)")
     private val TIME = Regex("(\\d)：(\\d)")
+    private val PROTECTED_SPAN = Regex("`+[^`]+`+|!?\\[[^\\]\\n]*]\\([^)\\s]+\\)|https?://\\S+")
+    private val MD_LINK = Regex("^(!?\\[)([^\\]\\n]*)]\\(([^)\\s]+)\\)$")
+        .let { Regex("^\\[([^\\]\\n]*)]\\(([^)\\s]+)\\)$") }
+    private val TOKEN_PLACEHOLDER = Regex("\uE000(\\d+)\uE001")
+    private val HAN_TO_TOKEN_SPACE = Regex("(\\p{IsHan}) (\uE000\\d+\uE001)")
+    private val TOKEN_TO_HAN_SPACE = Regex("(\uE000\\d+\uE001) (\\p{IsHan})")
 
     /** Bullets, numbering (not a decimal), 一、 headings and a leading time: these sit flush. */
     private val LIST = Regex("^(?:[-*·•] |\\d{1,3}[.、)）](?!\\d)|[（(]\\d{1,3}[)）]|[①-⑳]|[一二三四五六七八九十]{1,3}、|\\d{1,2}:\\d{2})")

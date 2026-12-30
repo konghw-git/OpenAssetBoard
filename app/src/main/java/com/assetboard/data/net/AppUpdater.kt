@@ -221,6 +221,7 @@ class AppUpdater(
 
     /** See [ReleasePage]. The size is not known here; the download reads it from the response. */
     private fun fromPage(): Release? {
+        check(settings.networkEnabled.value) { "联网已关闭" }
         val repo = BuildConfig.UPDATE_REPO
         val url = URL(ReleasePage.latestUrl(repo))
         val c = url.openConnection() as HttpURLConnection
@@ -282,6 +283,15 @@ class AppUpdater(
         prompt.value = false
     }
 
+    /** Stops any active network check or APK download when the master networking switch is turned off. */
+    fun onNetworkDisabled() {
+        if (_state.value is UpdateState.Checking || _state.value is UpdateState.Downloading) {
+            job?.cancel()
+            val r = downloading()
+            _state.value = if (r != null) UpdateState.Failed("联网已关闭，下载已停止", r) else UpdateState.Idle
+        }
+    }
+
     /**
      * Through the mirror when one is set, and straight from GitHub when that fails: the signature
      * check, not the source, is what makes a file safe to install.
@@ -320,6 +330,7 @@ class AppUpdater(
                 var total = 0L
                 var shown = -1
                 while (isActive) {
+                    if (!settings.networkEnabled.value) throw IOException("联网已关闭")
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -351,7 +362,7 @@ class AppUpdater(
     }
 
     private fun signers(p: PackageInfo): Set<String>? =
-        p.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+        p.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()?.takeIf { it.isNotEmpty() }
 
     /**
      * Backs up first when a backup folder is set, then opens the system installer (or, the first
@@ -410,13 +421,14 @@ class AppUpdater(
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 
     var mirror: String
-        get() = settings.string(KEY_MIRROR).orEmpty()
+        get() = normalizeMirror(settings.string(KEY_MIRROR).orEmpty())
         set(value) {
-            settings.putString(KEY_MIRROR, normalizeMirror(value).ifEmpty { null })
-            _mirrorState.value = normalizeMirror(value)
+            val normalized = normalizeMirror(value)
+            settings.putString(KEY_MIRROR, normalized.ifEmpty { null })
+            _mirrorState.value = normalized
         }
 
-    private val _mirrorState = MutableStateFlow(settings.string(KEY_MIRROR).orEmpty())
+    private val _mirrorState = MutableStateFlow(normalizeMirror(settings.string(KEY_MIRROR).orEmpty()))
     /** The mirror in use, for the settings row to follow. */
     val mirrorState: StateFlow<String> = _mirrorState.asStateFlow()
 
@@ -464,6 +476,7 @@ class AppUpdater(
     private fun probeMirror(url: String): Long {
         val start = System.nanoTime()
         return try {
+            check(settings.networkEnabled.value) { "联网已关闭" }
             val c = URL(url).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 6_000
@@ -492,6 +505,7 @@ class AppUpdater(
 
     /** [read] gets the body and its length, or -1 when the server does not say. */
     private inline fun <T> get(url: URL, timeoutMs: Int = 15_000, read: (java.io.InputStream, Long) -> T): T {
+        check(settings.networkEnabled.value) { "联网已关闭" }
         val c = url.openConnection() as HttpURLConnection
         try {
             c.connectTimeout = timeoutMs
@@ -514,10 +528,12 @@ class AppUpdater(
     }
 
     /** A prefix for the release URL: https only, and ending in a slash so it simply replaces the host. */
-    private fun normalizeMirror(raw: String): String {
+    internal fun normalizeMirror(raw: String): String {
         val v = raw.trim()
-        if (v.isEmpty()) return ""
-        return if (v.endsWith("/")) v else "$v/"
+        if (v.isEmpty() || !v.startsWith("https://", ignoreCase = true)) return ""
+        val https = "https://" + v.substring(8)
+        if (https.removePrefix("https://").trimEnd('/').isEmpty()) return ""
+        return if (https.endsWith("/")) https else "$https/"
     }
 
     /** Whether any activity is resumed; starting the installer from the background would be dropped. */

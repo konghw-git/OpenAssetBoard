@@ -24,6 +24,13 @@ import (
 	"github.com/konghw-git/OpenAssetBoard/server/internal/store"
 )
 
+const (
+	defaultMaxBlobBytes          int64 = 64 << 20
+	authBodyLimit                int64 = 8 << 10
+	defaultRateLimiterMaxEntries       = 10_000
+	refreshIdempotencyWindow           = 15 * time.Minute
+)
+
 type Config struct {
 	Store        *store.Store
 	Hasher       *auth.Hasher
@@ -40,7 +47,8 @@ type Config struct {
 	LoginUserLimit int
 	// PasswordUserLimit bounds how often one signed-in user may try to change their password
 	// with a wrong old password, so a stolen access token cannot be turned into a password.
-	PasswordUserLimit int
+	PasswordUserLimit   int
+	RateLimitMaxEntries int
 }
 
 type Server struct {
@@ -56,6 +64,7 @@ type Server struct {
 	ipLimiter       *rateLimiter
 	userLimiter     *rateLimiter
 	passwordLimiter *rateLimiter
+	refreshCache    *refreshCache
 	dummyHash       string
 }
 
@@ -73,7 +82,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.RefreshTTL = 3650 * 24 * time.Hour
 	}
 	if cfg.MaxBlobBytes <= 0 {
-		cfg.MaxBlobBytes = 32 << 20
+		cfg.MaxBlobBytes = defaultMaxBlobBytes
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -96,6 +105,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.PasswordUserLimit <= 0 {
 		cfg.PasswordUserLimit = 5
 	}
+	if cfg.RateLimitMaxEntries <= 0 {
+		cfg.RateLimitMaxEntries = defaultRateLimiterMaxEntries
+	}
 	dummy, err := cfg.Hasher.Hash("dummy-password-that-is-never-valid")
 	if err != nil {
 		return nil, fmt.Errorf("prepare login timing hash: %w", err)
@@ -110,9 +122,10 @@ func New(cfg Config) (*Server, error) {
 		now:             cfg.Now,
 		log:             cfg.Logger,
 		version:         cfg.Version,
-		ipLimiter:       newRateLimiter(cfg.LoginIPLimit, cfg.LoginWindow),
-		userLimiter:     newRateLimiter(cfg.LoginUserLimit, cfg.LoginWindow),
-		passwordLimiter: newRateLimiter(cfg.PasswordUserLimit, cfg.LoginWindow),
+		ipLimiter:       newRateLimiterWithMax(cfg.LoginIPLimit, cfg.LoginWindow, cfg.RateLimitMaxEntries),
+		userLimiter:     newRateLimiterWithMax(cfg.LoginUserLimit, cfg.LoginWindow, cfg.RateLimitMaxEntries),
+		passwordLimiter: newRateLimiterWithMax(cfg.PasswordUserLimit, cfg.LoginWindow, cfg.RateLimitMaxEntries),
+		refreshCache:    newRefreshCache(refreshIdempotencyWindow, cfg.RateLimitMaxEntries),
 		dummyHash:       dummy,
 	}, nil
 }
@@ -232,13 +245,32 @@ func (s *Server) requireAuth(next func(http.ResponseWriter, *http.Request, store
 	})
 }
 
+func parseHeaderIP(raw string) (string, bool) {
+	if len(raw) > 64 {
+		return "", false
+	}
+	ip := strings.TrimSpace(raw)
+	if ip == "" || len(ip) > 64 {
+		return "", false
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return "", false
+	}
+	return parsed.String(), true
+}
+
 func (s *Server) clientIP(r *http.Request) string {
 	if s.trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if i := strings.IndexByte(xff, ','); i >= 0 {
-				xff = xff[:i]
+		if ip, ok := parseHeaderIP(r.Header.Get("X-Gain-Client-IP")); ok {
+			return ip
+		}
+		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+			xff := vals[len(vals)-1]
+			if i := strings.LastIndexByte(xff, ','); i >= 0 {
+				xff = xff[i+1:]
 			}
-			if ip := strings.TrimSpace(xff); ip != "" {
+			if ip, ok := parseHeaderIP(xff); ok {
 				return ip
 			}
 		}
@@ -279,7 +311,7 @@ type tokenResponse struct {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
-	if !decodeJSON(w, r, &req, 1<<20) {
+	if !decodeJSON(w, r, &req, authBodyLimit) {
 		return
 	}
 	username := strings.TrimSpace(req.Username)
@@ -290,16 +322,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		tooMany(w, retry)
 		return
 	}
-	userKey := "user-ip:" + strings.ToLower(username) + "|" + clientIP
-	if username != "" {
-		if ok, retry := s.userLimiter.allow(userKey, now); !ok {
-			tooMany(w, retry)
-			return
-		}
-	}
 	if !auth.ValidUsername(username) || !auth.ValidPassword(req.Password) {
-		// A wrong format and a wrong password look the same from outside.
+		// Validate before touching userLimiter so arbitrary oversized/invalid usernames never enter the map.
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		return
+	}
+	userKey := "user-ip:" + strings.ToLower(username) + "|" + clientIP
+	if ok, retry := s.userLimiter.allow(userKey, now); !ok {
+		tooMany(w, retry)
 		return
 	}
 
@@ -342,11 +372,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	var req refreshRequest
-	if !decodeJSON(w, r, &req, 1<<20) {
+	if !decodeJSON(w, r, &req, authBodyLimit) {
 		return
 	}
 	if req.RefreshToken == "" {
 		unauthorized(w)
+		return
+	}
+	attemptID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(attemptID) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Idempotency-Key is too long")
 		return
 	}
 	now := s.now()
@@ -355,14 +390,41 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	attemptID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if len(attemptID) > 128 {
-		writeError(w, http.StatusBadRequest, "bad_request", "Idempotency-Key is too long")
+	access, accessHash, err := auth.NewToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	rt, err := s.store.RotateRefresh(r.Context(), auth.HashToken(req.RefreshToken), newHash, now.Add(s.refreshTTL), now, attemptID)
+	oldHash := auth.HashToken(req.RefreshToken)
+	if attemptID != "" {
+		s.refreshCache.put(newHash, newRefresh, now)
+	}
+	finalRefresh := newRefresh
+	usedCandidate := true
+	user, err := s.store.RefreshSession(
+		r.Context(),
+		oldHash,
+		newHash,
+		now.Add(s.refreshTTL),
+		accessHash,
+		now.Add(s.accessTTL),
+		now,
+		attemptID,
+		func(existingHash []byte) bool {
+			if raw, ok := s.refreshCache.get(existingHash, now); ok {
+				finalRefresh = raw
+				usedCandidate = false
+				return true
+			}
+			return false
+		},
+	)
+	if attemptID != "" && (!usedCandidate || err != nil) {
+		s.refreshCache.delete(newHash)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrTokenReused) {
+			s.refreshCache.delete(oldHash)
 			unauthorized(w)
 			return
 		}
@@ -370,25 +432,12 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	user, err := s.store.UserByID(r.Context(), rt.UserID)
-	if err != nil || user.Disabled {
-		// The account was disabled between the rotation and this read; end every session.
-		_ = s.store.RevokeUserTokens(r.Context(), rt.UserID, now)
-		unauthorized(w)
-		return
-	}
-	access, accessHash, err := auth.NewToken()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "internal error")
-		return
-	}
-	if err := s.store.CreateAccessToken(r.Context(), user.ID, accessHash, now.Add(s.accessTTL), now); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "internal error")
-		return
+	if usedCandidate {
+		s.refreshCache.delete(oldHash)
 	}
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken:  access,
-		RefreshToken: newRefresh,
+		RefreshToken: finalRefresh,
 		ExpiresIn:    int64(s.accessTTL.Seconds()),
 		User:         userDTO{ID: user.ID, Username: user.Username},
 	})
@@ -399,7 +448,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 // user does not have to sign in again with what they just typed.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user store.User) {
 	var req changePasswordRequest
-	if !decodeJSON(w, r, &req, 1<<20) {
+	if !decodeJSON(w, r, &req, authBodyLimit) {
 		return
 	}
 	now := s.now()
@@ -462,7 +511,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user sto
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	var req refreshRequest
-	if !decodeJSON(w, r, &req, 1<<20) {
+	if !decodeJSON(w, r, &req, authBodyLimit) {
 		return
 	}
 	if req.RefreshToken != "" {
@@ -795,6 +844,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bo
 		return false
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "request body is too large")
+			return false
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "body must contain exactly one JSON value")
 		return false
 	}
@@ -859,41 +913,80 @@ type rateEntry struct {
 	count int
 }
 
-// rateLimiter is a fixed-window counter. One instance per server process is enough: there is
-// only one instance, and a restart resetting the counters is harmless.
+// rateLimiter is a bounded fixed-window counter. One instance per server process is enough:
+// there is only one instance, and a restart resetting the counters is harmless.
 type rateLimiter struct {
-	mu        sync.Mutex
-	window    time.Duration
-	limit     int
-	entries   map[string]rateEntry
-	lastSweep time.Time
+	mu         sync.Mutex
+	window     time.Duration
+	limit      int
+	maxEntries int
+	entries    map[string]rateEntry
+	lastSweep  time.Time
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
-	return &rateLimiter{window: window, limit: limit, entries: make(map[string]rateEntry)}
+	return newRateLimiterWithMax(limit, window, defaultRateLimiterMaxEntries)
+}
+
+func newRateLimiterWithMax(limit int, window time.Duration, maxEntries int) *rateLimiter {
+	if maxEntries <= 0 {
+		maxEntries = defaultRateLimiterMaxEntries
+	}
+	return &rateLimiter{
+		window:     window,
+		limit:      limit,
+		maxEntries: maxEntries,
+		entries:    make(map[string]rateEntry),
+	}
+}
+
+func (l *rateLimiter) sweepExpiredLocked(now time.Time) {
+	for k, e := range l.entries {
+		if now.Sub(e.start) >= l.window {
+			delete(l.entries, k)
+		}
+	}
+	l.lastSweep = now
 }
 
 func (l *rateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.window {
-		for k, e := range l.entries {
-			if now.Sub(e.start) >= l.window {
-				delete(l.entries, k)
-			}
-		}
-		l.lastSweep = now
+		l.sweepExpiredLocked(now)
 	}
-	e, ok := l.entries[key]
-	if !ok || now.Sub(e.start) >= l.window {
-		l.entries[key] = rateEntry{start: now, count: 1}
+	if e, ok := l.entries[key]; ok {
+		if now.Sub(e.start) >= l.window {
+			l.entries[key] = rateEntry{start: now, count: 1}
+			return true, 0
+		}
+		if e.count >= l.limit {
+			return false, e.start.Add(l.window).Sub(now)
+		}
+		e.count++
+		l.entries[key] = e
 		return true, 0
 	}
-	if e.count >= l.limit {
-		return false, e.start.Add(l.window).Sub(now)
+	if len(l.entries) >= l.maxEntries {
+		l.sweepExpiredLocked(now)
+		for len(l.entries) >= l.maxEntries {
+			var oldestKey string
+			var oldestStart time.Time
+			first := true
+			for k, entry := range l.entries {
+				if first || entry.start.Before(oldestStart) || (entry.start.Equal(oldestStart) && k < oldestKey) {
+					oldestKey = k
+					oldestStart = entry.start
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(l.entries, oldestKey)
+		}
 	}
-	e.count++
-	l.entries[key] = e
+	l.entries[key] = rateEntry{start: now, count: 1}
 	return true, 0
 }
 
@@ -901,4 +994,89 @@ func (l *rateLimiter) reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, key)
+}
+
+type refreshCacheEntry struct {
+	raw   string
+	start time.Time
+}
+
+// refreshCache retains recently minted wire refresh tokens by their SHA-256 hash so concurrent
+// or retried requests carrying the same Idempotency-Key can return the exact unconsumed token
+// without rotating twice. SQLite remains authoritative for validity and revocation.
+type refreshCache struct {
+	mu         sync.Mutex
+	window     time.Duration
+	maxEntries int
+	entries    map[string]refreshCacheEntry
+	lastSweep  time.Time
+}
+
+func newRefreshCache(window time.Duration, maxEntries int) *refreshCache {
+	if maxEntries <= 0 {
+		maxEntries = defaultRateLimiterMaxEntries
+	}
+	return &refreshCache{
+		window:     window,
+		maxEntries: maxEntries,
+		entries:    make(map[string]refreshCacheEntry),
+	}
+}
+
+func (c *refreshCache) sweepExpiredLocked(now time.Time) {
+	for k, e := range c.entries {
+		if now.Sub(e.start) >= c.window {
+			delete(c.entries, k)
+		}
+	}
+	c.lastSweep = now
+}
+
+func (c *refreshCache) put(hash []byte, raw string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= c.window {
+		c.sweepExpiredLocked(now)
+	}
+	key := string(hash)
+	if _, ok := c.entries[key]; !ok && len(c.entries) >= c.maxEntries {
+		c.sweepExpiredLocked(now)
+		for len(c.entries) >= c.maxEntries {
+			var oldestKey string
+			var oldestStart time.Time
+			first := true
+			for k, e := range c.entries {
+				if first || e.start.Before(oldestStart) || (e.start.Equal(oldestStart) && k < oldestKey) {
+					oldestKey = k
+					oldestStart = e.start
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = refreshCacheEntry{raw: raw, start: now}
+}
+
+func (c *refreshCache) get(hash []byte, now time.Time) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := string(hash)
+	e, ok := c.entries[key]
+	if !ok || now.Sub(e.start) >= c.window {
+		if ok {
+			delete(c.entries, key)
+		}
+		return "", false
+	}
+	return e.raw, true
+}
+
+func (c *refreshCache) delete(hash []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, string(hash))
 }

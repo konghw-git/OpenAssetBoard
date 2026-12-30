@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
@@ -28,6 +30,7 @@ import kotlinx.coroutines.launch
  */
 class RingService : Service() {
     private var player: MediaPlayer? = null
+    private var focusRequest: AudioFocusRequest? = null
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
     private var token: ReminderToken? = null
@@ -94,10 +97,24 @@ class RingService : Service() {
     }
 
     private fun startSound() {
-        if (player == null) {
+        val audio = getSystemService(AudioManager::class.java)
+        val inCall = audio?.mode == AudioManager.MODE_IN_CALL || audio?.mode == AudioManager.MODE_IN_COMMUNICATION
+        if (player == null && !inCall) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (focusRequest == null && audio != null) {
+                focusRequest = runCatching {
+                    AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .build()
+                        .also { audio.requestAudioFocus(it) }
+                }.getOrNull()
+            }
             player = runCatching {
                 MediaPlayer().apply {
-                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    setAudioAttributes(attrs)
                     setDataSource(this@RingService, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
                     isLooping = true
                     prepare()
@@ -111,6 +128,12 @@ class RingService : Service() {
         }
     }
 
+    private fun releaseAudioFocus() {
+        val req = focusRequest ?: return
+        focusRequest = null
+        runCatching { getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req) }
+    }
+
     /** Five minutes unanswered: stop, leave a silent note. */
     private fun timeout() {
         val t = token
@@ -122,6 +145,7 @@ class RingService : Service() {
         handler.removeCallbacksAndMessages(null)
         player?.runCatching { stop(); release() }
         player = null
+        releaseAudioFocus()
         vibrator?.cancel()
         vibrator = null
         _ringing.value = null
@@ -134,6 +158,7 @@ class RingService : Service() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         player?.runCatching { release() }
+        releaseAudioFocus()
         vibrator?.cancel()
         _ringing.value = null
         super.onDestroy()
@@ -149,7 +174,7 @@ class RingService : Service() {
         val ringingFor: String? get() = ringing.value?.id
 
         /** Falls back to the channel-sound notification when the system refuses the service. */
-        fun start(context: Context, token: ReminderToken, title: String) {
+        fun start(context: Context, token: ReminderToken, title: String, lateMinutes: Long = 0) {
             val intent = token.into(Intent(context, RingService::class.java)).putExtra(AlarmActivity.EXTRA_TITLE, title)
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -158,7 +183,8 @@ class RingService : Service() {
                 container.appScope.launch {
                     val todo = container.todos.todo(token.id) ?: return@launch
                     context.getSystemService(NotificationManager::class.java)
-                        .notify(Notifier.notificationId(token.id), Notifier.bootStrong(context, todo, token, 0))
+                        .notify(Notifier.notificationId(token.id), Notifier.bootStrong(context, todo, token, lateMinutes))
+                    container.reminders.scheduleUnhandled(token, title)
                 }
             }
         }

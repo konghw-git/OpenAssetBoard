@@ -49,13 +49,17 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -84,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.FlowKind
 import com.assetboard.domain.BillCategory
 import com.assetboard.domain.Bills
@@ -163,7 +168,12 @@ data class AccountDetail(
     val timeline: List<TimelineEntry>,
 )
 
-fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false): AccountDetail? {
+fun buildDetail(
+    l: LedgerData,
+    accountId: String,
+    hideAmounts: Boolean = false,
+    customCategories: List<BillCategoryRow> = emptyList(),
+): AccountDetail? {
     val a = l.accountById[accountId] ?: return null
     val isLiab = l.isLiability(a.id)
     // The subtitles are plain sentences, so their amounts are masked here rather than by MoneyText.
@@ -198,11 +208,16 @@ fun buildDetail(l: LedgerData, accountId: String, hideAmounts: Boolean = false):
     }
     val flowEntries = l.flowsOf(a.id).map { f ->
         if (f.kind.isBill) {
-            val cat = Bills.category(f)
+            val cat = Bills.category(f, customCategories)
+            val offsetTarget = Bills.offsetTargetCategory(f, customCategories)
+            val sub = listOfNotNull(
+                offsetTarget?.let { "冲销 · ${it.label}" },
+                f.note?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ").ifEmpty { null }
             return@map TimelineEntry(
                 key = "f" + f.id, at = f.at, type = EntryType.FLOW,
                 title = f.kind.label + " · " + cat.label,
-                subtitle = f.note?.takeIf { it.isNotBlank() },
+                subtitle = sub,
                 amount = l.toDisplay(a.id, Ledger.flowDelta(f, a.id)),
                 delta = null, netEffect = null, flowId = f.id, bill = true, billCategory = cat,
             )
@@ -278,19 +293,49 @@ fun AccountDetailScreen(
 ) {
     val container = LocalContainer.current
     val ledger by container.repository.ledger.collectAsStateWithLifecycle()
+    val customCategories by container.repository.billCategories.collectAsStateWithLifecycle()
+    val pendingSnapshotUndo by container.repository.pendingSnapshotUndo.collectAsStateWithLifecycle()
+    val pendingFlowUndo by container.repository.pendingFlowUndo.collectAsStateWithLifecycle()
     val hide = LocalHideAmounts.current
-    val detail = remember(ledger, accountId, hide) { ledger?.let { buildDetail(it, accountId, hide) } }
+    val detail = remember(ledger, accountId, hide, customCategories) { ledger?.let { buildDetail(it, accountId, hide, customCategories) } }
+    val effectivePeriod = remember(accountId, period) { period ?: container.repository.consumePendingAccountPeriod(accountId) }
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val billVm = billViewModel("account")
     val snackbar = remember { SnackbarHostState() }
     UndoMessages(billVm.events, snackbar, billVm::undo)
+    var actionError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingSnapshotUndo?.snapshot?.id) {
+        val deleted = pendingSnapshotUndo ?: return@LaunchedEffect
+        container.repository.consumeSnapshotUndo(deleted.snapshot.id) ?: return@LaunchedEffect
+        val res = snackbar.showSnackbar(
+            message = "已删除 ${Dates.date(deleted.snapshot.at)} 的盘点",
+            actionLabel = "撤销",
+            duration = SnackbarDuration.Short,
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            runCatching { container.repository.restoreSnapshot(deleted) }
+                .onFailure { actionError = (it as? LedgerException)?.message ?: "恢复盘点失败" }
+        }
+    }
+    LaunchedEffect(pendingFlowUndo?.id) {
+        val deletedFlow = pendingFlowUndo ?: return@LaunchedEffect
+        container.repository.consumeFlowUndo(deletedFlow.id) ?: return@LaunchedEffect
+        val res = snackbar.showSnackbar(
+            message = "已删除一笔${deletedFlow.kind.label}",
+            actionLabel = "撤销",
+            duration = SnackbarDuration.Short,
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            runCatching { container.repository.restoreFlow(deletedFlow) }
+                .onFailure { actionError = (it as? LedgerException)?.message ?: "恢复流水失败" }
+        }
+    }
     // 记一笔 on this account, or a bill of its timeline being edited.
     var recording by rememberSaveable { mutableStateOf(false) }
     var billEditing by rememberSaveable { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
     ErrorDialog(actionError) { actionError = null }
     if (recording) BillSheet(null, billVm, onDismiss = { recording = false }, presetAccount = accountId)
     billEditing?.let { id ->
@@ -341,9 +386,9 @@ fun AccountDetailScreen(
             }
             return@GlassScaffold
         }
-        var flowFilter by rememberSaveable(accountId, period) { mutableStateOf<Boolean?>(null) }
-        var allDates by rememberSaveable(accountId, period) { mutableStateOf(false) }
-        val interval = period.takeUnless { allDates }
+        var flowFilter by rememberSaveable(accountId, effectivePeriod) { mutableStateOf<Boolean?>(null) }
+        var allDates by rememberSaveable(accountId, effectivePeriod) { mutableStateOf(false) }
+        val interval = effectivePeriod.takeUnless { allDates }
         val timeline = remember(d.timeline, interval) {
             // The opening snapshot already includes all records at its instant.
             if (interval == null) d.timeline else d.timeline.filter { it.at > interval.first && it.at <= interval.last }
@@ -378,7 +423,7 @@ fun AccountDetailScreen(
             }
             item(key = "records-heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (period == null) {
+                    if (effectivePeriod == null) {
                         SectionHeader("记录（${records.size}）")
                     } else {
                         SectionHeader(if (allDates) "记录（${records.size}）" else "期间记录（${records.size}）") {
@@ -387,7 +432,7 @@ fun AccountDetailScreen(
                             }
                         }
                         if (!allDates) Text(
-                            "${Dates.dateTime(period.first)} 盘点后，至 ${Dates.dateTime(period.last)}",
+                            "${Dates.dateTime(effectivePeriod.first)} 盘点后，至 ${Dates.dateTime(effectivePeriod.last)}",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
@@ -436,26 +481,64 @@ fun AccountDetailScreen(
     }
 
     if (confirmDelete && detail != null) {
-        ConfirmDialog(
-            title = "彻底删除「${detail.account.name}」？",
-            text = "将删除该账户及其所有估值与单边收支记录；与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户余额不受影响。",
-            confirmLabel = "彻底删除",
-            destructive = true,
-            onConfirm = {
-                confirmDelete = false
-                val name = detail.account.name
-                scope.launch(container.gate.bound()) {
-                    runCatching { container.repository.deleteAccountCascade(accountId) }
-                        .onSuccess {
-                            container.announce("已删除账户「${name.take(12)}」")
-                            onDeleted()
+        val stocktakeCount = remember(ledger, accountId) {
+            ledger?.snapshotItems?.count { it.accountId == accountId } ?: 0
+        }
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("彻底删除「${detail.account.name}」？") },
+            text = {
+                Text(
+                    buildString {
+                        if (stocktakeCount > 0) {
+                            append("该账户参与过 $stocktakeCount 次历史盘点，彻底删除将重算历史净值曲线；若仅不再使用，推荐选择「停用账户」以完整保留历史净值点。\n\n")
                         }
-                        .onFailure {
-                            actionError = (it as? LedgerException)?.message ?: "删除账户失败，请稍后重试"
+                        append("将删除该账户及其所有估值与单边收支记录；与其他账户之间的转账/买卖会自动转为对方账户的外部转入或转出，其他账户余额不受影响。")
+                    },
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (stocktakeCount > 0) {
+                        Button(
+                            onClick = {
+                                confirmDelete = false
+                                if (detail.account.isDisabled) {
+                                    onBack()
+                                } else {
+                                    scope.launch(container.gate.bound()) {
+                                        runCatching { container.repository.setDisabled(accountId, true) }
+                                            .onSuccess { onBack() }
+                                            .onFailure { actionError = (it as? LedgerException)?.message ?: "停用账户失败，请稍后重试" }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Text("改为停用账户")
                         }
+                    }
+                    TextButton(
+                        onClick = {
+                            confirmDelete = false
+                            val name = detail.account.name
+                            scope.launch(container.gate.bound()) {
+                                runCatching { container.repository.deleteAccountCascade(accountId) }
+                                    .onSuccess {
+                                        container.announce("已删除账户「${name.take(12)}」")
+                                        onDeleted()
+                                    }
+                                    .onFailure {
+                                        actionError = (it as? LedgerException)?.message ?: "删除账户失败，请稍后重试"
+                                    }
+                            }
+                        },
+                    ) {
+                        Text("彻底删除", color = cs.error)
+                    }
                 }
             },
-            onDismiss = { confirmDelete = false },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
         )
     }
 }

@@ -31,6 +31,8 @@ type Options struct {
 }
 
 type Store struct {
+	writeDB *sql.DB
+	readDB  *sql.DB
 	db      *sql.DB
 	history int
 }
@@ -133,38 +135,82 @@ var schemaV2 = []string{
 	)`,
 }
 
+func isMemoryPath(path string) bool {
+	p := strings.TrimSpace(path)
+	return p == ":memory:" || strings.HasPrefix(p, "file::memory:") || strings.Contains(p, "mode=memory")
+}
+
 func Open(path string, opts Options) (*Store, error) {
 	if opts.History <= 0 {
 		opts.History = 10
 	}
-	// _txlock=immediate makes every write transaction take the write lock up front, so two
-	// concurrent uploads queue behind each other instead of failing on a read-to-write upgrade.
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)" +
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cleanPath := strings.TrimPrefix(path, "file:")
+	if isMemoryPath(path) {
+		dsn := "file:" + cleanPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_txlock=immediate"
+		writeDB, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("open database: %w", err)
+		}
+		writeDB.SetMaxOpenConns(1)
+		writeDB.SetMaxIdleConns(1)
+		if err := writeDB.PingContext(ctx); err != nil {
+			writeDB.Close()
+			return nil, fmt.Errorf("ping database: %w", err)
+		}
+		s := &Store{writeDB: writeDB, readDB: writeDB, db: writeDB, history: opts.History}
+		if err := s.migrate(ctx); err != nil {
+			writeDB.Close()
+			return nil, err
+		}
+		return s, nil
+	}
+
+	// _txlock=immediate makes every write transaction take the write lock up front on the
+	// single writer connection, while readDB serves concurrent WAL snapshots with query_only(1)
+	// so large PutBlob uploads or BackupTo never starve read-only requests.
+	writeDSN := "file:" + cleanPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)" +
 		"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+	writeDB, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	writeDB.SetMaxOpenConns(1)
+	writeDB.SetMaxIdleConns(1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		db.Close()
+	if err := writeDB.PingContext(ctx); err != nil {
+		writeDB.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
-	s := &Store{db: db, history: opts.History}
+	s := &Store{writeDB: writeDB, db: writeDB, history: opts.History}
 	if err := s.migrate(ctx); err != nil {
-		db.Close()
+		writeDB.Close()
 		return nil, err
 	}
+
+	readDSN := "file:" + cleanPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)" +
+		"&_pragma=query_only(1)"
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		writeDB.Close()
+		return nil, fmt.Errorf("open read database: %w", err)
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+	if err := readDB.PingContext(ctx); err != nil {
+		readDB.Close()
+		writeDB.Close()
+		return nil, fmt.Errorf("ping read database: %w", err)
+	}
+	s.readDB = readDB
 	return s, nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {
 	var v int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+	if err := s.writeDB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
 	if v > schemaVersion {
@@ -175,32 +221,42 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if v < 1 {
 		for _, stmt := range schema {
-			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			if _, err := s.writeDB.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("migrate v1: %w", err)
 			}
 		}
 	}
 	if v < 2 {
 		if v >= 1 {
-			if _, err := s.db.ExecContext(ctx, `ALTER TABLE refresh_tokens ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			if _, err := s.writeDB.ExecContext(ctx, `ALTER TABLE refresh_tokens ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("migrate v2 refresh_tokens: %w", err)
 			}
 		}
 		for _, stmt := range schemaV2 {
-			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			if _, err := s.writeDB.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("migrate v2: %w", err)
 			}
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+	if _, err := s.writeDB.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("write schema version: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	var readErr error
+	if s.readDB != nil && s.readDB != s.writeDB {
+		readErr = s.readDB.Close()
+	}
+	var writeErr error
+	if s.writeDB != nil {
+		writeErr = s.writeDB.Close()
+	}
+	return errors.Join(readErr, writeErr)
+}
 
-func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+func (s *Store) Ping(ctx context.Context) error { return s.readDB.PingContext(ctx) }
 
 // BackupTo writes a consistent copy with VACUUM INTO. It refuses to overwrite an existing
 // file: a backup command that silently replaces yesterday's copy is worse than failing.
@@ -208,7 +264,7 @@ func (s *Store) BackupTo(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("refusing to overwrite existing file %s", path)
 	}
-	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path)
+	_, err := s.writeDB.ExecContext(ctx, `VACUUM INTO ?`, path)
 	return err
 }
 
@@ -219,7 +275,7 @@ func (s *Store) CreateUser(ctx context.Context, username, passwordHash string, n
 	if err != nil {
 		return User{}, err
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = s.writeDB.ExecContext(ctx,
 		`INSERT INTO users(id, username, password_hash, disabled, created_at) VALUES(?,?,?,0,?)`,
 		id, username, passwordHash, now.Unix())
 	if err != nil {
@@ -232,7 +288,7 @@ func (s *Store) CreateUser(ctx context.Context, username, passwordHash string, n
 }
 
 func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx,
+	u, err := scanUser(s.readDB.QueryRowContext(ctx,
 		`SELECT id, username, password_hash, disabled, created_at FROM users WHERE username = ?`, username))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
@@ -241,7 +297,7 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 }
 
 func (s *Store) UserByID(ctx context.Context, id string) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx,
+	u, err := scanUser(s.readDB.QueryRowContext(ctx,
 		`SELECT id, username, password_hash, disabled, created_at FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
@@ -250,7 +306,7 @@ func (s *Store) UserByID(ctx context.Context, id string) (User, error) {
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT id, username, password_hash, disabled, created_at FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
@@ -276,7 +332,7 @@ func (s *Store) SetDisabled(ctx context.Context, id string, disabled bool) error
 }
 
 func (s *Store) execOne(ctx context.Context, query string, args ...any) error {
-	res, err := s.db.ExecContext(ctx, query, args...)
+	res, err := s.writeDB.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -293,14 +349,14 @@ func (s *Store) execOne(ctx context.Context, query string, args ...any) error {
 // ---------------------------------------------------------------- access tokens
 
 func (s *Store) CreateAccessToken(ctx context.Context, userID string, hash []byte, expiresAt, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeDB.ExecContext(ctx,
 		`INSERT INTO access_tokens(token_hash, user_id, expires_at, created_at) VALUES(?,?,?,?)`,
 		hash, userID, expiresAt.Unix(), now.Unix())
 	return err
 }
 
 func (s *Store) UserByAccessToken(ctx context.Context, hash []byte, now time.Time) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `
+	u, err := scanUser(s.readDB.QueryRowContext(ctx, `
 		SELECT u.id, u.username, u.password_hash, u.disabled, u.created_at
 		FROM access_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ? AND t.expires_at > ? AND u.disabled = 0`, hash, now.Unix()))
@@ -313,7 +369,7 @@ func (s *Store) UserByAccessToken(ctx context.Context, hash []byte, now time.Tim
 // ---------------------------------------------------------------- refresh tokens
 
 func (s *Store) CreateRefreshToken(ctx context.Context, userID, familyID string, hash []byte, expiresAt, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeDB.ExecContext(ctx,
 		`INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at, created_at) VALUES(?,?,?,?,?)`,
 		hash, userID, familyID, expiresAt.Unix(), now.Unix())
 	return err
@@ -322,40 +378,101 @@ func (s *Store) CreateRefreshToken(ctx context.Context, userID, familyID string,
 // RotateRefresh consumes oldHash and issues newHash in the same family. Presenting a token
 // that was already rotated revokes the whole family unless the caller proves it is retrying
 // the exact same network-dropped refresh attempt (matching non-empty attemptID while the
-// replacement token has never been used).
+// replacement token has never been used), or presenting an unconsumed sibling token from an
+// out-of-order response of that same idempotent attempt.
 func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expiresAt, now time.Time, attemptID ...string) (RefreshToken, error) {
 	attempt := ""
 	if len(attemptID) > 0 {
 		attempt = strings.TrimSpace(attemptID[0])
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return RefreshToken{}, err
 	}
 	defer tx.Rollback()
 
+	rt, _, commit, err := s.rotateRefreshTx(ctx, tx, oldHash, newHash, expiresAt, now, attempt, nil, nil, time.Time{})
+	if commit {
+		if cErr := tx.Commit(); cErr != nil {
+			return RefreshToken{}, cErr
+		}
+	}
+	if err != nil {
+		return RefreshToken{}, err
+	}
+	return rt, nil
+}
+
+// RefreshSession atomically rotates (or reuses an unconsumed same-attempt replacement for)
+// a refresh token, verifies the owning user is active, and mints a fresh access token in a
+// single write transaction.
+func (s *Store) RefreshSession(
+	ctx context.Context,
+	oldRefreshHash, newRefreshHash []byte,
+	refreshExpiresAt time.Time,
+	accessHash []byte,
+	accessExpiresAt, now time.Time,
+	attemptID string,
+	canReuse func(existingHash []byte) bool,
+) (User, error) {
+	attempt := strings.TrimSpace(attemptID)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+
+	_, user, commit, err := s.rotateRefreshTx(
+		ctx, tx,
+		oldRefreshHash, newRefreshHash, refreshExpiresAt,
+		now, attempt, canReuse,
+		accessHash, accessExpiresAt,
+	)
+	if commit {
+		if cErr := tx.Commit(); cErr != nil {
+			return User{}, cErr
+		}
+	}
+	if err != nil {
+		return User{}, err
+	}
+	return user, nil
+}
+
+func (s *Store) rotateRefreshTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	oldHash, newHash []byte,
+	expiresAt, now time.Time,
+	attempt string,
+	canReuse func(existingHash []byte) bool,
+	accessHash []byte,
+	accessExpiresAt time.Time,
+) (RefreshToken, User, bool, error) {
 	var rt RefreshToken
 	var exp int64
 	var revoked sql.NullInt64
 	var replacedBy []byte
 	var prevAttempt string
-	err = tx.QueryRowContext(ctx,
+	err := tx.QueryRowContext(ctx,
 		`SELECT user_id, family_id, expires_at, revoked_at, replaced_by, attempt_id FROM refresh_tokens WHERE token_hash = ?`, oldHash).
 		Scan(&rt.UserID, &rt.FamilyID, &exp, &revoked, &replacedBy, &prevAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return RefreshToken{}, ErrNotFound
+		return RefreshToken{}, User{}, false, ErrNotFound
 	}
 	if err != nil {
-		return RefreshToken{}, err
+		return RefreshToken{}, User{}, false, err
 	}
+
 	consumeHash := oldHash
+	reusedExisting := false
 	if revoked.Valid {
-		// Walk any chain of retries belonging to this same attemptID: if the client timed out
-		// twice on a flaky link, every unconsumed step carries the same attemptID.
 		recovered := false
+		// Walk any chain of retries belonging to this exact same attemptID: if the client timed
+		// out on a flaky link, every unconsumed step carries the same attemptID.
 		if attempt != "" && prevAttempt == attempt && len(replacedBy) > 0 {
 			cur := replacedBy
-			for steps := 0; steps < 5 && len(cur) > 0; steps++ {
+			for steps := 0; steps < 8 && len(cur) > 0; steps++ {
 				var cExp int64
 				var cRev sql.NullInt64
 				var cNext []byte
@@ -371,6 +488,9 @@ func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expi
 						consumeHash = cur
 						exp = cExp
 						recovered = true
+						if canReuse != nil && canReuse(cur) {
+							reusedExisting = true
+						}
 					}
 					break
 				}
@@ -380,55 +500,140 @@ func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash []byte, expi
 				cur = cNext
 			}
 		}
+		// Out-of-order response recovery: if oldHash itself was never directly presented by a
+		// client (its parent row carries the exact same non-empty attempt_id == prevAttempt)
+		// and that retry chain still ends in an unconsumed replacement token, allow the client
+		// holding oldHash to advance cleanly rather than falsely revoking the family.
+		if !recovered && prevAttempt != "" && len(replacedBy) > 0 {
+			var parentMatch int
+			if pErr := tx.QueryRowContext(ctx,
+				`SELECT 1 FROM refresh_tokens WHERE replaced_by = ? AND attempt_id = ? LIMIT 1`,
+				oldHash, prevAttempt).Scan(&parentMatch); pErr == nil {
+				cur := replacedBy
+				enteredOwnAttempt := false
+				for steps := 0; steps < 8 && len(cur) > 0; steps++ {
+					var cExp int64
+					var cRev sql.NullInt64
+					var cNext []byte
+					var cAttempt string
+					if cErr := tx.QueryRowContext(ctx,
+						`SELECT expires_at, revoked_at, replaced_by, attempt_id FROM refresh_tokens WHERE token_hash = ?`, cur).
+						Scan(&cExp, &cRev, &cNext, &cAttempt); cErr != nil {
+						break
+					}
+					if !cRev.Valid {
+						if cExp > now.Unix() {
+							consumeHash = cur
+							exp = cExp
+							recovered = true
+							if enteredOwnAttempt && canReuse != nil && canReuse(cur) {
+								reusedExisting = true
+							}
+						}
+						break
+					}
+					if !enteredOwnAttempt && cAttempt == prevAttempt {
+						cur = cNext
+						continue
+					}
+					if attempt != "" && cAttempt == attempt {
+						enteredOwnAttempt = true
+						cur = cNext
+						continue
+					}
+					break
+				}
+			}
+		}
 		if !recovered {
 			if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
-				return RefreshToken{}, err
+				return RefreshToken{}, User{}, false, err
 			}
-			if err := tx.Commit(); err != nil {
-				return RefreshToken{}, err
-			}
-			return RefreshToken{}, ErrTokenReused
+			return RefreshToken{}, User{}, true, ErrTokenReused
 		}
 	}
 	if exp <= now.Unix() {
-		return RefreshToken{}, ErrNotFound
+		return RefreshToken{}, User{}, false, ErrNotFound
 	}
 
-	res, err := tx.ExecContext(ctx,
-		`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ?, attempt_id = ? WHERE token_hash = ? AND revoked_at IS NULL`,
-		now.Unix(), newHash, attempt, consumeHash)
-	if err != nil {
-		return RefreshToken{}, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return RefreshToken{}, err
-	}
-	if n == 0 {
-		if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
-			return RefreshToken{}, err
+	var user User
+	if len(accessHash) > 0 {
+		u, uErr := scanUser(tx.QueryRowContext(ctx,
+			`SELECT id, username, password_hash, disabled, created_at FROM users WHERE id = ?`, rt.UserID))
+		if errors.Is(uErr, sql.ErrNoRows) {
+			return RefreshToken{}, User{}, false, ErrNotFound
 		}
-		if err := tx.Commit(); err != nil {
-			return RefreshToken{}, err
+		if uErr != nil {
+			return RefreshToken{}, User{}, false, uErr
 		}
-		return RefreshToken{}, ErrTokenReused
+		if u.Disabled {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ?`, rt.UserID); err != nil {
+				return RefreshToken{}, User{}, false, err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now.Unix(), rt.UserID); err != nil {
+				return RefreshToken{}, User{}, false, err
+			}
+			return RefreshToken{}, User{}, true, ErrNotFound
+		}
+		user = u
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at, created_at) VALUES(?,?,?,?,?)`,
-		newHash, rt.UserID, rt.FamilyID, expiresAt.Unix(), now.Unix()); err != nil {
-		return RefreshToken{}, err
+
+	if reusedExisting {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE refresh_tokens SET expires_at = ? WHERE token_hash = ? AND revoked_at IS NULL`,
+			expiresAt.Unix(), consumeHash)
+		if err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
+		if n == 0 {
+			if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
+				return RefreshToken{}, User{}, false, err
+			}
+			return RefreshToken{}, User{}, true, ErrTokenReused
+		}
+	} else {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ?, attempt_id = ? WHERE token_hash = ? AND revoked_at IS NULL`,
+			now.Unix(), newHash, attempt, consumeHash)
+		if err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
+		if n == 0 {
+			if err := revokeFamilyTx(ctx, tx, rt.FamilyID, now); err != nil {
+				return RefreshToken{}, User{}, false, err
+			}
+			return RefreshToken{}, User{}, true, ErrTokenReused
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO refresh_tokens(token_hash, user_id, family_id, expires_at, created_at) VALUES(?,?,?,?,?)`,
+			newHash, rt.UserID, rt.FamilyID, expiresAt.Unix(), now.Unix()); err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
 	}
-	if err := tx.Commit(); err != nil {
-		return RefreshToken{}, err
+	if len(accessHash) > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO access_tokens(token_hash, user_id, expires_at, created_at) VALUES(?,?,?,?)`,
+			accessHash, rt.UserID, accessExpiresAt.Unix(), now.Unix()); err != nil {
+			return RefreshToken{}, User{}, false, err
+		}
 	}
 	rt.ExpiresAt = expiresAt.UTC()
-	return rt, nil
+	return rt, user, true, nil
 }
 
 // RevokeFamilyByToken signs out the family that token belongs to. Unknown tokens are a no-op
 // so logout cannot be used to probe whether a token exists.
 func (s *Store) RevokeFamilyByToken(ctx context.Context, hash []byte, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.writeDB.ExecContext(ctx, `
 		UPDATE refresh_tokens SET revoked_at = ?
 		WHERE revoked_at IS NULL AND family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = ?)`,
 		now.Unix(), hash)
@@ -438,7 +643,7 @@ func (s *Store) RevokeFamilyByToken(ctx context.Context, hash []byte, now time.T
 // RevokeUserTokens ends every session a user has open, used when an admin disables the
 // account or resets its password.
 func (s *Store) RevokeUserTokens(ctx context.Context, userID string, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -454,7 +659,7 @@ func (s *Store) RevokeUserTokens(ctx context.Context, userID string, now time.Ti
 }
 
 func (s *Store) PurgeExpired(ctx context.Context, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -480,7 +685,7 @@ func (s *Store) PurgeExpired(ctx context.Context, now time.Time) error {
 // PutBlob writes revision base+1. base is what the client last saw; 0 means "no snapshot
 // yet". A mismatch is ErrConflict and nothing changes.
 func (s *Store) PutBlob(ctx context.Context, userID string, base int64, b Blob, now time.Time) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -551,7 +756,7 @@ func (s *Store) PutBlob(ctx context.Context, userID string, base int64, b Blob, 
 func (s *Store) Meta(ctx context.Context, userID string) (BlobMeta, error) {
 	var m BlobMeta
 	var updated int64
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT revision, content_hash, format_version, schema_version, size, updated_at
 		FROM sync_blobs WHERE user_id = ?`, userID).
 		Scan(&m.Revision, &m.ContentHash, &m.FormatVersion, &m.SchemaVersion, &m.Size, &updated)
@@ -563,6 +768,10 @@ func (s *Store) Meta(ctx context.Context, userID string) (BlobMeta, error) {
 	}
 	m.UpdatedAt = time.Unix(updated, 0).UTC()
 	return m, nil
+}
+
+func (s *Store) GetMeta(ctx context.Context, userID string) (BlobMeta, error) {
+	return s.Meta(ctx, userID)
 }
 
 func (s *Store) GetBlob(ctx context.Context, userID string) (Blob, error) {
@@ -584,10 +793,10 @@ func (s *Store) getBlob(ctx context.Context, userID string, revision int64) (Blo
 		query += ` AND revision = ?`
 		args = append(args, revision)
 	}
-	err := s.db.QueryRowContext(ctx, query, args...).
+	err := s.readDB.QueryRowContext(ctx, query, args...).
 		Scan(&b.Revision, &b.ContentHash, &b.FormatVersion, &b.SchemaVersion, &b.Size, &b.Data, &updated)
 	if errors.Is(err, sql.ErrNoRows) && revision >= 0 {
-		err = s.db.QueryRowContext(ctx, `
+		err = s.readDB.QueryRowContext(ctx, `
 			SELECT revision, content_hash, format_version, schema_version, size, data, created_at
 			FROM sync_history WHERE user_id = ? AND revision = ?`, userID, revision).
 			Scan(&b.Revision, &b.ContentHash, &b.FormatVersion, &b.SchemaVersion, &b.Size, &b.Data, &created)
@@ -609,7 +818,7 @@ func (s *Store) ListRevisions(ctx context.Context, userID string, limit int) ([]
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT revision, content_hash, format_version, schema_version, size, updated_at FROM (
 			SELECT revision, content_hash, format_version, schema_version, size, updated_at
 			FROM sync_blobs WHERE user_id = ?
@@ -638,7 +847,7 @@ func (s *Store) ListRevisions(ctx context.Context, userID string, limit int) ([]
 
 func (s *Store) GetAIConfig(ctx context.Context, userID string) (AIConfig, error) {
 	var cfg AIConfig
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT api_key, base_url, model, updated_at
 		FROM user_ai_configs WHERE user_id = ?`, userID).
 		Scan(&cfg.APIKey, &cfg.BaseURL, &cfg.Model, &cfg.UpdatedAt)
@@ -654,7 +863,7 @@ func (s *Store) GetAIConfig(ctx context.Context, userID string) (AIConfig, error
 // PutAIConfig stores the user's AI settings with last-writer-wins semantics so an older
 // unconfigured device never wipes a newer key bound to the account.
 func (s *Store) PutAIConfig(ctx context.Context, userID string, cfg AIConfig) (AIConfig, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return AIConfig{}, err
 	}

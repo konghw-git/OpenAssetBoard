@@ -357,12 +357,22 @@ fun NotesScreen(
     LaunchedEffect(filter, activeTag) { selection = emptySet() }
     val counts = remember(notes) { notes.groupingBy { it.topicId }.eachCount() }
     val tagsByNoteId = remember(notes) { notes.associate { it.id to NoteTags.extract(it.body).toSet() } }
-    val shown = remember(notes, filter, activeTag, sort, tagsByNoteId) {
-        val byTopic = when (filter) {
+    val byTopic = remember(notes, filter) {
+        when (filter) {
             NotesViewModel.ALL -> notes
             NotesViewModel.UNSORTED -> notes.filter { it.topicId == null }
             else -> notes.filter { it.topicId == filter }
         }
+    }
+    val scopedTags = remember(byTopic, activeTag) {
+        val countsInScope = NoteTags.collectCounts(byTopic.map { it.body })
+        if (activeTag != null && countsInScope.none { it.first == activeTag }) {
+            listOf(activeTag to 0) + countsInScope
+        } else {
+            countsInScope
+        }
+    }
+    val shown = remember(byTopic, activeTag, sort, tagsByNoteId) {
         val picked = if (activeTag == null) byTopic else byTopic.filter { activeTag in tagsByNoteId[it.id].orEmpty() }
         when (sort) {
             NoteSort.CUSTOM -> picked
@@ -474,7 +484,7 @@ fun NotesScreen(
                                     counts = counts,
                                     totalCount = notes.size,
                                     filter = filter,
-                                    tagCount = allTags.size,
+                                    tagCount = scopedTags.size,
                                     activeTag = activeTag,
                                     onSelect = { vm.filter.value = it },
                                     onOpenTags = { tagSheetOpen = true },
@@ -728,7 +738,7 @@ fun NotesScreen(
     }
     if (tagSheetOpen) {
         TagFilterSheet(
-            tags = allTags,
+            tags = scopedTags,
             selected = activeTag,
             onPick = { tag ->
                 vm.tagFilter.value = tag

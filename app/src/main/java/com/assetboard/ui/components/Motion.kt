@@ -22,9 +22,11 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -39,11 +41,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.Context
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 
 /**
@@ -70,15 +76,26 @@ object Motion {
     fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium)
 }
 
-/** True when system animator duration scale is turned off (Reduced Motion accessibility setting). */
+private fun isReducedMotionEnabled(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+}.getOrDefault(false)
+
+/** True when system animator duration scale is turned off (refreshed dynamically on ON_RESUME). */
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var reduced by remember(context) { mutableStateOf(isReducedMotionEnabled(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reduced = isReducedMotionEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    return reduced
 }
 
 /**
@@ -125,9 +142,14 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.97f
  */
 @Composable
 fun animatedCents(target: Long, durationMs: Int = 420): Long {
+    val reduced = rememberReducedMotion()
     var shown by remember { mutableLongStateOf(target) }
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(target) {
+    if (reduced) {
+        shown = target
+        return target
+    }
+    LaunchedEffect(target, reduced) {
         val from = shown
         if (from == target) return@LaunchedEffect
         progress.snapTo(0f)
@@ -145,6 +167,7 @@ fun animatedCents(target: Long, durationMs: Int = 420): Long {
  * drag the list takes for a scroll lets the card settle at once.
  */
 fun Modifier.tilt(maxDegrees: Float = 4f): Modifier = composed {
+    if (rememberReducedMotion()) return@composed this
     var target by remember { mutableStateOf(Offset.Zero) }
     val spec: SpringSpec<Float> = if (target == Offset.Zero) Motion.bouncy() else Motion.snappy()
     val x by animateFloatAsState(target.x, spec, label = "tiltX")
@@ -187,6 +210,13 @@ fun SwapText(
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
 ) {
+    val alignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart
+    if (rememberReducedMotion()) {
+        Box(modifier, contentAlignment = alignment) {
+            Text(text, style = style, color = color, textAlign = textAlign, maxLines = 1)
+        }
+        return
+    }
     AnimatedContent(
         text,
         modifier,
@@ -195,7 +225,7 @@ fun SwapText(
                 (slideOutVertically(tween(Motion.MEDIUM, easing = Motion.Emphasized)) { -it } + fadeOut(tween(160))) using
                 SizeTransform(clip = true)
         },
-        contentAlignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = alignment,
         label = "swap",
     ) { t ->
         Text(t, style = style, color = color, textAlign = textAlign, maxLines = 1)

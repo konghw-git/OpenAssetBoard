@@ -168,31 +168,43 @@ object NetWorthTrend {
         )
 
         val weekCutoff = targetDate.minusDays(7)
+        val weekFloor = targetDate.minusDays(21)
+        val weekAnchor = priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(weekCutoff) }
+            ?.takeIf { !Dates.localDate(it.snapshot.at).isBefore(weekFloor) }
         addIfDistinct(
             ComparePeriod.WEEK,
-            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(weekCutoff) },
-            exact = true,
+            weekAnchor,
+            exact = weekAnchor != null && !Dates.localDate(weekAnchor.snapshot.at).isBefore(targetDate.minusDays(14)),
         )
 
         val monthCutoff = targetDate.minusMonths(1)
+        val monthFloor = targetDate.minusDays(75)
+        val monthAnchor = priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(monthCutoff) }
+            ?.takeIf { !Dates.localDate(it.snapshot.at).isBefore(monthFloor) }
         addIfDistinct(
             ComparePeriod.MONTH,
-            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(monthCutoff) },
-            exact = true,
+            monthAnchor,
+            exact = monthAnchor != null && !Dates.localDate(monthAnchor.snapshot.at).isBefore(targetDate.minusDays(45)),
         )
 
         val quarterCutoff = targetDate.minusMonths(3)
+        val quarterFloor = targetDate.minusMonths(7)
+        val quarterAnchor = priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(quarterCutoff) }
+            ?.takeIf { !Dates.localDate(it.snapshot.at).isBefore(quarterFloor) }
         addIfDistinct(
             ComparePeriod.QUARTER,
-            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(quarterCutoff) },
-            exact = true,
+            quarterAnchor,
+            exact = quarterAnchor != null && !Dates.localDate(quarterAnchor.snapshot.at).isBefore(targetDate.minusMonths(5)),
         )
 
         val yearCutoff = targetDate.minusYears(1)
+        val yearFloor = targetDate.minusMonths(24)
+        val yearAnchor = priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(yearCutoff) }
+            ?.takeIf { !Dates.localDate(it.snapshot.at).isBefore(yearFloor) }
         addIfDistinct(
             ComparePeriod.YEAR,
-            priorDays.lastOrNull { !Dates.localDate(it.snapshot.at).isAfter(yearCutoff) },
-            exact = true,
+            yearAnchor,
+            exact = yearAnchor != null && !Dates.localDate(yearAnchor.snapshot.at).isBefore(targetDate.minusMonths(18)),
         )
 
         addIfDistinct(

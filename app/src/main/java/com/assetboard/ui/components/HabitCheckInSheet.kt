@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,7 +57,15 @@ import com.assetboard.ui.theme.NumberStyle
 import java.time.LocalDate
 
 @Composable
-internal fun HabitCheckInSheet(date: LocalDate, day: HabitDay, onToggle: (Habit) -> Unit, onDismiss: () -> Unit) {
+internal fun HabitCheckInSheet(
+    date: LocalDate,
+    day: HabitDay,
+    onToggle: (Habit) -> Unit,
+    onDismiss: () -> Unit,
+    isToday: Boolean = true,
+    streaks: Map<String, Int> = emptyMap(),
+    onToggleSkip: ((Habit) -> Unit)? = null,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
     val spacing = AppTheme.spacing
@@ -73,7 +82,10 @@ internal fun HabitCheckInSheet(date: LocalDate, day: HabitDay, onToggle: (Habit)
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("今日打卡", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        if (isToday) "今日打卡" else "补打卡 · ${date.monthValue}月${date.dayOfMonth}日",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
@@ -183,14 +195,38 @@ internal fun HabitCheckInSheet(date: LocalDate, day: HabitDay, onToggle: (Habit)
                             )
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                habit.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) cs.onSurface else cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    habit.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) cs.onSurface else cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                val streak = streaks[habit.key] ?: 0
+                                if (streak > 0) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(accent.copy(alpha = if (dark) 0.20f else 0.12f))
+                                            .padding(horizontal = 6.5.dp, vertical = 1.5.dp),
+                                    ) {
+                                        Text(
+                                            "连续 $streak 天",
+                                            style = MaterialTheme.typography.labelSmall.merge(NumberStyle),
+                                            color = accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
                             if (habit.rubric.isNotBlank()) {
                                 Text(
                                     habit.rubric,
@@ -201,8 +237,37 @@ internal fun HabitCheckInSheet(date: LocalDate, day: HabitDay, onToggle: (Habit)
                                 )
                             }
                         }
-                        if (!active || skipped) {
-                            Pill(if (active) "休息" else "已移除", cs.onSurfaceVariant)
+                        if (!active) {
+                            Pill("已移除", cs.onSurfaceVariant)
+                        } else if (onToggleSkip != null) {
+                            Box(
+                                Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (skipped) cs.secondaryContainer
+                                        else cs.surfaceContainerHighest.copy(alpha = 0.72f),
+                                    )
+                                    .border(
+                                        0.6.dp,
+                                        if (skipped) cs.secondary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.65f),
+                                        RoundedCornerShape(50),
+                                    )
+                                    .clickable(role = Role.Button) { onToggleSkip(habit) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (skipped) "休息中" else "休息",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (skipped) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (skipped) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        } else if (skipped) {
+                            Pill("休息", cs.onSurfaceVariant)
                         }
                         Box(
                             Modifier

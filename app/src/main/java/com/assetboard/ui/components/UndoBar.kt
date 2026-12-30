@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
@@ -41,7 +44,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
@@ -78,12 +83,20 @@ class TimedVisuals(
  */
 @Composable
 fun UndoMessages(events: Flow<UndoEvent>, host: SnackbarHostState, onUndo: (UndoEvent) -> Unit) {
+    val accessibilityManager = LocalAccessibilityManager.current
     val undo by rememberUpdatedState(onUndo)
-    LaunchedEffect(events, host) {
+    LaunchedEffect(events, host, accessibilityManager) {
         events.collectLatest { e ->
-            val millis = if (e.undo != null) UNDO_MS else MESSAGE_MS
+            val hasAction = e.undo != null
+            val baseMillis = if (hasAction) UNDO_MS else MESSAGE_MS
+            val millis = accessibilityManager?.calculateRecommendedTimeoutMillis(
+                originalTimeoutMillis = baseMillis,
+                containsIcons = true,
+                containsText = true,
+                containsControls = hasAction,
+            ) ?: baseMillis
             val result = withTimeoutOrNull(millis) {
-                host.showSnackbar(TimedVisuals(e.text, if (e.undo != null) e.action else null, millis))
+                host.showSnackbar(TimedVisuals(e.text, if (hasAction) e.action else null, millis))
             }
             if (result == null) host.currentSnackbarData?.dismiss()
             if (result == SnackbarResult.ActionPerformed) undo(e)
@@ -106,9 +119,17 @@ private fun GlassSnackbar(data: SnackbarData, backdrop: Backdrop?) {
     val style = glass
     val shape = RoundedCornerShape(50)
     val visuals = data.visuals
+    val action = visuals.actionLabel
+    val showDismiss = action == null && visuals.withDismissAction
     val millis = (visuals as? TimedVisuals)?.millis
+    val reducedMotion = rememberReducedMotion()
+    val showRing = millis != null && millis in 1L..60_000L && !reducedMotion
     val left = remember(data) { Animatable(1f) }
-    LaunchedEffect(data) { if (millis != null) left.animateTo(0f, tween(millis.toInt(), easing = LinearEasing)) }
+    LaunchedEffect(data, showRing) {
+        if (showRing && millis != null) {
+            left.animateTo(0f, tween(millis.toInt(), easing = LinearEasing))
+        }
+    }
     val dx = remember(data) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val dismissAt = with(LocalDensity.current) { 72.dp.toPx() }
@@ -132,9 +153,9 @@ private fun GlassSnackbar(data: SnackbarData, backdrop: Backdrop?) {
                     }
                 }
                 .widthIn(max = 380.dp)
-                .heightIn(min = 46.dp)
+                .heightIn(min = 48.dp)
                 .frosted(backdrop, shape, style, elevation = 12.dp)
-                .padding(start = 18.dp, end = if (visuals.actionLabel != null) 6.dp else 18.dp),
+                .padding(start = 18.dp, end = if (action != null || showDismiss) 4.dp else 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -145,33 +166,75 @@ private fun GlassSnackbar(data: SnackbarData, backdrop: Backdrop?) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false).padding(vertical = 12.dp),
             )
-            val action = visuals.actionLabel
             if (action != null) {
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(6.dp))
                 val actionSource = remember { MutableInteractionSource() }
-                Row(
+                Box(
                     Modifier
-                        .height(34.dp)
-                        .pressScale(actionSource, 0.95f)
-                        .clip(RoundedCornerShape(50))
-                        .background(cs.primary.copy(alpha = 0.10f))
-                        .clickable(interactionSource = actionSource, indication = androidx.compose.foundation.LocalIndication.current) { data.performAction() }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
+                        .clickable(
+                            interactionSource = actionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { data.performAction() },
+                        )
+                        .padding(horizontal = 2.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (millis != null) {
-                        val ring = cs.primary
-                        val track = cs.primary.copy(alpha = 0.16f)
-                        Canvas(Modifier.size(15.dp)) {
-                            val w = 2.dp.toPx()
-                            val s = Size(size.width - w, size.height - w)
-                            val o = Offset(w / 2, w / 2)
-                            drawArc(track, 0f, 360f, false, o, s, style = Stroke(w))
-                            drawArc(ring, -90f, 360f * left.value, false, o, s, style = Stroke(w, cap = StrokeCap.Round))
+                    Row(
+                        Modifier
+                            .height(34.dp)
+                            .pressScale(actionSource, 0.95f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.primary.copy(alpha = 0.10f))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showRing) {
+                            val ring = cs.primary
+                            val track = cs.primary.copy(alpha = 0.16f)
+                            Canvas(Modifier.size(15.dp)) {
+                                val w = 2.dp.toPx()
+                                val s = Size(size.width - w, size.height - w)
+                                val o = Offset(w / 2, w / 2)
+                                drawArc(track, 0f, 360f, false, o, s, style = Stroke(w))
+                                drawArc(ring, -90f, 360f * left.value, false, o, s, style = Stroke(w, cap = StrokeCap.Round))
+                            }
+                            Spacer(Modifier.width(7.dp))
                         }
-                        Spacer(Modifier.width(7.dp))
+                        Text(action, style = MaterialTheme.typography.labelLarge, color = cs.primary)
                     }
-                    Text(action, style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                }
+            } else if (showDismiss) {
+                Spacer(Modifier.width(4.dp))
+                val closeSource = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(
+                            interactionSource = closeSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { data.dismiss() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .pressScale(closeSource, 0.92f)
+                            .clip(RoundedCornerShape(50))
+                            .background(cs.onSurface.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "关闭提示",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }

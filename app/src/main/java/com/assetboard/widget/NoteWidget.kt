@@ -33,13 +33,16 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import com.assetboard.AssetBoardApp
 import com.assetboard.MainActivity
 import com.assetboard.R
 import com.assetboard.WidgetSheetActivity
 import com.assetboard.data.Note
 import com.assetboard.data.NoteText
+import com.assetboard.domain.AppClock
 import com.assetboard.domain.Dates
 import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 
 /**
  * Refined paper-feel Bento notes widget: pinned notes first with brass accent bars, clean 14dp
@@ -49,11 +52,18 @@ class NoteWidget : GlanceAppWidget() {
     override val sizeMode = responsive(110 to 110, 220 to 130, 380 to 130)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val notes = context.container.notes
-        val initial = runCatching { notes.observeNotes().first() }.getOrDefault(emptyList())
+        val app = context.applicationContext as AssetBoardApp
+        val initialSession = app.sessionGeneration.value
+        val initial = runCatching { app.container.notes.observeNotes().first() }.getOrDefault(emptyList())
         provideContent {
-            val live by remember { notes.observeNotes() }.collectAsState(initial)
-            NoteContent(live)
+            val currentContext = LocalContext.current
+            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
+            val container = remember(session) { currentContext.container }
+            val live by remember(container) { container.notes.observeNotes() }.collectAsState(
+                if (session == initialSession) initial else emptyList(),
+            )
+            val today = AppClock.today()
+            NoteContent(live, today = today)
         }
     }
 
@@ -65,7 +75,11 @@ class NoteWidget : GlanceAppWidget() {
 }
 
 @Composable
-internal fun NoteContent(notes: List<Note>, staticPreview: Boolean = false) {
+internal fun NoteContent(
+    notes: List<Note>,
+    staticPreview: Boolean = false,
+    today: LocalDate = AppClock.today(),
+) {
     val context = LocalContext.current
     val size = LocalSize.current
     val small = size.width < 220.dp || size.height < 130.dp
@@ -202,4 +216,9 @@ private fun NoteTile(n: Note, lines: Int) {
 
 class NoteWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NoteWidget()
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WidgetDay.schedule(context)
+    }
 }

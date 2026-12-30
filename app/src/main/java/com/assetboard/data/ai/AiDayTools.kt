@@ -7,6 +7,7 @@ import com.assetboard.data.GoalRepository
 import com.assetboard.data.HabitRepository
 import com.assetboard.data.HealthRepository
 import com.assetboard.data.LedgerRepository
+import com.assetboard.data.SettingsStore
 import com.assetboard.data.TodoRepository
 import com.assetboard.data.net.WeatherService
 import com.assetboard.domain.AiAgent
@@ -17,12 +18,12 @@ import com.assetboard.domain.Dates
 import com.assetboard.domain.HabitDay
 import com.assetboard.domain.Money
 import com.assetboard.domain.Mood
+import com.assetboard.domain.NetWorthTrend
 import com.assetboard.domain.date
 import com.assetboard.domain.health.Energy
 import com.assetboard.domain.todo.TodoViews
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
 /**
  * The diary agent's window into the user's data: every domain but the notes. Each tool reads the
@@ -39,7 +40,10 @@ class AiDayTools(
     private val ledger: LedgerRepository,
     private val countdowns: CountdownRepository,
     private val goal: GoalRepository,
+    private val settings: SettingsStore? = null,
 ) {
+    private fun sym(): String = settings?.currency?.value?.symbol ?: "¥"
+
     /** The seed for a day, read fresh: the facts the old prompt hard-coded, minus nothing. */
     suspend fun dayFacts(date: LocalDate): AiEdit.DayFacts {
         val e = diary.entryOn(date)
@@ -47,6 +51,7 @@ class AiDayTools(
         val done = todos.observeCompletedOn(date).first()
         val series = ledger.loadOnce().netWorthSeries()
         val at = series.indexOfLast { Dates.localDate(it.snapshot.at) == date }
+        val sym = sym()
         return AiEdit.DayFacts(
             date = date,
             mood = Mood.of(e?.mood)?.label,
@@ -66,10 +71,12 @@ class AiDayTools(
             habits = h.shown.map { it.label to (it.key in h.checked) },
             stocktake = at.takeIf { it >= 0 }?.let { i ->
                 val p = series[i]
-                val change = if (i > 0 && p.netWorth != series[i - 1].netWorth) {
-                    "（较上次 " + Money.format(p.netWorth - series[i - 1].netWorth, signed = true) + "）"
+                val prev = NetWorthTrend.priorDayBaseline(series.subList(0, i), date)
+                val change = if (prev != null && p.netWorth != prev.netWorth) {
+                    val tag = if (Dates.localDate(prev.snapshot.at) == date.minusDays(1)) "较昨日" else "较上次"
+                    "（$tag " + Money.format(p.netWorth - prev.netWorth, signed = true) + "）"
                 } else ""
-                "¥" + Money.short(p.netWorth) + change
+                sym + Money.short(p.netWorth) + change
             },
         )
     }
@@ -134,7 +141,8 @@ class AiDayTools(
             val entries = food.onDate(args.date("date", day))
             if (entries.isEmpty()) "（这天没有记录饮食）"
             else entries.joinToString("\n") { f ->
-                listOfNotNull(f.name?.takeIf { it.isNotBlank() }, "${Energy.energyOf(f) / 1000.0}kcal")
+                val energyLabel = if (Energy.isUnrecordedEnergy(f)) "未记热量" else "${Energy.energyOf(f) / 1000.0}kcal"
+                listOfNotNull(f.name?.takeIf { it.isNotBlank() }, energyLabel)
                     .joinToString(" ")
             }
         },
@@ -149,7 +157,8 @@ class AiDayTools(
                 .sortedBy { it.at }
             if (flows.isEmpty()) "（这天没有收支）"
             else flows.joinToString("\n") { f ->
-                val label = Bills.category(f).label
+                val offsetTarget = Bills.offsetTargetCategory(f)
+                val label = Bills.category(f).label + (offsetTarget?.let { "（冲销${it.label}）" } ?: "")
                 val sign = Money.format(Bills.signed(f), signed = true)
                 listOf(label, sign, f.note?.takeIf { it.isNotBlank() }.orEmpty()).joinToString(" ").trim()
             }
@@ -160,6 +169,7 @@ class AiDayTools(
             args = "无需参数",
         ) {
             val series = ledger.loadOnce().netWorthSeries()
+            val sym = sym()
             if (series.isEmpty()) "（还没有盘点过）"
             else {
                 val window = series.takeLast(5)
@@ -167,7 +177,7 @@ class AiDayTools(
                 window.mapIndexed { i, p ->
                     val prev = series.getOrNull(start + i - 1)
                     val change = prev?.let { "（较上次 " + Money.format(p.netWorth - it.netWorth, signed = true) + "）" }.orEmpty()
-                    "${Dates.localDate(p.snapshot.at)}：¥${Money.short(p.netWorth)}$change"
+                    "${Dates.localDate(p.snapshot.at)}：$sym${Money.short(p.netWorth)}$change"
                 }.joinToString("\n")
             }
         },
@@ -179,23 +189,24 @@ class AiDayTools(
             val from = args.date("date", day)
             val list = countdowns.all()
             if (list.isEmpty()) "（没有倒数日）"
-            else list.joinToString("\n") { c ->
-                val day = LocalDate.parse(c.date)
-                // A yearly countdown repeats: one already passed counts to its next occurrence,
-                // like the countdown page does, not to a date years in the past.
-                val to = if (c.yearly) Countdowns.nextOccurrence(day, from) else day
-                val left = ChronoUnit.DAYS.between(from, to)
-                "${c.title}：${c.date}" + (if (c.yearly) "（每年）" else "") + "，" +
-                    (if (left >= 0) "还有 $left 天" else "已过 ${-left} 天")
-            }
+            else list.mapNotNull { c ->
+                val state = Countdowns.state(c, from) ?: return@mapNotNull null
+                val repeatTag = when {
+                    c.yearly && c.lunar -> "（农历每年，下次 ${state.target}）"
+                    c.yearly -> "（每年）"
+                    else -> ""
+                }
+                "${c.title}：${c.date}$repeatTag，" +
+                    (if (state.days >= 0) "还有 ${state.days} 天" else "已过 ${-state.days} 天")
+            }.joinToString("\n").ifEmpty { "（没有倒数日）" }
         },
         AiAgent.Tool(
             name = "goal",
-            description = "净资产目标（元）",
+            description = "净资产目标",
             args = "无需参数",
         ) {
             val cents = goal.observe().first()
-            if (cents == null) "（没有设目标）" else "目标 ¥" + Money.short(cents)
+            if (cents == null) "（没有设目标）" else "目标 ${sym()}" + Money.short(cents)
         },
     )
 

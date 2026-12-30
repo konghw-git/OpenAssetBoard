@@ -19,6 +19,7 @@ import com.assetboard.domain.DiaryProposal
 import com.assetboard.domain.Habit
 import com.assetboard.domain.Mood
 import com.assetboard.domain.ToolRiskTier
+import com.assetboard.domain.health.Energy
 import com.assetboard.domain.todo.TodoViews
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
@@ -214,17 +215,18 @@ internal fun AssistantTools.buildLifeTools(): List<AiAgent.Tool> = listOf(
         scope = "diary",
         toolset = AssistantToolset.LIFE,
         riskTier = ToolRiskTier.LOW_WRITE,
-        description = "记录、修改、再来一份或删除饮食热量与三大营养素（蛋白质/脂肪/碳水/钠）",
-        argsDoc = "action: create/update/one_more/delete; id; date; name; kcal; amount; unit: g/ml/serving; proteinG; fatG; carbG; sodiumMg",
+        description = "记录、修改、再来一份或删除饮食记录（支持免热量纯名称快记、0卡饮品、按份数或按每100g/ml营养成分表换算及三大营养素）",
+        argsDoc = "action: create/update/one_more/delete; id; date; name; kcal(可省，不传即未记热量，传0为无卡饮品); amount; unit: g/ml/serving; per100; proteinG; fatG; carbG; sodiumMg",
         schema = objSchema(
             props = mapOf(
                 "action" to enumProp(listOf("create", "update", "one_more", "delete"), "饮食操作"),
                 "id" to strProp("记录 id（update/one_more/delete 必填）", 200),
                 "date" to dateProp("日期 yyyy-MM-dd，默认今天"),
                 "name" to strProp("食物名称，如 番茄鸡蛋面/拿铁", 80),
-                "kcal" to strProp("总热量（千卡 kcal），例如 450", 16),
-                "amount" to intProp("份量数值（可省）", 1, 100_000),
-                "unit" to enumProp(listOf("g", "ml", "serving"), "单位（可省）"),
+                "kcal" to strProp("热量（千卡 kcal，可省；省略表示仅记食物免记热量，传 0 表示 0 卡饮品如冰美式）", 16),
+                "amount" to numProp("份量或份数（可省，如 250 或 1.5）", 0.5, 100_000.0),
+                "unit" to enumProp(listOf("g", "ml", "serving"), "单位（可省：g/ml/serving）"),
+                "per100" to boolProp("kcal 与营养素是否为每 100g/100ml 营养成分表数值（默认 false 表示整份总热量）"),
                 "proteinG" to strProp("蛋白质（克，可省）", 16),
                 "fatG" to strProp("脂肪（克，可省）", 16),
                 "carbG" to strProp("碳水（克，可省）", 16),
@@ -238,15 +240,17 @@ internal fun AssistantTools.buildLifeTools(): List<AiAgent.Tool> = listOf(
         scope = "diary",
         toolset = AssistantToolset.LIFE,
         riskTier = ToolRiskTier.LOW_WRITE,
-        description = "新增、编辑、置顶/取消置顶或删除倒数日与纪念日",
-        argsDoc = "action: create/update/pin/delete; id; title; date; yearly; pinned",
+        description = "新增、编辑、置顶/取消置顶或删除倒数日与纪念日（支持公历或农历每年重复及提前提醒）",
+        argsDoc = "action: create/update/pin/delete; id; title; date; yearly; lunar; remindDaysBefore; pinned",
         schema = objSchema(
             props = mapOf(
                 "action" to enumProp(listOf("create", "update", "pin", "delete"), "倒数日操作"),
                 "id" to strProp("倒数日 id（update/pin/delete 必填）", 200),
                 "title" to strProp("标题，如 结婚纪念日/考研", 80),
-                "date" to dateProp("目标日期 yyyy-MM-dd"),
+                "date" to dateProp("目标日期 yyyy-MM-dd（农历倒数日传基准公历日，应用自动按对应农历月日每年推算）"),
                 "yearly" to boolProp("是否每年重复"),
+                "lunar" to boolProp("是否按农历每年重复（需 yearly=true）"),
+                "remindDaysBefore" to intProp("提前提醒天数：0 当天 / 1 / 3 / 7（可省）", 0, 365),
                 "pinned" to boolProp("是否置顶展示"),
             ),
             required = listOf("action"),
@@ -397,12 +401,14 @@ private suspend fun AssistantTools.manageMemory(args: JsonObject): String {
             val category = str(args, "category") ?: "preference"
             dispatchWrite(
                 scope = null,
-                domain = UndoDomain.ALL,
+                domain = null,
                 riskTier = ToolRiskTier.LOW_WRITE,
                 kind = "add_memory",
                 title = "记住长期偏好",
                 summary = content.take(80),
                 fields = linkedMapOf("分类" to AssistantMemoryStore.categoryLabel(AssistantMemoryStore.normalizeCategory(category)), "内容" to content),
+                directNotice = "已直接保存至本机长期记忆，用户可随时在「本机长期记忆」面板中查看或删除。",
+                confirmNotice = "已生成长期记忆确认卡，等待用户确认后保存（保存后可在记忆管理面板查看或删除）。",
             ) {
                 val saved = store.add(content, category)
                 ActionApplyResult.Applied("已记住：${saved.content}")
@@ -415,13 +421,15 @@ private suspend fun AssistantTools.manageMemory(args: JsonObject): String {
                 ?: return actionableError("MEMORY_NOT_FOUND", "未找到该条长期记忆")
             dispatchWrite(
                 scope = null,
-                domain = UndoDomain.ALL,
+                domain = null,
                 riskTier = ToolRiskTier.LOW_WRITE,
                 kind = "update_memory",
                 title = "更新长期记忆",
                 summary = content.take(80),
                 diffBefore = existing.content,
                 diffAfter = content,
+                directNotice = "已更新本机长期记忆，用户可随时在「本机长期记忆」面板中查看或删除。",
+                confirmNotice = "已生成更新长期记忆确认卡，等待用户确认后保存。",
             ) {
                 val updated = store.update(id, content, str(args, "category"))
                     ?: return@dispatchWrite ActionApplyResult.Conflict("未找到该条长期记忆")
@@ -434,12 +442,13 @@ private suspend fun AssistantTools.manageMemory(args: JsonObject): String {
                 ?: return actionableError("MEMORY_NOT_FOUND", "未找到该条长期记忆")
             dispatchWrite(
                 scope = null,
-                domain = UndoDomain.ALL,
+                domain = null,
                 riskTier = ToolRiskTier.DESTRUCTIVE,
                 kind = "delete_memory",
                 title = "删除长期记忆",
                 summary = existing.content.take(80),
                 fields = linkedMapOf("将删除记忆" to existing.content),
+                confirmNotice = "已生成删除长期记忆确认卡，等待用户确认后从本机记忆面板移除。",
             ) {
                 val ok = store.delete(id)
                 if (!ok) ActionApplyResult.Conflict("未找到该条长期记忆")
@@ -812,24 +821,11 @@ private suspend fun AssistantTools.manageFoodTool(args: JsonObject): String {
             val id = if (action == "update") str(args, "id") ?: throw IllegalArgumentException("update 必须提供 id") else null
             val existing = id?.let { repo.entry(it) ?: return actionableError("FOOD_NOT_FOUND", "未找到该饮食记录（id=$it）") }
             val date = str(args, "date")?.let(::strictDate) ?: existing?.date?.let(LocalDate::parse) ?: AppClock.today()
-            val name = str(args, "name") ?: existing?.name ?: "饮食记录"
-            val kcal = if ("kcal" in args || existing == null) {
-                doubleVal(args, "kcal")?.takeIf { it.isFinite() && it > 0.0 && it <= 50_000.0 }
-                    ?: throw IllegalArgumentException("kcal 热量必须为大于 0 的有效数字")
-            } else existing.energyCal / 1000.0
-            val energyCal = (kcal * 1000.0).roundToLong()
-            val amount = if ("amount" in args) intVal(args, "amount") else existing?.amount
-            val unit = if ("unit" in args) {
-                when (str(args, "unit")?.lowercase()) {
-                    "g" -> FoodUnit.G
-                    "ml" -> FoodUnit.ML
-                    "serving" -> FoodUnit.SERVING
-                    else -> null
-                }
-            } else existing?.unit
+            val baseName = (str(args, "name") ?: existing?.name ?: "饮食记录").trim().ifEmpty { "饮食记录" }
+
             fun nonNegGramsToMg(key: String, fallback: Long?): Long? = if (key in args) {
                 doubleVal(args, key)?.let {
-                    require(it.isFinite() && it >= 0.0 && it <= 10_000.0) { "$key 必须为非负有效数字" }
+                    require(it.isFinite() && it >= 0.0 && it <= 5_000.0) { "$key 必须为 0..5000 的有效数字" }
                     (it * 1000.0).roundToLong()
                 }
             } else fallback
@@ -838,35 +834,105 @@ private suspend fun AssistantTools.manageFoodTool(args: JsonObject): String {
             val carbMg = nonNegGramsToMg("carbG", existing?.carbMg)
             val sodiumMg = if ("sodiumMg" in args) {
                 doubleVal(args, "sodiumMg")?.let {
-                    require(it.isFinite() && it >= 0.0 && it <= 100_000.0) { "sodiumMg 必须为非负有效数字" }
+                    require(it.isFinite() && it >= 0.0 && it <= 5_000_000.0) { "sodiumMg 必须为非负有效数字" }
                     it.roundToLong()
                 }
             } else existing?.sodiumMg
-            val summary = "$name · ${"%.0f".format(kcal)} kcal（$date）"
+            val hasAnyNutrient = proteinMg != null || fatMg != null || carbMg != null || sodiumMg != null
+            val hasMacroNutrient = proteinMg != null || fatMg != null || carbMg != null
+
+            val kcalArgPresent = "kcal" in args && str(args, "kcal") != null
+            val kcalClearedExplicitly = "kcal" in args && str(args, "kcal") == null
+            val (energyCal, energyUnrecorded) = when {
+                kcalArgPresent -> {
+                    val kcal = doubleVal(args, "kcal")?.takeIf { it.isFinite() && it >= 0.0 && it <= 20_000.0 }
+                        ?: throw IllegalArgumentException("kcal 热量必须为 0..20000 的有效数字")
+                    (kcal * 1000.0).roundToLong() to false
+                }
+                kcalClearedExplicitly -> 0L to !hasAnyNutrient
+                existing != null -> existing.energyCal to existing.energyUnrecorded
+                hasMacroNutrient -> Energy.atwaterCal(proteinMg ?: 0L, fatMg ?: 0L, carbMg ?: 0L).coerceAtMost(Energy.ENERGY_MAX_CAL) to false
+                else -> 0L to true
+            }
+
+            val parsedUnit = if ("unit" in args) {
+                when (str(args, "unit")?.lowercase()) {
+                    "g" -> FoodUnit.G
+                    "ml" -> FoodUnit.ML
+                    "serving", "份" -> FoodUnit.SERVING
+                    else -> null
+                }
+            } else existing?.unit
+            val rawAmount = if ("amount" in args) doubleVal(args, "amount") else null
+            val per100 = bool(args, "per100") ?: (existing != null && "unit" !in args && "amount" !in args && existing.per == 100)
+
+            var finalName = baseName.take(Energy.NAME_MAX)
+            var finalPer: Int? = null
+            var finalAmount: Int? = null
+            var finalUnit: FoodUnit? = null
+
+            when (parsedUnit) {
+                FoodUnit.SERVING -> {
+                    val halves = when {
+                        rawAmount != null -> (rawAmount * Energy.SERVING_PER).roundToInt().coerceIn(1, Energy.SERVINGS_MAX_HALVES)
+                        existing?.unit == FoodUnit.SERVING && existing.amount != null -> existing.amount.coerceIn(1, Energy.SERVINGS_MAX_HALVES)
+                        else -> Energy.SERVING_PER
+                    }
+                    finalPer = Energy.SERVING_PER
+                    finalAmount = halves
+                    finalUnit = FoodUnit.SERVING
+                }
+                FoodUnit.G, FoodUnit.ML -> {
+                    val amtInt = (rawAmount?.roundToInt() ?: existing?.takeIf { it.unit == parsedUnit }?.amount)?.takeIf { it > 0 }
+                    if (amtInt != null && per100) {
+                        finalPer = 100
+                        finalAmount = amtInt.coerceIn(1, Energy.AMOUNT_MAX)
+                        finalUnit = parsedUnit
+                    } else if (amtInt != null) {
+                        // User supplied whole-portion calories alongside a gram/ml weight: fold weight into name
+                        // and keep per/amount/unit null so FoodRepository.check never sees per=null, amount!=null.
+                        val unitToken = "${amtInt}${parsedUnit.label}"
+                        val suffix = " ($unitToken)"
+                        if (!baseName.contains(unitToken, ignoreCase = true)) {
+                            finalName = (baseName.take((Energy.NAME_MAX - suffix.length).coerceAtLeast(1)) + suffix).take(Energy.NAME_MAX)
+                        }
+                    }
+                }
+                null -> Unit
+            }
+
+            val kcalLabel = if (energyUnrecorded) {
+                "未记热量"
+            } else {
+                val totalCal = Energy.scaled(energyCal, finalPer, finalAmount)
+                "${"%.0f".format(totalCal / 1000.0)} kcal"
+            }
+            val summary = "$finalName · $kcalLabel（$date）"
             val risk = if (action == "create") ToolRiskTier.LOW_WRITE else ToolRiskTier.MEDIUM_WRITE
             dispatchWrite(
                 scope = "diary",
                 domain = UndoDomain.LIFE,
                 riskTier = risk,
                 kind = if (action == "create") "log_food" else "update_food",
-                title = if (action == "create") "记录饮食热量" else "修改饮食记录",
+                title = if (action == "create") "记录饮食" else "修改饮食记录",
                 summary = summary,
-                fields = linkedMapOf("食物" to name, "热量" to "${"%.0f".format(kcal)} kcal", "日期" to date.toString()),
+                fields = linkedMapOf("食物" to finalName, "热量" to kcalLabel, "日期" to date.toString()),
             ) {
                 repo.save(
                     FoodDraft(
                         id = id,
                         date = date,
-                        name = name,
-                        per = null,
-                        amount = amount,
-                        unit = unit,
+                        name = finalName,
+                        per = finalPer,
+                        amount = finalAmount,
+                        unit = finalUnit,
                         energyCal = energyCal,
                         inKj = false,
                         proteinMg = proteinMg,
                         fatMg = fatMg,
                         carbMg = carbMg,
                         sodiumMg = sodiumMg,
+                        energyUnrecorded = energyUnrecorded,
                     ),
                 )
                 ActionApplyResult.Applied("已记录饮食：$summary", AssistantSource("diary", date.toString(), "$date 日记"))
@@ -914,19 +980,26 @@ private suspend fun AssistantTools.manageCountdownsTool(args: JsonObject): Strin
             val title = str(args, "title") ?: existing?.title ?: throw IllegalArgumentException("title 必填")
             val date = str(args, "date")?.let(::strictDate) ?: existing?.date?.let(LocalDate::parse) ?: throw IllegalArgumentException("date 必填")
             val yearly = bool(args, "yearly") ?: existing?.yearly ?: false
+            val lunar = yearly && (bool(args, "lunar") ?: existing?.lunar ?: false)
+            val remindDaysBefore = if ("remindDaysBefore" in args) intVal(args, "remindDaysBefore") else existing?.remindDaysBefore
             val pinned = bool(args, "pinned") ?: existing?.pinned ?: false
             val risk = if (action == "create") ToolRiskTier.LOW_WRITE else ToolRiskTier.MEDIUM_WRITE
+            val repeatDesc = when {
+                yearly && lunar -> "（农历每年）"
+                yearly -> "（每年）"
+                else -> ""
+            }
             dispatchWrite(
                 scope = "diary",
                 domain = UndoDomain.LIFE,
                 riskTier = risk,
                 kind = "save_countdown",
                 title = if (action == "create") "新建倒数日" else "更新倒数日",
-                summary = "$title · $date" + if (yearly) "（每年）" else "",
-                fields = linkedMapOf("标题" to title, "日期" to date.toString(), "每年重复" to if (yearly) "是" else "否"),
+                summary = "$title · $date$repeatDesc",
+                fields = linkedMapOf("标题" to title, "日期" to date.toString(), "每年重复" to if (lunar) "农历每年" else if (yearly) "是" else "否"),
             ) {
-                repo.save(id, title, date, yearly, pinned)
-                ActionApplyResult.Applied("已保存倒数日「$title」（$date）")
+                repo.save(id, title, date, yearly, pinned, lunar = lunar, remindDaysBefore = remindDaysBefore)
+                ActionApplyResult.Applied("已保存倒数日「$title」（$date$repeatDesc）")
             }
         }
         "pin" -> {
@@ -982,6 +1055,7 @@ private suspend fun AssistantTools.writeNoteTool(args: JsonObject): String {
                 title = "新建笔记",
                 summary = title + (topicName?.let { " · $it" } ?: ""),
                 fields = fields,
+                diffAfter = content,
             ) {
                 val tid = matched?.id ?: topicName?.let { notes.createTopic(it.take(16)) }
                 val id = notes.create(content, source = null, topicId = tid)
@@ -1002,6 +1076,8 @@ private suspend fun AssistantTools.writeNoteTool(args: JsonObject): String {
                 title = "追加到笔记",
                 summary = "追加到「${note.title}」",
                 fields = linkedMapOf("目标笔记" to note.title, "追加内容" to content.trim().take(180)),
+                diffBefore = note.body,
+                diffAfter = content,
             ) {
                 val latest = notes.note(noteId)?.takeIf { it.deletedAt == null } ?: return@dispatchWrite ActionApplyResult.Conflict("这篇笔记已被删除")
                 if (editors.any { it is NoteSession && it.noteId == noteId && it.dirty }) {
@@ -1032,8 +1108,8 @@ private suspend fun AssistantTools.writeNoteTool(args: JsonObject): String {
                 title = "精准修改笔记",
                 summary = "修改「${note.title}」片段",
                 fields = linkedMapOf("笔记" to note.title),
-                diffBefore = oldText.take(600),
-                diffAfter = newText.take(600),
+                diffBefore = oldText,
+                diffAfter = newText,
             ) {
                 val latest = notes.note(noteId)?.takeIf { it.deletedAt == null } ?: return@dispatchWrite ActionApplyResult.Conflict("这篇笔记已被删除")
                 if (editors.any { it is NoteSession && it.noteId == noteId && it.dirty }) {
@@ -1059,8 +1135,8 @@ private suspend fun AssistantTools.writeNoteTool(args: JsonObject): String {
                 title = "全文改写笔记",
                 summary = "改写「${note.title}」",
                 fields = linkedMapOf("笔记" to note.title, "新字数" to "${content.length} 字"),
-                diffBefore = note.body.take(800),
-                diffAfter = content.take(800),
+                diffBefore = note.body,
+                diffAfter = content,
             ) {
                 val latest = notes.note(noteId)?.takeIf { it.deletedAt == null } ?: return@dispatchWrite ActionApplyResult.Conflict("这篇笔记已被删除")
                 if (editors.any { it is NoteSession && it.noteId == noteId && it.dirty }) {

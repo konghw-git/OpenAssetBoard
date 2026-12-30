@@ -3,7 +3,6 @@ package com.assetboard.ui.components
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,7 +57,7 @@ fun CalendarPickerDialog(
                 Text("手机里没有可以写入的日历。先在一个日历应用里建一个，或者检查系统日历权限。", color = cs.onSurfaceVariant)
             } else {
                 Column(
-                    Modifier.heightIn(max = 360.dp).verticalScrollWithIndicator(rememberScrollState()),
+                    Modifier.heightIn(max = 360.dp).verticalScrollWithIndicator(rememberScrollState()).selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     calendars.forEach { c ->
@@ -77,7 +78,13 @@ fun CalendarPickerDialog(
                                     color = if (picked) cs.primary.copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.65f),
                                     shape = rowShape,
                                 )
-                                .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.RadioButton) { onPick(c) }
+                                .selectable(
+                                    selected = picked,
+                                    interactionSource = source,
+                                    indication = LocalIndication.current,
+                                    role = Role.RadioButton,
+                                    onClick = { onPick(c) },
+                                )
                                 .heightIn(min = 52.dp)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

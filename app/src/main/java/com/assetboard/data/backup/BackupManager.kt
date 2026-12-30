@@ -4,6 +4,7 @@ import com.assetboard.data.Account
 import com.assetboard.data.AccountGroup
 import com.assetboard.data.AppDatabase
 import com.assetboard.data.AppMeta
+import com.assetboard.data.BillCategoryRow
 import com.assetboard.data.BodyMeasurement
 import com.assetboard.data.ChecklistItem
 import com.assetboard.data.Countdown
@@ -103,6 +104,7 @@ data class BackupFile(
     val schemaVersion: Int,
     val exportedAt: Long,
     val groups: List<AccountGroup>,
+    val billCategories: List<BillCategoryRow> = emptyList(),
     val accounts: List<Account>,
     val snapshots: List<Snapshot>,
     val valuations: List<Valuation>,
@@ -132,6 +134,10 @@ data class BackupFile(
     /** Format 16: the goal's merge stamp; a null goal with a stamp means "cleared", not "never set". */
     val netWorthGoalAt: Long = 0,
     val netWorthGoalChangeId: String = "",
+    /** Format 20: synced display currency code ("CNY", "USD", etc.) and its merge stamp. */
+    val currencyCode: String? = null,
+    val currencyAt: Long = 0,
+    val currencyChangeId: String = "",
 )
 
 /**
@@ -153,6 +159,7 @@ data class BackupPreview(
     val formatVersion: Int,
     val exportedAt: Long,
     val accounts: Int,
+    val currentAccounts: Int = 0,
     val todos: Int,
     val diaries: Int,
     val currentTodos: Int,
@@ -175,8 +182,14 @@ data class BackupPreview(
     val hasGoal: Boolean = false,
 )
 
-/** A saved copy of the data as it was right before a restore. */
-data class PreRestoreCopy(val name: String, val uri: Uri, val inBackupFolder: Boolean, val savedAt: Long)
+/** A saved copy of the data as it was right before a restore or a sync merge. */
+data class PreRestoreCopy(
+    val name: String,
+    val uri: Uri,
+    val inBackupFolder: Boolean,
+    val savedAt: Long,
+    val isPreSync: Boolean = false,
+)
 
 /** Side effects of a committed restore: alarms, notifications, widgets. */
 interface RestoreEffects {
@@ -206,6 +219,8 @@ class BackupManager(
     /** Names this profile's backup files apart from the first install's and other accounts'. */
     private val profileId: String = Profile.LOCAL_ID,
     private val onLocalReplace: () -> Unit = {},
+    /** Invoked after a non-destructive sync merge (refreshes epochs & widgets without destroying navigation). */
+    private val onMerged: () -> Unit = onRestored,
 ) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 
@@ -244,7 +259,7 @@ class BackupManager(
     }
 
     private fun isEmpty(file: BackupFile): Boolean =
-        file.groups.isEmpty() && file.accounts.isEmpty() && file.snapshots.isEmpty() &&
+        file.groups.isEmpty() && file.billCategories.isEmpty() && file.accounts.isEmpty() && file.snapshots.isEmpty() &&
             file.valuations.isEmpty() && file.snapshotItems.isEmpty() && file.flows.isEmpty() &&
             file.todoLists.isEmpty() && file.todoSections.isEmpty() && file.todos.isEmpty() &&
             file.checklistItems.isEmpty() && file.diaryEntries.isEmpty() && file.diaryDrafts.isEmpty() &&
@@ -252,7 +267,8 @@ class BackupManager(
             file.bodyMeasurements.isEmpty() && file.foodEntries.isEmpty() && file.noteTopics.isEmpty() &&
             file.notes.isEmpty() && file.noteSources.isEmpty() && file.noteDrafts.isEmpty() &&
             file.netWorthGoal == null &&
-            file.countdowns.isEmpty() && file.tombstones.isEmpty() && !hasGoalStamp(file)
+            file.countdowns.isEmpty() && file.tombstones.isEmpty() && !hasGoalStamp(file) &&
+            file.currencyCode == null && file.currencyAt == 0L && file.currencyChangeId.isEmpty()
 
     /** Everything a backup holds, read in one transaction. */
     private suspend fun current(): BackupFile {
@@ -265,6 +281,7 @@ class BackupManager(
                 schemaVersion = AppDatabase.SCHEMA_VERSION,
                 exportedAt = clock(),
                 groups = dao.groups(),
+                billCategories = dao.billCategories(),
                 accounts = dao.accounts(),
                 snapshots = dao.snapshots(),
                 valuations = dao.valuations(),
@@ -290,6 +307,9 @@ class BackupManager(
                 tombstones = dao.tombstones(),
                 netWorthGoalAt = db.metaDao().get(GoalRepository.AT_KEY)?.toLongOrNull() ?: 0,
                 netWorthGoalChangeId = db.metaDao().get(GoalRepository.CHANGE_ID_KEY).orEmpty(),
+                currencyCode = db.metaDao().get(GoalRepository.CURRENCY_KEY)?.takeIf { it.isNotBlank() },
+                currencyAt = db.metaDao().get(GoalRepository.CURRENCY_AT_KEY)?.toLongOrNull() ?: 0,
+                currencyChangeId = db.metaDao().get(GoalRepository.CURRENCY_CHANGE_ID_KEY).orEmpty(),
             )
         }
     }
@@ -473,11 +493,20 @@ class BackupManager(
         ensure(formatVersion in 1..FORMAT_VERSION) { "备份格式版本 $formatVersion 不受支持" }
         ensure(schemaVersion <= AppDatabase.SCHEMA_VERSION) { "备份来自更新版本的 app，请先升级" }
         val cleaned = if (formatVersion < 18) stripLegacyWeeklyReview(root) else root
-        val file = try {
+        val decoded = try {
             json.decodeFromJsonElement(BackupFile.serializer(), cleaned)
         } catch (e: Exception) {
             throw LedgerException("不是有效的备份文件")
         }
+        val file = if (decoded.formatVersion == 19) {
+            decoded.copy(
+                foodEntries = decoded.foodEntries.map { e ->
+                    if (e.energyCal == 0L && e.per == null && !com.assetboard.domain.health.Energy.hasNutrients(e)) {
+                        e.copy(energyUnrecorded = true)
+                    } else e
+                },
+            )
+        } else decoded
         return if (file.formatVersion >= 16) file else backfillLegacy(file)
     }
 
@@ -605,6 +634,7 @@ class BackupManager(
             formatVersion = file.formatVersion,
             exportedAt = file.exportedAt,
             accounts = file.accounts.size,
+            currentAccounts = db.dao().accounts().size,
             todos = file.todos.count { it.deletedAt == null && it.kind != TodoKind.COMPLETION },
             diaries = file.diaryEntries.count { it.deletedAt == null },
             currentTodos = db.todoDao().liveTodos().size,
@@ -630,6 +660,10 @@ class BackupManager(
         fun <T> unique(items: List<T>, id: (T) -> Any, what: String) =
             ensure(items.map(id).toSet().size == items.size) { "备份里有重复的$what" }
         unique(file.groups, { it.id }, "分组")
+        unique(file.billCategories, { it.key }, "记账分类")
+        for (c in file.billCategories) {
+            ensure(c.key.isNotBlank() && ':' !in c.key && c.label.isNotBlank() && c.label.length <= 16) { "备份里有无效的记账分类" }
+        }
         unique(file.accounts, { it.id }, "账户")
         unique(file.snapshots, { it.id }, "盘点")
         unique(file.valuations, { it.id }, "估值")
@@ -778,15 +812,18 @@ class BackupManager(
             validate(file)
             savePreSyncCopy(localSnapshot.json)
             val oldIds = db.todoDao().allTodos().map { it.id }
+            var newEpoch = 0L
             withContext(NonCancellable) {
                 val epoch = db.withTransaction {
                     overwrite(file)
                     gate.bumpEpochInTransaction()
                 }
                 gate.epochCommitted(epoch)
+                newEpoch = epoch
                 committed = true
             }
             settings.setRescheduleNeeded(true)
+            for (editor in editors) editor.onEpochAdvanced(newEpoch)
             try {
                 effects.afterRestore(oldIds)
                 settings.setRescheduleNeeded(false)
@@ -805,28 +842,30 @@ class BackupManager(
             throw e
         } finally {
             gate.unfreeze()
-            if (committed) onRestored()
+            if (committed) onMerged()
         }
     }
 
-    /** A copy of the local data from just before a sync merge, in a file of its own. */
+    /** A copy of the local data from just before a sync merge, in a file of its own (never overwritten by an empty snapshot). */
     private suspend fun savePreSyncCopy(text: String) {
-        val dir = File(context.filesDir, if (legacyNames) "presync" else "presync-$profileId").apply { mkdirs() }
-        val f = File(dir, "asset-board-presync.json")
-        val part = File(dir, f.name + ".partial")
-        try {
-            part.writeText(text)
-            if (!part.renameTo(f)) throw IllegalStateException("重命名失败")
-        } catch (e: CancellationException) {
-            part.delete()
-            throw e
-        } catch (e: Exception) {
-            part.delete()
-            throw LedgerException("无法保存合并前副本：" + (e.message ?: ""))
+        val parsed = runCatching { json.decodeFromString(BackupFile.serializer(), text) }.getOrNull()
+        val dir = localPreSyncCopies.apply { mkdirs() }
+        val primary = File(dir, "asset-board-presync.json")
+        if (parsed == null || !isEmpty(parsed) || !primary.isFile || primary.length() == 0L) {
+            val part = File(dir, primary.name + ".partial")
+            try {
+                part.writeText(text)
+                if (!part.renameTo(primary)) throw IllegalStateException("重命名失败")
+            } catch (e: CancellationException) {
+                part.delete()
+                throw e
+            } catch (e: Exception) {
+                part.delete()
+                throw LedgerException("无法保存合并前副本：" + (e.message ?: ""))
+            }
         }
-        // The backup folder is the user's; a failure there must not block the sync, the private
-        // copy above is already complete.
         settings.backupTreeUri.value?.let { tree ->
+            if (parsed != null && isEmpty(parsed)) return@let
             runCatching {
                 val folder = DocumentFile.fromTreeUri(context, Uri.parse(tree))?.takeIf { it.canWrite() } ?: return@runCatching
                 val name = if (legacyNames) "asset-board-presync.json" else "asset-board-$profileId-presync.json"
@@ -979,6 +1018,7 @@ class BackupManager(
             consider((tombstone as? JsonObject)?.get("deletedAt"))
         }
         consider(root["netWorthGoalAt"])
+        consider(root["currencyAt"])
         consider((root["healthProfile"] as? JsonObject)?.get("changedAt"))
         return max
     }
@@ -1068,6 +1108,11 @@ class BackupManager(
             root["netWorthGoalAt"] = JsonPrimitive(at)
             root["netWorthGoalChangeId"] = JsonPrimitive(id)
         }
+        if ((fullReplace && (file.currencyCode != null || previous.currencyCode != null)) || file.currencyCode != previous.currencyCode) {
+            root["currencyCode"] = file.currencyCode?.let(::JsonPrimitive) ?: JsonNull
+            root["currencyAt"] = JsonPrimitive(at)
+            root["currencyChangeId"] = JsonPrimitive(id)
+        }
 
         (target["healthProfile"] as? JsonObject)?.takeIf { replaceProfile }?.let { profile ->
             val fields = LinkedHashMap(profile)
@@ -1089,6 +1134,7 @@ class BackupManager(
         dao.clearValuations()
         dao.clearSnapshots()
         dao.clearAccounts()
+        dao.clearBillCategories()
         dao.clearGroups()
         todo.clearChecklist()
         d.clearDrafts()
@@ -1107,6 +1153,7 @@ class BackupManager(
         n.clearTopics()
         db.countdownDao().clear()
         dao.insertGroups(file.groups)
+        dao.insertBillCategoriesCompat(file.billCategories)
         dao.insertAccounts(file.accounts)
         dao.insertSnapshots(file.snapshots)
         dao.insertValuations(file.valuations)
@@ -1137,6 +1184,17 @@ class BackupManager(
         file.netWorthGoal?.let { db.metaDao().put(AppMeta(GoalRepository.KEY, it.toString())) }
         db.metaDao().put(AppMeta(GoalRepository.AT_KEY, file.netWorthGoalAt.toString()))
         db.metaDao().put(AppMeta(GoalRepository.CHANGE_ID_KEY, file.netWorthGoalChangeId))
+        db.metaDao().delete(GoalRepository.CURRENCY_KEY)
+        file.currencyCode?.takeIf { it.isNotBlank() }?.let { code ->
+            db.metaDao().put(AppMeta(GoalRepository.CURRENCY_KEY, code))
+            settings.setCurrency(com.assetboard.domain.CurrencyUnit.fromCode(code))
+        }
+        db.metaDao().put(AppMeta(GoalRepository.CURRENCY_AT_KEY, file.currencyAt.toString()))
+        db.metaDao().put(AppMeta(GoalRepository.CURRENCY_CHANGE_ID_KEY, file.currencyChangeId))
+    }
+
+    private suspend fun com.assetboard.data.LedgerDao.insertBillCategoriesCompat(items: List<BillCategoryRow>) {
+        if (items.isNotEmpty()) putBillCategories(items)
     }
 
     // ------------------------------------------------------------ the coordinator's private write channel
@@ -1165,12 +1223,14 @@ class BackupManager(
                     when (p) {
                         is PendingText.Diary -> "有未保存的日记，恢复已取消"
                         is PendingText.Note -> "有未保存的笔记，恢复已取消"
+                        is PendingText.TodoInline -> "有未保存的待办，恢复已取消"
                     },
                 )
             }
             val id = when (p) {
                 is PendingText.Diary -> p.entryId
                 is PendingText.Note -> p.noteId
+                is PendingText.TodoInline -> p.todoId
             }
             editor.flushedByRestore(id, null)
         }
@@ -1186,21 +1246,82 @@ class BackupManager(
     private suspend fun writeBody(p: PendingText): Pair<String, Long>? = when (p) {
         is PendingText.Diary -> writeDiaryBody(p)
         is PendingText.Note -> writeNoteBody(p)
+        is PendingText.TodoInline -> writeTodoInline(p)
+    }
+
+    private suspend fun writeTodoInline(p: PendingText.TodoInline): Pair<String, Long>? {
+        val dao = db.todoDao()
+        val t = dao.todo(p.todoId)?.takeIf { it.deletedAt == null && it.kind != TodoKind.COMPLETION } ?: return null
+        val now = clock()
+        val stamp = ChangeStamps.stamp(now)
+        val existing = dao.checklistOf(p.todoId).associateBy { it.id }
+        val kept = p.items.map { it.copy(text = it.text.trim()) }.filter { it.text.isNotEmpty() }
+        var textEdited = false
+        var changed = false
+        for (gone in existing.keys - kept.mapNotNull { it.id }.toSet()) {
+            db.dao().putTombstone(com.assetboard.data.deletedTombstone("checklistItems", RowKey.of("checklistItems", gone), now))
+            dao.deleteChecklistItem(gone)
+            changed = true
+            textEdited = true
+        }
+        kept.forEachIndexed { i, item ->
+            val old = item.id?.let(existing::get)
+            if (old == null) {
+                dao.insertChecklistItem(
+                    ChecklistItem(
+                        newId(), p.todoId, item.text, sortOrder = i,
+                        changedAt = stamp.at, changeId = stamp.id,
+                        createdAt = now, updatedAt = now,
+                    ),
+                )
+                changed = true
+                textEdited = true
+            } else if (old.text != item.text || old.sortOrder != i) {
+                val itemTextChanged = old.text != item.text
+                if (itemTextChanged) textEdited = true
+                dao.updateChecklistItem(
+                    old.copy(
+                        text = item.text, sortOrder = i,
+                        updatedAt = if (itemTextChanged) now else old.updatedAt,
+                        changedAt = stamp.at,
+                        changeId = stamp.id,
+                    ),
+                )
+                changed = true
+            }
+        }
+        val name = p.title.trim().ifEmpty { t.title }
+        if (name != t.title) textEdited = true
+        if (changed || name != t.title) {
+            dao.updateTodo(
+                t.copy(
+                    title = name,
+                    revision = t.revision + 1,
+                    updatedAt = if (textEdited) now else t.updatedAt,
+                    changedAt = stamp.at,
+                    changeId = stamp.id,
+                ),
+            )
+        }
+        return p.todoId to (t.revision + 1).toLong()
     }
 
     private suspend fun writeDraft(p: PendingText) {
         val reason = "恢复备份前保存冲突"
+        val now = clock()
+        val stamp = ChangeStamps.stamp(now)
         when (p) {
             is PendingText.Diary -> {
                 if (diary.failDraftWrites) throw IllegalStateException("模拟写盘失败")
                 val d = db.diaryDao()
-                d.insertDraft(DiaryDraft(newId(), p.date, p.entryId?.takeIf { d.entry(it) != null }, p.text, reason, clock()))
+                d.insertDraft(DiaryDraft(newId(), p.date, p.entryId?.takeIf { d.entry(it) != null }, p.text, reason, now, changedAt = stamp.at, changeId = stamp.id))
             }
             is PendingText.Note -> {
                 if (notes.failDraftWrites) throw IllegalStateException("模拟写盘失败")
                 val n = db.noteDao()
-                n.insertDraft(NoteDraft(newId(), p.noteId?.takeIf { n.note(it) != null }, p.text, reason, clock()))
+                n.insertDraft(NoteDraft(newId(), p.noteId?.takeIf { n.note(it) != null }, p.text, reason, now, changedAt = stamp.at, changeId = stamp.id))
             }
+            is PendingText.TodoInline -> Unit
         }
     }
 
@@ -1260,45 +1381,76 @@ class BackupManager(
     private val localCopies
         get() = File(context.filesDir, if (legacyNames) "prerestore" else "prerestore-$profileId")
 
-    private suspend fun savePreRestoreCopy(): String =
-        if (settings.backupTreeUri.value != null) {
+    private val localPreSyncCopies
+        get() = File(context.filesDir, if (legacyNames) "presync" else "presync-$profileId")
+
+    private fun pruneRingCopies(dir: File, prefix: String, keep: Int = 5) {
+        val copies = dir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".json") }
+            .sortedByDescending { it.lastModified() }
+        copies.drop(keep).forEach { runCatching { it.delete() } }
+    }
+
+    private suspend fun savePreRestoreCopy(): String {
+        val snap = current()
+        return if (settings.backupTreeUri.value != null) {
+            if (isEmpty(snap)) {
+                val existingInFolder = runCatching {
+                    DocumentFile.fromTreeUri(context, Uri.parse(settings.backupTreeUri.value!!))
+                        ?.findFile(fileName(BackupKind.PRE_RESTORE))
+                }.getOrNull()
+                if (existingInFolder != null && existingInFolder.length() > 0) {
+                    return existingInFolder.name ?: fileName(BackupKind.PRE_RESTORE)
+                }
+            }
             backupNow(BackupKind.PRE_RESTORE)
         } else {
             val dir = localCopies.apply { mkdirs() }
-            val f = File(dir, fileName(BackupKind.PRE_RESTORE))
-            val part = File(dir, f.name + ".partial")
-            try {
-                part.writeText(exportJson())
-                if (!part.renameTo(f)) throw IllegalStateException("重命名失败")
-            } catch (e: CancellationException) {
-                part.delete()
-                throw e
-            } catch (e: Exception) {
-                part.delete()
-                throw LedgerException("无法保存恢复前副本：" + (e.message ?: ""))
+            val primary = File(dir, fileName(BackupKind.PRE_RESTORE))
+            // Protect against double-reset wiping the only non-empty pre-restore backup with an empty ledger.
+            if (!isEmpty(snap) || !primary.isFile || primary.length() == 0L) {
+                val text = json.encodeToString(BackupFile.serializer(), snap)
+                val part = File(dir, primary.name + ".partial")
+                try {
+                    part.writeText(text)
+                    if (!part.renameTo(primary)) throw IllegalStateException("重命名失败")
+                } catch (e: CancellationException) {
+                    part.delete()
+                    throw e
+                } catch (e: Exception) {
+                    part.delete()
+                    throw LedgerException("无法保存恢复前副本：" + (e.message ?: ""))
+                }
             }
             dir.listFiles()?.filter { legacyPreRestore.matches(it.name) }?.forEach { it.delete() }
-            f.absolutePath
+            primary.absolutePath
         }
+    }
 
-    /** The copy in the backup folder and the one in private storage, newest first. */
-    suspend fun preRestoreCopies(): List<PreRestoreCopy> = withContext(Dispatchers.IO) {
-        fun isCopy(name: String?) =
+    /** The copy in the backup folder and the one in private storage (plus pre-sync copies when [includePreSync] is true), newest first. */
+    suspend fun preRestoreCopies(includePreSync: Boolean = false): List<PreRestoreCopy> = withContext(Dispatchers.IO) {
+        fun isPreRestoreName(name: String?) =
             name == fileName(BackupKind.PRE_RESTORE) || (legacyNames && name?.let(legacyPreRestore::matches) == true)
-        val local = localCopies.listFiles().orEmpty().filter { isCopy(it.name) }
-            .map { PreRestoreCopy(it.name, Uri.fromFile(it), inBackupFolder = false, savedAt = it.lastModified()) }
+        fun isPreSyncName(name: String?) =
+            name == "asset-board-presync.json" || name == "asset-board-$profileId-presync.json"
+        val local = localCopies.listFiles().orEmpty().filter { isPreRestoreName(it.name) }
+            .map { PreRestoreCopy(it.name, Uri.fromFile(it), inBackupFolder = false, savedAt = it.lastModified(), isPreSync = false) }
+        val presync = if (includePreSync) {
+            localPreSyncCopies.listFiles().orEmpty().filter { isPreSyncName(it.name) }
+                .map { PreRestoreCopy(it.name, Uri.fromFile(it), inBackupFolder = false, savedAt = it.lastModified(), isPreSync = true) }
+        } else emptyList()
         val folder = settings.backupTreeUri.value?.let { tree ->
             runCatching {
                 DocumentFile.fromTreeUri(context, Uri.parse(tree))?.listFiles().orEmpty()
-                    .filter { isCopy(it.name) }
-                    .map { PreRestoreCopy(it.name!!, it.uri, inBackupFolder = true, savedAt = it.lastModified()) }
+                    .filter { isPreRestoreName(it.name) || (includePreSync && isPreSyncName(it.name)) }
+                    .map { PreRestoreCopy(it.name!!, it.uri, inBackupFolder = true, savedAt = it.lastModified(), isPreSync = isPreSyncName(it.name)) }
             }.getOrNull()
         }.orEmpty()
-        (local + folder).sortedByDescending { it.savedAt }
+        (local + presync + folder).sortedByDescending { it.savedAt }
     }
 
     companion object {
-        const val FORMAT_VERSION = 19
+        const val FORMAT_VERSION = 20
         const val AUTO_BACKUP_DELAY_MS = 3_000L
 
         /** The four tables whose display/system fields move a separate state stamp. */

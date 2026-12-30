@@ -2,9 +2,13 @@ package com.assetboard.ui.todo
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.viewModelScope
 import com.assetboard.AppContainer
+import com.assetboard.data.EditorHandle
+import com.assetboard.data.Epoch
 import com.assetboard.data.ExtractPlacement
 import com.assetboard.data.InlineItem
+import com.assetboard.data.PendingText
 import com.assetboard.data.TimeChange
 import com.assetboard.data.Todo
 import com.assetboard.data.TodoData
@@ -18,13 +22,18 @@ import com.assetboard.ui.ActionViewModel
 import com.assetboard.ui.components.UndoEvent
 import com.assetboard.ui.components.UndoMessages
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 /** A snackbar message, optionally with a 5-second undo. */
 typealias TodoEvent = UndoEvent
@@ -42,16 +51,65 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
     val confirmRecord = MutableStateFlow<Todo?>(null)
     val missed get() = container.reminders.missed
 
+    /**
+     * Set when completing an overdue repeating todo advances its next period onto today: lets the
+     * row offer a subtle one-tap "跳过今日" pill so users never feel forced to check twice in one day.
+     */
+    private val _advancedToTodayId = MutableStateFlow<String?>(null)
+    val advancedToTodayId: StateFlow<String?> = _advancedToTodayId.asStateFlow()
+
+    /**
+     * Live in-memory draft for an open [TodoInlineEditor], surviving 600dp foldable layout
+     * switches and flushing safely through [container.editors] before any cloud sync or restore.
+     */
+    val inlineDrafts: MutableMap<String, Pair<String, List<InlineItem>>> = ConcurrentHashMap()
+    private val flushedSnapshots = ConcurrentHashMap<String, Pair<String, List<InlineItem>>>()
+
+    private val inlineEditorHandle = object : EditorHandle {
+        override fun pendingForRestore(): PendingText? {
+            val (todoId, draft) = inlineDrafts.entries.firstOrNull { (id, current) ->
+                flushedSnapshots[id] != current
+            } ?: return null
+            return PendingText.TodoInline(todoId, draft.first, draft.second)
+        }
+
+        override fun flushedByRestore(id: String?, newRev: Long?) {
+            if (id != null && newRev != null) {
+                inlineDrafts[id]?.let { flushedSnapshots[id] = it }
+            }
+        }
+    }
+
+    init {
+        container.editors.add(inlineEditorHandle)
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.data.filterNotNull().collect { d ->
+                runCatching { container.calendar.syncWith(d) }
+                val adv = _advancedToTodayId.value
+                if (adv != null) {
+                    val row = d.todoById[adv]
+                    if (row == null || !TodoViews.isOpen(row) || row.planDate != repo.today().toString()) {
+                        _advancedToTodayId.value = null
+                    }
+                }
+            }
+        }
+    }
+
     private fun short(t: Todo) = "「" + t.title.take(14) + (if (t.title.length > 14) "…" else "") + "」"
 
     fun toggle(t: Todo) = if (TodoViews.isOpen(t)) complete(t) else uncomplete(t)
 
     fun habitsOn(date: LocalDate): Flow<HabitDay> = container.habits.observeDay(date)
 
+    fun habitStreaks(date: LocalDate): Flow<Map<String, Int>> = container.habits.observeStreaksUpTo(date)
+
     /** The habits checked off from today on, in order. */
     val activeHabits: Flow<List<Habit>> = container.habits.observeActive()
 
     fun toggleHabit(h: Habit, date: LocalDate) = action { container.habits.toggle(h, date) }
+
+    fun toggleHabitSkip(h: Habit) = action { container.habits.toggleSkip(h) }
 
     fun addHabit(label: String, icon: String, color: Long, rubric: String, onDone: () -> Unit = {}) =
         action(onDone) { container.habits.add(label, icon, color, rubric) }
@@ -71,12 +129,32 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
     }
 
     fun complete(t: Todo) = action {
+        val today = repo.today()
+        val wasOverdueRepeat = t.kind == TodoKind.REPEAT_SOURCE &&
+            TodoViews.parse(t.planDate)?.isBefore(today) == true
         val logged = repo.complete(t.id, t.stateSeq)
+        val next = if (wasOverdueRepeat) repo.todo(t.id) else null
+        val landedOnToday = next != null && TodoViews.isOpen(next) && next.planDate == today.toString()
+        if (landedOnToday) {
+            _advancedToTodayId.value = t.id
+        } else if (_advancedToTodayId.value == t.id) {
+            _advancedToTodayId.value = null
+        }
+        val msg = if (landedOnToday) {
+            "已完成 ${short(t)} · 已推进至今日期次"
+        } else {
+            "已完成 ${short(t)}"
+        }
         _events.tryEmit(
-            TodoEvent("已完成 ${short(t)}") {
+            TodoEvent(msg) {
+                _advancedToTodayId.value = null
                 if (repo.uncomplete(logged) == UndoOutcome.NEEDS_CONFIRM) confirmRecord.value = repo.todo(logged)
             },
         )
+    }
+
+    fun dismissAdvancedTodayHint(id: String) {
+        if (_advancedToTodayId.value == id) _advancedToTodayId.value = null
     }
 
     fun uncomplete(t: Todo) = action {
@@ -90,6 +168,7 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
     }
 
     fun skip(t: Todo) = action {
+        if (_advancedToTodayId.value == t.id) _advancedToTodayId.value = null
         val undo = repo.skip(t.id, t.stateSeq)
         _events.tryEmit(
             TodoEvent("已跳过本期") {
@@ -108,8 +187,58 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
 
     fun reschedule(ids: List<String>, date: LocalDate?, someday: Boolean, time: TimeChange = TimeChange.Keep) = action { repo.reschedule(ids, date, someday, time) }
 
+    fun inlineDraft(id: String): Pair<String, List<InlineItem>>? = inlineDrafts[id]
+
+    fun updateInlineDraft(id: String, title: String, items: List<InlineItem>) {
+        inlineDrafts[id] = title to items
+    }
+
+    fun discardInlineDraft(id: String) {
+        inlineDrafts.remove(id)
+        flushedSnapshots.remove(id)
+    }
+
     /** An edit in place has ended: its title and checklist in one write. */
-    fun saveInline(id: String, title: String, items: List<InlineItem>) = action { repo.editInline(id, title, items) }
+    fun saveInline(
+        id: String,
+        title: String,
+        items: List<InlineItem>,
+        doneNewIndices: Set<Int> = emptySet(),
+    ) {
+        discardInlineDraft(id)
+        action {
+            repo.editInline(id, title, items)
+            if (doneNewIndices.isNotEmpty()) {
+                val keptIndices = items.mapIndexedNotNull { idx, it ->
+                    if (it.text.trim().isNotEmpty()) idx else null
+                }
+                val targetKeptPositions = keptIndices.mapIndexedNotNull { keptPos, origIdx ->
+                    if (origIdx in doneNewIndices) keptPos else null
+                }.toSet()
+                if (targetKeptPositions.isNotEmpty()) {
+                    val saved = repo.loadOnce().checklistByTodo[id].orEmpty().sortedBy { it.sortOrder }
+                    for (pos in targetKeptPositions) {
+                        val created = saved.getOrNull(pos) ?: continue
+                        if (!created.done) repo.toggleChecklist(created.id)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Commits any remaining live inline drafts when the screen or ViewModel leaves. */
+    fun flushAllInlineDrafts() {
+        if (inlineDrafts.isEmpty()) return
+        val pending = inlineDrafts.toMap()
+        inlineDrafts.clear()
+        flushedSnapshots.clear()
+        val currentEpoch: Epoch = epoch
+        container.appScope.launch(currentEpoch) {
+            for ((id, draft) in pending) {
+                runCatching { repo.editInline(id, draft.first, draft.second) }
+            }
+        }
+    }
 
     /** The batches of todos just gathered, by the todo made from them, while it can still be undone. */
     private val gathered = mutableMapOf<String, String>()
@@ -208,6 +337,12 @@ class TodoViewModel(private val container: AppContainer) : ActionViewModel(conta
     }
 
     fun clearMissed() = container.reminders.clearMissed()
+
+    override fun onCleared() {
+        flushAllInlineDrafts()
+        container.editors.remove(inlineEditorHandle)
+        super.onCleared()
+    }
 }
 
 /** Shows [TodoViewModel.events]; undo stays offered for [com.assetboard.ui.components.UNDO_MS]. */

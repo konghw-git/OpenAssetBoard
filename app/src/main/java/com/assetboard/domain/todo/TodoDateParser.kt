@@ -47,11 +47,22 @@ object TodoDateParser {
     private val RELATIVE = Regex("大后天|后天|明天|明早|明晚|今天|今晚|今早")
     private val WEEKDAY = Regex("(下下|下|这|本)?(?:周|星期|礼拜)([一二三四五六日天1-7])")
     private val AFTER = Regex("${NUM}天(?:之)?后")
-    private val MONTH_DAY = Regex("(\\d{1,2})月(\\d{1,2})[日号]")
+    private val YEAR_MONTH_DAY = Regex("(?:(20\\d{2})|(今年|明年|后年))年?(\\d{1,2})月(\\d{1,2})[日号]")
+    private val MONTH_DAY = Regex("(?<!\\d|年)(\\d{1,2})月(\\d{1,2})[日号]")
     private val DAY_ONLY = Regex("(?<![月\\d])(\\d{1,2})号")
 
     private fun findDay(s: String, today: LocalDate): Pair<IntRange, LocalDate>? {
         val found = buildList {
+            YEAR_MONTH_DAY.find(s)?.let { m ->
+                val year = when {
+                    m.groupValues[1].isNotEmpty() -> m.groupValues[1].toInt()
+                    m.groupValues[2] == "明年" -> today.year + 1
+                    m.groupValues[2] == "后年" -> today.year + 2
+                    else -> today.year
+                }
+                val d = runCatching { LocalDate.of(year, m.groupValues[3].toInt(), m.groupValues[4].toInt()) }.getOrNull() ?: return@let
+                add(m.range to d)
+            }
             RELATIVE.find(s)?.let { m ->
                 val d = when (m.value) {
                     "今天", "今晚", "今早" -> today
@@ -133,11 +144,12 @@ object TodoDateParser {
         return null
     }
 
-    /** "15", "十五", "两" and the like, up to 999. */
+    /** "15", "十五", "零五", "两" and the like, up to 999. */
     internal fun number(s: String): Int? {
         s.toIntOrNull()?.let { return it }
         val digits = mapOf('零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
         if (s.isEmpty()) return null
+        if (s.length == 2 && s[0] == '零') return digits[s[1]]
         val ten = s.indexOf('十')
         if (ten < 0) return if (s.length == 1) digits[s[0]] else null
         val tens = if (ten == 0) 1 else digits[s[0]] ?: return null
