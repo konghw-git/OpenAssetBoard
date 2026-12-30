@@ -864,8 +864,9 @@ private fun LiquidTube(
                     }
 
                     // 4. Meniscus head glow + micro translucent bubbles when partially filled
-                    if (fraction < 0.995f) {
+                    if (fraction < 0.995f && h > 0f) {
                         val haloX = (fillW - h * 0.42f).coerceAtLeast(h * 0.35f)
+                        val haloR = (h * 0.66f).coerceAtLeast(1f)
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
@@ -873,9 +874,9 @@ private fun LiquidTube(
                                     Color(0x00FFFFFF),
                                 ),
                                 center = Offset(haloX, h * 0.5f),
-                                radius = h * 0.66f,
+                                radius = haloR,
                             ),
-                            radius = h * 0.66f,
+                            radius = haloR,
                             center = Offset(haloX, h * 0.5f),
                         )
 
@@ -1264,15 +1265,18 @@ internal fun ListsPocketButton(
                             endY = h,
                         ),
                     )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(rimHighlight.copy(alpha = 0.20f), Color.Transparent),
+                    if (w > 0f && h > 0f) {
+                        val glowR = (w * 0.48f).coerceAtLeast(1f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(rimHighlight.copy(alpha = 0.20f), Color.Transparent),
+                                center = Offset(w * 0.88f, h * 0.12f),
+                                radius = glowR,
+                            ),
+                            radius = glowR,
                             center = Offset(w * 0.88f, h * 0.12f),
-                            radius = w * 0.48f,
-                        ),
-                        radius = w * 0.48f,
-                        center = Offset(w * 0.88f, h * 0.12f),
-                    )
+                        )
+                    }
                     val sweep = sheenAnim.value
                     if (sweep > 0f && sweep < 1f) {
                         val sheenCx = w * (-0.30f + sweep * 1.60f)

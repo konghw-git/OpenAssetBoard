@@ -47,10 +47,14 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.modifier.modifierLocalConsumer
+import androidx.compose.ui.modifier.modifierLocalOf
+import androidx.compose.ui.modifier.modifierLocalProvider
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.unit.toSize
+import com.assetboard.BuildConfig
 
 /** The two kinds of glass, picked in settings: clear shows the colour behind, deep is denser and calmer. */
 enum class GlassMode(val label: String) { CLEAR("清透"), DEEP("深色") }
@@ -302,10 +306,14 @@ fun Modifier.ambientSlice(a: Ambient): Modifier = composed {
 class Backdrop internal constructor(internal val layer: GraphicsLayer) {
     internal var origin by mutableStateOf(Offset.Zero)
     internal var isRecording: Boolean = false
+    internal var hasRecordedFrame: Boolean = false
 }
 
 /** The active page [Backdrop] for floating toolbars, pills and controls to frost against. */
 val LocalBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/** Tracks every [Backdrop] currently enclosing a node so a descendant can never blur its own ancestor RenderNode. */
+private val ModifierLocalEnclosingBackdrops = modifierLocalOf<Set<Backdrop>> { emptySet() }
 
 @Composable
 fun rememberBackdrop(): Backdrop {
@@ -314,17 +322,23 @@ fun rememberBackdrop(): Backdrop {
 }
 
 /** Marks the content a [Backdrop] shows. The glass that blurs it must not be inside it. */
-fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
-    .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
-    .drawWithContent {
-        backdrop.isRecording = true
-        try {
-            backdrop.layer.record { this@drawWithContent.drawContent() }
-        } finally {
-            backdrop.isRecording = false
+fun Modifier.backdropSource(backdrop: Backdrop): Modifier = composed {
+    var parentBackdrops by remember { mutableStateOf(emptySet<Backdrop>()) }
+    this
+        .modifierLocalConsumer { parentBackdrops = ModifierLocalEnclosingBackdrops.current }
+        .modifierLocalProvider(ModifierLocalEnclosingBackdrops) { parentBackdrops + backdrop }
+        .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
+        .drawWithContent {
+            backdrop.isRecording = true
+            try {
+                backdrop.layer.record { this@drawWithContent.drawContent() }
+                backdrop.hasRecordedFrame = true
+            } finally {
+                backdrop.isRecording = false
+            }
+            drawLayer(backdrop.layer)
         }
-        drawLayer(backdrop.layer)
-    }
+}
 
 /**
  * Frosted glass for something floating over [backdrop]: the page under it blurred (Android 12
@@ -333,46 +347,60 @@ fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
 fun Modifier.frosted(backdrop: Backdrop?, shape: Shape, style: GlassStyle, blur: Dp = 22.dp, elevation: Dp = AppTheme.elevation.floating): Modifier = composed {
     val blurred = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
+    var cyclic by remember { mutableStateOf(false) }
     val canBlur = backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    onGloballyPositioned { origin = it.positionInRoot() }.drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val path = Path().apply { addOutline(outline) }
-        val shadowPaint = if (elevation > 0.dp) {
-            Paint().asFrameworkPaint().apply {
-                isAntiAlias = true
-                color = android.graphics.Color.WHITE
-                setShadowLayer(elevation.toPx() * 1.4f, 0f, elevation.toPx() * 0.45f, style.shadow.toArgb())
+    this
+        .modifierLocalConsumer {
+            val isInsideOwnBackdrop = backdrop != null && backdrop in ModifierLocalEnclosingBackdrops.current
+            if (BuildConfig.DEBUG && isInsideOwnBackdrop) {
+                error("Cyclic Backdrop RenderNode: Modifier.frosted(backdrop) must not sit inside Modifier.backdropSource(backdrop)")
             }
-        } else null
-        val sheenBrush = Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.6f)
-        val blurEffect = if (canBlur) {
-            val r = blur.toPx()
-            BlurEffect(r, r, TileMode.Clamp)
-        } else null
-        onDrawBehind {
-            if (shadowPaint != null) {
-                drawIntoCanvas { canvas ->
-                    canvas.save()
-                    canvas.clipPath(path, ClipOp.Difference)
-                    canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
-                    canvas.restore()
-                }
-            }
-            clipPath(path) {
-                val liveBackdrop = backdrop?.takeIf { canBlur && blurEffect != null && !it.isRecording }
-                if (liveBackdrop != null && blurEffect != null) {
-                    blurred.renderEffect = blurEffect
-                    blurred.record(size.toIntSize()) {
-                        translate(liveBackdrop.origin.x - origin.x, liveBackdrop.origin.y - origin.y) { drawLayer(liveBackdrop.layer) }
-                    }
-                    drawLayer(blurred)
-                    drawRect(style.floatFill)
-                } else {
-                    drawRect(style.floatFill.copy(alpha = (style.floatFill.alpha + 0.3f).coerceAtMost(0.97f)))
-                }
-                drawRect(sheenBrush)
-            }
-            rim(path, style)
+            cyclic = isInsideOwnBackdrop
         }
-    }
+        .onGloballyPositioned { origin = it.positionInRoot() }
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val path = Path().apply { addOutline(outline) }
+            val shadowPaint = if (elevation > 0.dp) {
+                Paint().asFrameworkPaint().apply {
+                    isAntiAlias = true
+                    color = android.graphics.Color.WHITE
+                    setShadowLayer(elevation.toPx() * 1.4f, 0f, elevation.toPx() * 0.45f, style.shadow.toArgb())
+                }
+            } else null
+            val sheenBrush = Brush.verticalGradient(listOf(style.sheen, Color.Transparent), endY = size.height * 0.6f)
+            val blurEffect = if (canBlur) {
+                val r = blur.toPx()
+                BlurEffect(r, r, TileMode.Clamp)
+            } else null
+            onDrawBehind {
+                if (shadowPaint != null) {
+                    drawIntoCanvas { canvas ->
+                        canvas.save()
+                        canvas.clipPath(path, ClipOp.Difference)
+                        canvas.nativeCanvas.drawPath(path.asAndroidPath(), shadowPaint)
+                        canvas.restore()
+                    }
+                }
+                val intSize = size.toIntSize()
+                clipPath(path) {
+                    val liveBackdrop = backdrop?.takeIf {
+                        canBlur && blurEffect != null && !cyclic && !it.isRecording &&
+                            it.hasRecordedFrame && intSize.width > 0 && intSize.height > 0
+                    }
+                    if (liveBackdrop != null && blurEffect != null) {
+                        blurred.renderEffect = blurEffect
+                        blurred.record(intSize) {
+                            translate(liveBackdrop.origin.x - origin.x, liveBackdrop.origin.y - origin.y) { drawLayer(liveBackdrop.layer) }
+                        }
+                        drawLayer(blurred)
+                        drawRect(style.floatFill)
+                    } else {
+                        drawRect(style.floatFill.copy(alpha = (style.floatFill.alpha + 0.3f).coerceAtMost(0.97f)))
+                    }
+                    drawRect(sheenBrush)
+                }
+                rim(path, style)
+            }
+        }
 }

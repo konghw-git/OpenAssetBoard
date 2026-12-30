@@ -77,9 +77,8 @@ class NetWorthWidget : GlanceAppWidget() {
         val initial = runCatching { app.container.repository.loadOnce() }.getOrNull()
         val initialGoal = runCatching { app.container.goal.observe().first() }.getOrNull()
         provideContent {
-            val currentContext = LocalContext.current
-            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
-            val container = remember(session) { currentContext.container }
+            val session by app.sessionGeneration.collectAsState()
+            val container = remember(session) { app.container }
             val live by container.repository.ledger.collectAsState()
             val hide by container.settings.hideAmounts.collectAsState()
             val upIsRed by container.settings.upIsRed.collectAsState()

@@ -199,4 +199,29 @@ class AppShellTest {
         assertTrue(DiaryReminderReceiver.needsNudge("  \n"))
         assertFalse(DiaryReminderReceiver.needsNudge("今天写过了"))
     }
+
+    @Test fun backdropNeverCyclesAcrossHomeTabsAndSecondaryGlassScaffolds() {
+        val c = TestContainers.open(ApplicationProvider.getApplicationContext())
+        runBlocking(c.gate.bound()) {
+            val g = c.repository.createGroup("储蓄", false, 0)
+            c.repository.createAccount(com.assetboard.data.AccountDraft(g, "银行卡"), com.assetboard.domain.AppClock.millis() - 86_400_000L, 50_000, null)
+            c.todos.create(com.assetboard.data.TodoDraft("验证图层树", planDate = com.assetboard.domain.AppClock.today()))
+        }
+        show(c)
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("储蓄"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        for (tab in listOf("待办", "AI", "日记", "笔记", "资产")) {
+            compose.onNode(hasText(tab) and isSelectable()).performClick()
+            compose.waitForIdle()
+        }
+        compose.onNodeWithContentDescription("净值趋势").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("待办") and isSelectable()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("搜索待办").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.waitForIdle()
+    }
 }

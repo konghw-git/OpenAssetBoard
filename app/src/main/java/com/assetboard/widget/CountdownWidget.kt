@@ -65,9 +65,8 @@ class CountdownWidget : GlanceAppWidget() {
         val initialSession = app.sessionGeneration.value
         val initial = runCatching { app.container.countdowns.all() }.getOrDefault(emptyList())
         provideContent {
-            val currentContext = LocalContext.current
-            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
-            val container = remember(session) { currentContext.container }
+            val session by app.sessionGeneration.collectAsState()
+            val container = remember(session) { app.container }
             val live by remember(container) { container.countdowns.observe() }.collectAsState(
                 if (session == initialSession) initial else emptyList(),
             )

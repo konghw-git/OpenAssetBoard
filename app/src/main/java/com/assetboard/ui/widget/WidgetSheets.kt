@@ -169,6 +169,7 @@ import com.assetboard.ui.components.FieldShape
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.LocalAmbient
 import com.assetboard.ui.components.LocalBackdrop
+import com.assetboard.ui.components.LocalHostShell
 import com.assetboard.ui.components.LocalGlassSheetDismiss
 import com.assetboard.ui.components.LocalGlassSheetRunAfterHide
 import com.assetboard.ui.components.Motion
@@ -255,7 +256,7 @@ fun WidgetSheets(
     var cameFromList by rememberSaveable { mutableStateOf(request.mode == WidgetSheetActivity.COUNTDOWN_LIST) }
     var handledVersion by rememberSaveable { mutableIntStateOf(requestVersion) }
     val reducedMotion = rememberReducedMotion()
-    val hasHostShell = LocalBackdrop.current != null
+    val hasHostShell = LocalHostShell.current || LocalBackdrop.current != null
 
     LaunchedEffect(request, requestVersion) {
         if (handledVersion != requestVersion) {
@@ -378,7 +379,7 @@ fun CountdownEditorSheet(id: String?, onDismiss: () -> Unit, onDeleted: (Countdo
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val hasHostShell = LocalBackdrop.current != null
+    val hasHostShell = LocalHostShell.current || LocalBackdrop.current != null
     val latestDismiss by rememberUpdatedState(onDismiss)
     val dismiss: () -> Unit = remember(scope, sheet, hasHostShell) {
         {
@@ -441,7 +442,7 @@ private fun SheetSurface(
         }
     }
     val scope = rememberCoroutineScope()
-    val hasHostShell = LocalBackdrop.current != null
+    val hasHostShell = LocalHostShell.current || LocalBackdrop.current != null
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     val pendingAfterHide = remember { AtomicReference<(() -> Unit)?>(null) }
     DisposableEffect(Unit) {
@@ -1947,17 +1948,19 @@ private fun CountdownSculpturalPreview(
             .clip(cardShape)
             .background(Brush.linearGradient(listOf(washTop, washBottom)))
             .drawBehind {
-                val glowCenter = Offset(size.width * 0.88f, size.height * 0.12f)
-                val glowRadius = size.width * 0.72f
-                drawCircle(
-                    Brush.radialGradient(
-                        listOf(accent.copy(alpha = if (dark) 0.22f else 0.13f), Color.Transparent),
-                        center = glowCenter,
+                if (size.width > 0f && size.height > 0f) {
+                    val glowCenter = Offset(size.width * 0.88f, size.height * 0.12f)
+                    val glowRadius = (size.width * 0.72f).coerceAtLeast(1f)
+                    drawCircle(
+                        Brush.radialGradient(
+                            listOf(accent.copy(alpha = if (dark) 0.22f else 0.13f), Color.Transparent),
+                            center = glowCenter,
+                            radius = glowRadius,
+                        ),
                         radius = glowRadius,
-                    ),
-                    radius = glowRadius,
-                    center = glowCenter,
-                )
+                        center = glowCenter,
+                    )
+                }
             }
             .border(0.8.dp, Brush.linearGradient(listOf(rimTop, rimBottom)), cardShape)
             .padding(horizontal = 18.dp, vertical = 15.dp),

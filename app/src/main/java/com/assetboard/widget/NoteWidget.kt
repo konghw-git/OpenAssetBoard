@@ -56,9 +56,8 @@ class NoteWidget : GlanceAppWidget() {
         val initialSession = app.sessionGeneration.value
         val initial = runCatching { app.container.notes.observeNotes().first() }.getOrDefault(emptyList())
         provideContent {
-            val currentContext = LocalContext.current
-            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
-            val container = remember(session) { currentContext.container }
+            val session by app.sessionGeneration.collectAsState()
+            val container = remember(session) { app.container }
             val live by remember(container) { container.notes.observeNotes() }.collectAsState(
                 if (session == initialSession) initial else emptyList(),
             )

@@ -791,7 +791,6 @@ fun TodoHomeScreen(
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize().ambient(ambient)) {
         CompositionLocalProvider(
             LocalAmbient provides ambient,
-            LocalBackdrop provides backdrop,
             LocalChecklistDrag provides checklistDrag,
             LocalTodoMergeDrag provides todoMergeDrag,
         ) {

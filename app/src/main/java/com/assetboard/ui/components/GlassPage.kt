@@ -75,6 +75,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** True inside a live app/activity shell so sheets animate their slide-out; false in isolated unit tests. */
+val LocalHostShell = compositionLocalOf { false }
+
 /** Smoothly hides the enclosing [GlassSheet] before invoking `onDismissRequest`. */
 val LocalGlassSheetDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
@@ -119,7 +122,7 @@ fun GlassScaffold(
     val backdrop = rememberBackdrop()
     AmbientPage(modifier) {
         val ambient = LocalAmbient.current
-        CompositionLocalProvider(LocalBackdrop provides backdrop) {
+        CompositionLocalProvider(LocalHostShell provides true, LocalBackdrop provides backdrop) {
             Scaffold(
                 containerColor = Color.Transparent,
                 topBar = topBar,
@@ -133,7 +136,10 @@ fun GlassScaffold(
                         .then(if (ambient != null) Modifier.ambientSlice(ambient) else Modifier)
                         .backdropSource(backdrop),
                 ) {
-                    content(padding)
+                    // Never expose [backdrop] inside its own [backdropSource] subtree (prevents RenderNode cycles).
+                    CompositionLocalProvider(LocalBackdrop provides null) {
+                        content(padding)
+                    }
                 }
             }
         }
@@ -171,7 +177,7 @@ fun GlassSheet(
         }
     }
     val scope = rememberCoroutineScope()
-    val hasHostShell = LocalBackdrop.current != null
+    val hasHostShell = LocalHostShell.current || LocalBackdrop.current != null
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     val pendingAfterHide = remember { AtomicReference<(() -> Unit)?>(null) }
     DisposableEffect(Unit) {

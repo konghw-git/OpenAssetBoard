@@ -1122,14 +1122,16 @@ private fun DetailDoodleEmblem(
         Canvas(Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
+            if (w <= 0f || h <= 0f) return@Canvas
+            val washR = (w * 0.44f).coerceAtLeast(1f)
             // Soft warm gold watercolor wash tucked in upper-right
             drawCircle(
                 Brush.radialGradient(
                     listOf(gold.copy(alpha = if (dark) 0.26f else 0.30f), Color.Transparent),
                     center = Offset(w * 0.78f, h * 0.24f),
-                    radius = w * 0.44f,
+                    radius = washR,
                 ),
-                radius = w * 0.44f,
+                radius = washR,
                 center = Offset(w * 0.78f, h * 0.24f),
             )
             // Sketched mini card frame

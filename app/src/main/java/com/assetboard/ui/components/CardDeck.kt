@@ -526,7 +526,7 @@ private fun DeckListEmblem(dark: Boolean) {
             val h = size.height
             drawRect(
                 Brush.verticalGradient(
-                    listOf(Color(if (dark) 0x1EFFFFFF else 0x34FFFFFF), Color(0x00FFFFFF)),
+                    listOf(if (dark) Color(0x1EFFFFFF) else Color(0x34FFFFFF), Color(0x00FFFFFF)),
                     startY = 0f,
                     endY = h * 0.48f,
                 ),

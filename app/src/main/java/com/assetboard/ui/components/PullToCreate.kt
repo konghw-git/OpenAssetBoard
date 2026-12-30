@@ -215,7 +215,7 @@ private fun PullHint(
                     scaleY = s
                 }
             }
-            .frosted(LocalBackdrop.current, pillShape, glass, elevation = 10.dp)
+            .frosted(null, pillShape, glass, elevation = 10.dp)
             .clip(pillShape)
             .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

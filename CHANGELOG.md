@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-30
+
+- **修复 Android 12+ 真机冷启动 `RenderNode` 硬件图层循环崩溃**：彻底隔离 `AppNav`、`GlassScaffold` 与各主页的 `LocalBackdrop` 作用域（新增独立 `LocalHostShell` 协议并在 `backdropSource` 子树内严格置空 `LocalBackdrop`），消除内部带独立 `graphicsLayer` 的浮层组件对父级 `Backdrop` 的自引用显示列表循环，并在 `Modifier.backdropSource` / `Modifier.frosted` 内置 `ModifierLocal` 树级循环防护与零尺寸图层保护；同步加固全站 `radialGradient` 动态半径下限与桌面小组件应用上下文引用。
+
+1.4.7 及以上官方版可直接覆盖升级，现有数据自动迁移并兼容历史备份。
+
 ## [1.7.0] - 2026-12-30
 
 - **全站 Liquid Glass 界面、统一底部面板与 48dp 无障碍触达升级**：全站弹窗、列表选择器、确认框与日期/时间面板统一升级为带顶部色彩微光与单次原子防丢收起动画的 `GlassSheet` / `GlassDialog`（消除多层弹窗嵌套并彻底下线冗余 3D 环绕卡叠模式）；净值走势、收支、饮食代谢与健康趋势全面引入 Fritsch–Carlson 单调三次样条平滑曲线与触感点选；全站核心交互芯片、计算器运算符、习惯电池帽与操作按钮补齐 `48×48dp` 触控热区、`11sp` 字号底线与 `ReducedMotion` 减动画降级；五大主页氛围画布零接缝对齐，饮食、健康、日历与云同步升级专属色彩玻璃主卡，重绘锁屏全屏强提醒与小组件面板雕塑预览。

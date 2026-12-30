@@ -116,6 +116,7 @@ import com.assetboard.ui.components.DustHost
 import com.assetboard.ui.components.DustState
 import com.assetboard.ui.components.GlassSnackbarHost
 import com.assetboard.ui.components.LocalBackdrop
+import com.assetboard.ui.components.LocalHostShell
 import com.assetboard.ui.components.LocalDust
 import com.assetboard.ui.components.Motion
 import com.assetboard.ui.components.backdropSource
@@ -304,7 +305,9 @@ fun AppNav(open: OpenRequest?, onOpenHandled: () -> Unit) {
     val dust = remember { DustState() }
     val backdrop = rememberBackdrop()
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalDust provides dust, LocalBackdrop provides backdrop) {
+        // Never expose root [backdrop] inside [Shell] (which wraps Scaffold in backdropSource(backdrop)),
+        // preventing child RenderNodes (e.g. PullHint) from forming cyclic DisplayLists in libhwui.
+        CompositionLocalProvider(LocalDust provides dust, LocalHostShell provides true, LocalBackdrop provides null) {
             key(generation) { Shell(open, onOpenHandled, backdrop, snackbar, frozen) }
         }
         // Above every page, so a deleted card's dust can drift over the rest of the list.

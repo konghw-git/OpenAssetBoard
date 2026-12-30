@@ -69,9 +69,8 @@ class TodoWidget : GlanceAppWidget() {
         val initialSession = app.sessionGeneration.value
         val initial = runCatching { app.container.todos.loadOnce() }.getOrNull()
         provideContent {
-            val currentContext = LocalContext.current
-            val session by (currentContext.applicationContext as AssetBoardApp).sessionGeneration.collectAsState()
-            val container = remember(session) { currentContext.container }
+            val session by app.sessionGeneration.collectAsState()
+            val container = remember(session) { app.container }
             val live by container.todos.data.collectAsState()
             val pending by PendingTicks.shown.collectAsState()
             val today = AppClock.today()

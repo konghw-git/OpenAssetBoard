@@ -23,11 +23,10 @@ import com.assetboard.data.SettingsStore
 import com.assetboard.data.ThemeMode
 import com.assetboard.ui.LocalContainer
 import com.assetboard.ui.components.GlassMode
-import com.assetboard.ui.components.LocalBackdrop
 import com.assetboard.ui.components.LocalCurrency
 import com.assetboard.ui.components.LocalGlassMode
 import com.assetboard.ui.components.LocalHideAmounts
-import com.assetboard.ui.components.rememberBackdrop
+import com.assetboard.ui.components.LocalHostShell
 import com.assetboard.ui.theme.AssetBoardTheme
 import com.assetboard.ui.widget.SheetRequest
 import com.assetboard.ui.widget.WidgetSheets
@@ -80,7 +79,7 @@ class WidgetSheetActivity : ComponentActivity() {
                 LocalGlassMode provides if (glass == SettingsStore.GLASS_DEEP) GlassMode.DEEP else GlassMode.CLEAR,
                 LocalHideAmounts provides hideAmounts,
                 LocalCurrency provides currency,
-                LocalBackdrop provides rememberBackdrop(),
+                LocalHostShell provides true,
             ) {
                 AssetBoardTheme(theme, upIsRed) {
                     request?.let { r ->

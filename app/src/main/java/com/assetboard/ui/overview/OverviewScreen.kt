@@ -2859,10 +2859,12 @@ private fun Tile(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    drawRect(Brush.verticalGradient(listOf(accent.copy(alpha = 0.11f), Color.Transparent)))
-                    val c = Offset(size.width, 0f)
-                    val r = size.width * 0.85f
-                    drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), c, r), r, c)
+                    if (size.width > 0f && size.height > 0f) {
+                        drawRect(Brush.verticalGradient(listOf(accent.copy(alpha = 0.11f), Color.Transparent)))
+                        val c = Offset(size.width, 0f)
+                        val r = (size.width * 0.85f).coerceAtLeast(1f)
+                        drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), c, r), r, c)
+                    }
                 }
                 .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
                 .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
@@ -3578,20 +3580,22 @@ private fun Welcome(
                     .glass(cardShape, glass)
                     .clip(cardShape)
                     .drawBehind {
-                        val c = Offset(size.width * 0.5f, 0f)
-                        val r = size.width * 0.78f
-                        drawCircle(
-                            Brush.radialGradient(
-                                listOf(
-                                    cs.primary.copy(alpha = if (dark) 0.20f else 0.12f),
-                                    Color.Transparent,
+                        if (size.width > 0f && size.height > 0f) {
+                            val c = Offset(size.width * 0.5f, 0f)
+                            val r = (size.width * 0.78f).coerceAtLeast(1f)
+                            drawCircle(
+                                Brush.radialGradient(
+                                    listOf(
+                                        cs.primary.copy(alpha = if (dark) 0.20f else 0.12f),
+                                        Color.Transparent,
+                                    ),
+                                    center = c,
+                                    radius = r,
                                 ),
-                                center = c,
                                 radius = r,
-                            ),
-                            radius = r,
-                            center = c,
-                        )
+                                center = c,
+                            )
+                        }
                     }
                     .padding(
                         horizontal = if (compact) 18.dp else 24.dp,
